@@ -129,6 +129,32 @@ Foredawn-and-Half) are 63.5 real minutes each; the clock and calendar are RynthA
 (`getisday`, `getminutesuntilnight`). It shows "—" until you're in the world: the game clock isn't read before.
 `/rdef daynight` also says the time in chat. Drag it anywhere; Ctrl+wheel resizes it; right-click hides it.
 
+## The Appraisal window
+
+Retail's examine panel, roughly, that stays on **your** pick (its RynthCore bar button is the magnifying glass;
+`/rdef appraisal`): the picture and name, what it is (Heavy Weapons (Sword), Armor, Level 112 · Olthoi),
+value, burden, stack and uses, the bars (a creature's health, stamina and mana; an item's mana), a creature's
+six attributes (green when buffed, red when debuffed), then the appraisal's lines in retail's words under small
+headings (Weapon / Caster, Armor, Magic, Requirements, Properties), the description, and **All properties**
+(every property the engine holds, by ACE's names, folded).
+
+What changes it:
+
+* **A middle-click** on anything in the 3D world: the object under the cursor, the one whose name AC shows.
+  Your selection doesn't change, so a running bot keeps its target. A middle **drag** is still mouse look.
+  A middle-click opens the window when it's shut. In RynthCore's own inventory window a middle-click works too.
+* **Your own selection**: a click in the world or a pack, the selection keys, a radar dot or nameplate.
+  Pinned (the pin in its title, or `/rdef appraisal pin`), only a middle-click changes it.
+* **Never the bot's selections**: anything a plugin selects through the API (RynthAi's targets, its looting).
+
+A new pick is appraised (the server is asked unless it just answered); a creature's health is asked for every
+2 s while it shows, and it is assessed again every 15 s. The arrows in its title appraise it again. Right-click
+the title: copy the appraisal as text, appraise again, select it, pin, show every property, pop out, hide. The
+square in its title (or `/rdef appraisal popout`, `/rdef appraisal dock`) pops it out of the game window into its
+own window, for another screen, and docks it back. Something
+that leaves view keeps its last appraisal ("no longer in view"). Needs engine API 100 (the player's picks); the
+window isn't there on an older engine.
+
 ## Busy, combat and RynthAi
 
 * One item action at a time: a request waits while the client is busy, a gesture animates, RynthAi waits on
@@ -165,6 +191,7 @@ Foredawn-and-Half) are 63.5 real minutes each; the clock and calendar are RynthA
 /rdef                         show / hide the bar
 /rdef settings                RynthDefective's settings window
 /rdef panels | selection      show / hide the Game Panels buttons, the Selection window
+/rdef appraisal [pin|unpin|again|popout|dock]  show / hide the Appraisal window; pin it; appraise again; pop out
 /rdef use <slot | item name>  use the slot's item, or the carried item with that name
 /rdef set <slot> [item name]  put the selected item (or the named one) in a slot
 /rdef spell <slot> <name>     put one of your spells in a slot (it casts it)
@@ -206,5 +233,5 @@ Pages, arrow auto-equip, gear highlight, summon cooldown counters and the war-ma
 ## Needs
 
 RynthCore engine API 71 with ImGui for the windows (op level 2 for pictures; text buttons without it);
-API 90 for the Shortcuts bar, Game Panels and Selection. `/rdef use` works on any engine with UseObject.
+API 90 for the Shortcuts bar, Game Panels and Selection; API 100 for the Appraisal window. `/rdef use` works on any engine with UseObject.
 The quantity commands: splitting on any engine, giving with a count API 62, buying API 67.

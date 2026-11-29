@@ -120,6 +120,7 @@ public sealed partial class RynthNavPlugin
 
     private void InitTravel()
     {
+        LoadCustomPortals();   // this server's own portals (RynthNavPlugin.CustomPortals.cs)
         string path = NavFile("locations.json");
         Task.Run(() =>
         {
@@ -156,7 +157,7 @@ public sealed partial class RynthNavPlugin
 
     private void OnLoginTravel()
     {
-        _charKey = ""; _playerName = ""; _known = null; _nextKnownMs = 0;
+        _charKey = ""; _playerName = ""; _known = null; _nextKnownMs = 0; _server = ""; _nearPortal = null;
         _pendingRecallSlot = null; _castRecallSpell = 0; _pendingTie = null; _selfCastMs = 0;
         _trkHaveLast = false; _trkPortaling = false;
     }
@@ -168,6 +169,7 @@ public sealed partial class RynthNavPlugin
         _trkHaveLast = false; _trkPortaling = false;
         _known = null; _charKey = "";
         SaveStores(force: true);
+        OnLogoutCustom();
     }
 
     // ── Tick ─────────────────────────────────────────────────────────────────
@@ -203,7 +205,9 @@ public sealed partial class RynthNavPlugin
 
         bool teleported = TrackTeleport(now);
         UpdateArrow(teleported);
+        TickInsideHandoff();   // the walk inside a dungeon, handed to RynthAi (RynthNavPlugin.Inside.cs)
 
+        TickCustomPortals(now, save: now >= _nextSaveMs);   // RynthNavPlugin.CustomPortals.cs
         if (now >= _nextSaveMs) { _nextSaveMs = now + 3000; SaveStores(force: false); }
         RebuildTravelJson();
     }
@@ -321,6 +325,7 @@ public sealed partial class RynthNavPlugin
         // Your spell words shortly before portal space, standing still since, not dead, no portal
         // right beside you: a recall cast by hand (walking into a portal moves you; using one you
         // stand at doesn't, hence the portal check; dying is a trip, not a recall).
+        bool spellWords = _selfCastMs != 0 && startMs - _selfCastMs >= 0 && startMs - _selfCastMs < HandCastWindowMs;
         bool handCast = _selfCastMs != 0 && startMs - _selfCastMs >= 0 && startMs - _selfCastMs < HandCastWindowMs
             && !_selfCastDied && havePre && !portalBeside
             && Math.Sqrt((preWx - _selfCastWx) * (preWx - _selfCastWx) + (preWy - _selfCastWy) * (preWy - _selfCastWy)) < HandCastStillUnits;
@@ -364,6 +369,9 @@ public sealed partial class RynthNavPlugin
         // Not a recall we know of: a portal, most likely. Portal Recall goes back to where
         // the last portal dropped you. A landing at a known recall's spot (a recall cast by
         // hand, or dying and waking at the lifestone) isn't a portal.
+        // A custom server's own portal you stood beside: its landing (RynthNavPlugin.CustomPortals.cs). Before the
+        // recall check: a portal into a town lands beside its recall spot.
+        LearnCustomPortal(havePre, preCell, preWx, preWy, startMs, landing, spellWords);
         if (landing.OnMap && LandsLikeARecall(landing)) return;
         string label = landing.Label;
         int? bitmask = null;
@@ -1062,11 +1070,14 @@ public sealed partial class RynthNavPlugin
     private const string HelpText =
         "/rnav arrow <place|coords> | arrow off | arrow route <place> — the arrow (one target: a new one replaces the route, and a walk elsewhere)\n" +
         "/rnav clear — no target: the walk stops, the route goes, the arrow goes off\n" +
-        "/rnav go <place|coords> — walk there (route with portals/recalls when /rnav portals on)\n" +
+        "/rnav go <place|coords> — walk there (route with portals/recalls when /rnav portals on); someone inside a dungeon: the way in, then RynthAi's dungeon map to them\n" +
+        "/rnav inside <name> [|| <name>] — which of these is in this dungeon | inside walk on|off — hand the walk inside to RynthAi\n" +
         "/rnav route <place|coords> — plan a route (portals and recalls), no walking\n" +
         "/rnav route next — another way to the same place (switches a running goto) | route go — walk the way shown\n" +
         "/rnav atlas <search> — find places | fav [place] — favorite | recalls [on|off] | tie 1|2|lifestone\n" +
         "/rnav goto <coords> | preview <coords> | portals on|off | stop | here | load | test | navdata\n" +
+        "/rnav portals scan [yd] | list | forget <name> | clear confirm | custom on|off — this server's own portals (a landing is learned the first time you take one)\n" +
+        "/rnav follow on|off — walks keep to the trip's path (the markers), or plan their own way to the route's crossings\n" +
         "/rnav pause — stop walking, keep the trip on the map (drive by hand meanwhile) | resume — carry on\n" +
         "/rnav times — how long this character's trips take (run speed, portals, recalls, portal space)\n" +
         "/rnav avoid — show; avoid portals on|off|<m> | walls on|off|<m> | corners <m>\n" +
@@ -1087,6 +1098,8 @@ public sealed partial class RynthNavPlugin
         // "go a || b || c" (Oracle's Dynamic Stamps, any caller): the first candidate on the map.
         if (cmd is "go" or "goto" or "route" or "arrow" && rest.Contains("||", StringComparison.Ordinal))
         {
+            // Someone inside a dungeon (RynthNavPlugin.Inside.cs), when no earlier candidate is on the map: the way in.
+            if (cmd is "go" or "goto") { _insideName = ""; _insideCell = 0; if (TryGoInsideAlternative(rest)) return; }
             if (!PickAlternative(rest, out string picked, out string why)) { Note(why); return; }
             rest = picked;
         }
@@ -1105,11 +1118,7 @@ public sealed partial class RynthNavPlugin
             case "navdata": Say($"tiles and Atlas folder: {NavDataDir} ({NavConfig.Source}); route graph: {_graphStatus}; Town Network: {_townNetStatus}"); break;
             case "avoid": CmdAvoid(rest); break;
             case "aphus": CmdAphus(rest.Trim().ToLowerInvariant()); break;
-            case "portals":
-                _portalsEnabled = !rest.Equals("off", StringComparison.OrdinalIgnoreCase);
-                NavDataConfig.WriteSwitch("portals", _portalsEnabled);
-                Say($"portal and recall routing {(_portalsEnabled ? "ON" : "OFF")} for walking (go/goto)");
-                break;
+            case "portals": CmdPortals(rest); break;   // on|off, and this server's own portals (RynthNavPlugin.CustomPortals.cs)
             case "stop": DoMove(5); Say("stopped"); break;
             case "pause": CmdPause(); break;     // RynthNavPlugin.Pause.cs
             case "times": CmdTimes(); break;     // RynthNavPlugin.TripTime.cs
@@ -1119,6 +1128,8 @@ public sealed partial class RynthNavPlugin
                 CmdGo(rest);
                 break;
             case "route": CmdRoute(rest); break;
+            case "inside": CmdInside(rest); break;   // RynthNavPlugin.Inside.cs
+            case "follow": CmdFollow(rest); break;   // RynthNavPlugin.Follow.cs
             case "arrow": CmdArrow(rest); break;
             case "clear": CmdClear(); break;   // RynthNavPlugin.Target.cs
             case "atlas": CmdAtlas(rest); break;
@@ -1180,7 +1191,11 @@ public sealed partial class RynthNavPlugin
             Say($"arrow route to {n}: {used} teleport(s). First: {StepText(_arrow.Current!)}{(rended.Length > 0 ? $" ({rended})" : "")}.");
             return;
         }
-        if (!ResolveTarget(rest, out string name, out string type, out double ns, out double ew, out string error)) { Note(error); return; }
+        string name, type; double ns, ew;
+        // Someone inside a dungeon: the arrow points at the portal into it (RynthNavPlugin.Inside.cs).
+        if (InsideTarget(rest, out name, out type, out ns, out ew, out bool inside)) { }
+        else if (inside) return;
+        else if (!ResolveTarget(rest, out name, out type, out ns, out ew, out string error)) { Note(error); return; }
         HeldTarget held = Held();
         TargetChange c = TargetSwitch.For(NewTarget.Arrow, held, ns, ew);
         if (c.KeepArrow)
@@ -1195,6 +1210,9 @@ public sealed partial class RynthNavPlugin
 
     private void CmdGo(string rest)
     {
+        // Someone inside a dungeon, when the map has nothing better for the name (RynthNavPlugin.Inside.cs).
+        _insideName = ""; _insideCell = 0;
+        if (TryGoInside(rest)) return;
         if (!ResolveGo(rest, out string name, out string type, out double ns, out double ew, out string enter, out string enterType, out string error))
         {
             Note(error);
@@ -1253,7 +1271,11 @@ public sealed partial class RynthNavPlugin
         // "route next": another way to the last place planned for; "route go": walk the way shown.
         if (rest.Equals("next", StringComparison.OrdinalIgnoreCase) || rest.Equals("another", StringComparison.OrdinalIgnoreCase)) { CmdRouteNext(); return; }
         if (rest.Equals("go", StringComparison.OrdinalIgnoreCase)) { CmdRouteGo(); return; }
-        if (!ResolveTarget(rest, out string name, out string type, out double ns, out double ew, out string error)) { Note(error); return; }
+        string name, type; double ns, ew;
+        // Someone inside a dungeon: the route to the portal into it (RynthNavPlugin.Inside.cs).
+        if (InsideTarget(rest, out name, out type, out ns, out ew, out bool inside)) { }
+        else if (inside) return;
+        else if (!ResolveTarget(rest, out name, out type, out ns, out ew, out string error)) { Note(error); return; }
         if (!_hasPose) { Note("no player pose yet"); return; }
         ShowRoute(name, type, ns, ew);
     }

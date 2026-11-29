@@ -40,7 +40,10 @@ internal static class ItemToolTests
         r.Add("chest looter: combat/busy holds every send, then the run stops after the cap", ChestHoldsThenStops);
         r.Add("chest looter: can't start without a chest, a key, a loaded near chest; Stop always works and ends the loot session", ChestStartRefusalsAndStop);
         r.Add("chest looter: a key that never runs out is cut off at MaxCycles", ChestMaxCycles);
-        r.Add("chest looter: the re-lock wait is the 'Chest re-lock wait (s)' setting, clamped 5..600; a change applies to the wait running", ChestRelockSetting);
+        r.Add("chest looter: keys that are spent go past 300 chests until they are gone; the two-line uses-left message is read (2026-11-28 'after 300 keys it stops')", ChestSpentKeysPastMaxCycles);
+        r.Add("chest looter: a chest seen re-locking (unlocked after the key, locked again, shown closed) is keyed again at once, whatever the wait; a stale locked read is not (2026-11-28 'the 5s ... is way too long')", ChestRelockSeenGoesAtOnce);
+        r.Add("chest looter: 3 chests in a row with wanted loot and nothing picked up stop the run with the item and why (2026-11-28)", ChestStopsWhenNothingTaken);
+        r.Add("chest looter: the re-lock wait is the 'Chest re-lock wait (s)' setting, clamped 1..600; after the loot it waits for the close seen (or 2 s); a change applies to the wait running", ChestRelockSetting);
         r.Add("chest looter: after a short re-lock wait the asks follow it (never under 5 s apart), bounded; a long wait still ends when the chest reads locked", ChestRelockProbes);
         // Quick give state machine
         r.Add("quick give: one give at a time, each after the last landed, paced; done when none is left", GiveOneAtATime);
@@ -48,12 +51,18 @@ internal static class ItemToolTests
         r.Add("quick give: a refused item is left out; three refusals in a row stop it", GiveRefusals);
         r.Add("quick give: stops when the target vanishes, changes, moves away or a fight starts", GiveStopConditions);
         r.Add("quick give: refuses to start with the target far, unloaded, no item or in a fight; busy client waits", GiveStartRefusals);
+        r.Add("quick give Amount: a round gives that many units, splitting a bigger stack (the rest stays in the pack)", GiveAmountSplits);
+        r.Add("quick give Amount: with an NPC that takes one per give, the round still stops at the amount", GiveAmountOnePerGive);
+        r.Add("quick give Every: rounds repeat after the interval until Stop; none left, out of range or a fight only hold the next round", GiveEveryRounds);
+        r.Add("quick give Every: a fight or the target leaving mid-round ends the round, not the run; a changed target ends the run", GiveEveryMidRound);
         // Plugin glue
         r.Add("item tool: the chest looter picks the selected chest and key, unlocks, opens and loots with the macro off, stops when out of keys", PluginChestRun);
         r.Add("item tool: chest/key picks refuse the wrong things (a pack item as chest, a world object as key, house storage)", PluginChestPicks);
+        r.Add("item tool: a full main pack holds no key while a side pack has room (the looter makes room); every pack full or under the 2-slot reserve holds it (2026-11-28)", PluginNoRoomOnlyWhenAllFull);
         r.Add("item tool: Quick give hands over exactly the picked item to the picked NPC, never worn gear or other names", PluginQuickGive);
         r.Add("item tool: Quick give starts only from the panel or a typed line, never from a meta, a script or a remote line; stop works from anywhere", PluginGiveTrust);
         r.Add("item tool: Quick give targets are players or NPCs only", PluginGiveTargets);
+        r.Add("item tool: /ra itemtool giveamount / giveevery set, clamp and answer (any source); the panel's data carries them", PluginGiveAmountEvery);
         r.Add("item tool: /ra itemtool relock sets, clamps and saves the re-lock wait and always answers with the value; refused before the profile loads", PluginRelockCommand);
         r.Add("item tool: the re-lock wait is saved in the profile and loaded (old profiles: 125 s), sent to the engine and left alone by an engine without it", RelockSavedAndLoaded);
     }
@@ -82,6 +91,7 @@ internal static class ItemToolTests
         /// <summary>> 0: the corpse looter is played: it takes a requested chest and lets go this long after.</summary>
         public long AutoLootMs;
         public bool IgnoreStart;               // StartLooting does nothing (the looter never takes the chest)
+        public bool RelockOnClose;             // the loot's end sets Locked = true (a chest that resets as it closes)
         private long _lootEnd;
 
         // The server's script for the next key use / open: filled by the test, run on send.
@@ -126,6 +136,18 @@ internal static class ItemToolTests
         public bool Looting(int chestId) => LootPending || LootingNow;
         public void AbortLooting(int chestId) { Aborts++; LootPending = LootingNow = false; }
         public bool? ChestLockedHint(int chestId) => Locked;
+        public bool? ShownOpen;
+        public bool? ChestShownOpen(int chestId) => ShownOpen;
+        // The corpse looter's tally of the last session (null = not known).
+        public Func<(int Wanted, int Taken)>? Tally;
+        public bool LastLootTally(int chestId, out int wanted, out int taken, out string firstWanted)
+        {
+            wanted = taken = 0; firstWanted = "";
+            if (Tally == null) return false;
+            (wanted, taken) = Tally();
+            firstWanted = "Olthoi Breastplate";
+            return true;
+        }
         public void Say(string text) => Said.Add(text);
         public void Log(string text) => Logs.Add(text);
 
@@ -139,7 +161,11 @@ internal static class ItemToolTests
                 if (AutoLootMs > 0)
                 {
                     if (LootPending) { LootPending = false; LootingNow = true; _lootEnd = T + AutoLootMs; }
-                    else if (LootingNow && T >= _lootEnd) LootingNow = false;
+                    else if (LootingNow && T >= _lootEnd)
+                    {
+                        LootingNow = false;
+                        if (RelockOnClose) Locked = true;   // ChestRegenOnClose: the close resets it (Locked=true)
+                    }
                 }
                 Looter.Tick();
             }
@@ -451,15 +477,145 @@ internal static class ItemToolTests
         ck.Start(out _);
         env.Run(60_000_000, () => !ck.Running);
         Check.False(ck.Running, "ended");
-        Check.Eq(ck.Looted, ChestKeyLooter.MaxCycles, "after MaxCycles chests");
+        Check.Eq(ck.Looted, ChestKeyLooter.MaxCycles, "after MaxCycles chests with no key use spent");
         string said = Said(env);
-        Check.True(said.Contains($"{ChestKeyLooter.MaxCycles} cycles"), "says why: " + said.Substring(Math.Max(0, said.Length - 200)));
+        Check.True(said.Contains($"{ChestKeyLooter.MaxCycles} chests in a row without a key use spent"), "says why: " + said.Substring(Math.Max(0, said.Length - 200)));
+    }
+
+    // "after 300 keys it stops" (2026-11-28): keys that are spent run on until they are gone.
+    private static void ChestSpentKeysPastMaxCycles()
+    {
+        const int uses = ChestKeyLooter.MaxCycles + 50;
+        var env = NewChest(out var ck);
+        env.Keys.Clear(); env.Keys.Add(11);
+        env.AutoLootMs = 300;
+        // ACE's one two-line message per unlock: "The X has been unlocked.\nYour key has N uses left."
+        int left = uses;
+        env.OnKey = key =>
+        {
+            left--;
+            ck.OnChat(left > 0 ? $"The Mana Forge Chest has been unlocked.\nYour key has {left} use{(left == 1 ? "" : "s")} left." : "The Mana Forge Chest has been unlocked.\nYour key is used up.");
+            if (left <= 0) env.Keys.Remove(key);
+            env.Locked = false;
+            return 0u;
+        };
+        env.OnOpen = () => true;
+        ck.RelockWaitSec = 1;
+        ck.Start(out _);
+        env.Run(3000, () => env.LootStarts > 0);
+        Check.Eq(ck.UsesLeft, uses - 1, "the uses-left line inside the two-line message is read (" + ck.UsesLeft + ")");
+        env.Run(60_000_000, () => !ck.Running);
+        Check.False(ck.Running, "ended");
+        Check.Eq(ck.Looted, uses, $"all {uses} uses looted, past {ChestKeyLooter.MaxCycles}");
+        Check.True(Said(env).Contains($"out of keys after {uses} chest(s)"), "ends out of keys: " + Said(env).Substring(Math.Max(0, Said(env).Length - 200)));
+
+        // A key that is used up and replaced by another of the same name counts as spent too, even with no chat line.
+        var e2 = NewChest(out var c2);
+        e2.Keys.Clear();
+        for (int k = 0; k < ChestKeyLooter.MaxCycles + 20; k++) e2.Keys.Add(100 + k);
+        c2.SetKey(100, "Aged Key");
+        e2.AutoLootMs = 300;
+        e2.OnKey = key => { e2.Keys.Remove(key); return 0u; };   // one use per key, no chat
+        c2.RelockWaitSec = 1;
+        c2.Start(out _);
+        e2.Run(60_000_000, () => !c2.Running);
+        Check.Eq(c2.Looted, ChestKeyLooter.MaxCycles + 20, "one-use keys with no chat line: every key used, past the cap");
+    }
+
+    // 2026-11-28: a chest that re-locks as it closes is keyed again as soon as the client sees that,
+    // whatever the wait (the server's Locked=false on the unlock, Locked=true on the reset).
+    private static void ChestRelockSeenGoesAtOnce()
+    {
+        var env = NewChest(out var ck);
+        env.Unlimited = true;
+        env.AutoLootMs = 1000;
+        env.ShownOpen = false;
+        env.RelockOnClose = true;
+        var keyAt = new List<long>();
+        env.Locked = true;
+        env.OnKey = _ => { keyAt.Add(env.T); env.Locked = false; return 0u; };   // the unlock's Locked=false
+        ck.Start(out _);
+        Check.Eq(ck.RelockWaitSec, ChestKeyLooter.DefaultRelockWaitSec, "the default 125 s wait");
+        env.Run(5000, () => ck.State == ChestKeyLooter.Phase.Waiting);
+        Check.Eq(ck.State, ChestKeyLooter.Phase.Waiting, "looted, waiting");
+        long lootDone = env.T;
+        env.Run(10_000, () => keyAt.Count >= 2);
+        Check.Eq(keyAt.Count, 2, "the next key went");
+        Check.True(env.T - lootDone < 1_000, $"within a second of the re-lock, not 125 s ({env.T - lootDone} ms)");
+        Check.True(env.Logs.Any(l => l.Contains("re-locked")), "the re-lock is logged");
+        Check.True(ck.RelockSeen, "the run knows the chest re-locks as it closes (the panel hides the wait)");
+        Check.Eq(env.Said.Count(s => s.Contains("re-locks as it closes")), 1, "said in chat once");
+        env.Run(5000, () => ck.State == ChestKeyLooter.Phase.Waiting);
+        Check.True(ck.Status.Contains("it re-locks as it closes") && !ck.Status.Contains(" s) -"), "no countdown in the status: " + ck.Status);
+
+        // A whole cycle on such a chest takes ~the loot time plus a little, not the 5 s floor of before.
+        env.Run(60_000, () => keyAt.Count >= 12);
+        long per = (keyAt[11] - keyAt[1]) / 10;
+        Check.True(per < 3_000, $"a cycle takes {per} ms (loot 1 s + open + settle)");
+
+        // The re-lock waits for the close: shown open, the key does not go.
+        var e2 = NewChest(out var c2);
+        e2.Unlimited = true; e2.AutoLootMs = 1000; e2.ShownOpen = true;
+        int keys2 = 0;
+        e2.OnKey = _ => { keys2++; e2.Locked = false; return 0u; };
+        c2.Start(out _);
+        e2.Run(5000, () => c2.State == ChestKeyLooter.Phase.Waiting);
+        e2.Locked = true;
+        e2.Run(1_500);
+        Check.Eq(keys2, 1, "the client still shows the chest open: no key yet");
+        e2.ShownOpen = false;
+        e2.Run(2_000, () => keys2 >= 2);
+        Check.Eq(keys2, 2, "shown closed: it goes");
+
+        // A locked read never preceded by an unlocked one (stale) does not cut the wait short.
+        var e3 = NewChest(out var c3);
+        e3.Unlimited = true; e3.AutoLootMs = 1000; e3.ShownOpen = false; e3.Locked = true;
+        int keys3 = 0;
+        e3.OnKey = _ => { keys3++; return 0u; };   // no Locked=false ever arrives
+        c3.Start(out _);
+        e3.Run(5000, () => c3.State == ChestKeyLooter.Phase.Waiting);
+        e3.Run(ChestKeyLooter.MinRelockMs - 3000);
+        Check.Eq(keys3, 1, "a stale locked read: no key before MinRelockMs");
+    }
+
+    // "after a certain amount of time it stops picking up items, chest opens, but items don't get picked up" (2026-11-28).
+    private static void ChestStopsWhenNothingTaken()
+    {
+        var env = NewChest(out var ck);
+        env.Unlimited = true;
+        env.AutoLootMs = 300;
+        Serve(env, ck, spendKey: false);
+        int chest = 0;
+        env.Tally = () => chest switch { 1 => (2, 1), 2 => (0, 0), _ => (2, 0) };   // 1: took 1 of 2; 2: nothing wanted; then: wanted, none taken
+        env.OnOpen = () => { chest++; return true; };
+        ck.RelockWaitSec = 1;
+        ck.Start(out _);
+        env.Run(600_000, () => !ck.Running);
+        Check.False(ck.Running, "stopped");
+        Check.Eq(ck.Looted, 2 + ChestKeyLooter.MaxStarvedChests, $"after {ChestKeyLooter.MaxStarvedChests} chests in a row with wanted loot and none taken");
+        string said = Said(env);
+        Check.True(said.Contains("none of it could be picked up") && said.Contains("Olthoi Breastplate") && said.Contains("no more keys spent"), "says why and names the item: " + said);
+        Check.True(said.Contains("took 1 of 2 wanted"), "each chest says what it took: " + said);
+
+        // One chest that gives something resets the count.
+        var e2 = NewChest(out var c2);
+        e2.Unlimited = true; e2.AutoLootMs = 300;
+        Serve(e2, c2, spendKey: false);
+        int n2 = 0;
+        e2.Tally = () => n2 % 2 == 0 ? (1, 1) : (1, 0);   // every other chest gives nothing
+        e2.OnOpen = () => { n2++; return true; };
+        c2.RelockWaitSec = 1;
+        c2.Start(out _);
+        e2.Run(200_000, () => c2.Looted >= 20 || !c2.Running);
+        Check.True(c2.Running && c2.Looted >= 20, $"no {ChestKeyLooter.MaxStarvedChests} in a row: it keeps going ({c2.Looted})");
+        c2.Stop();
     }
 
     /// <summary>Runs one cycle on two same-named keys and returns how long after the open the second key went.</summary>
-    private static long NextKeyAfterOpen(int relockSec, Action<ChestEnv, ChestKeyLooter>? duringWait = null)
+    private static long NextKeyAfterOpen(int relockSec, Action<ChestEnv, ChestKeyLooter>? duringWait = null, bool? shownOpen = null)
     {
         var env = NewChest(out var ck);
+        env.ShownOpen = shownOpen;
         env.Keys.Clear(); env.Keys.Add(11); env.Keys.Add(12);
         Serve(env, ck);
         env.AutoLootMs = 1000;
@@ -482,10 +638,10 @@ internal static class ItemToolTests
         NewChest(out var c0);
         Check.Eq(c0.RelockWaitSec, ChestKeyLooter.DefaultRelockWaitSec, "default 125 s (the wait before the setting)");
         Check.Eq(ChestKeyLooter.RegenWaitMs, 125_000L, "the default is the old wait");
-        c0.RelockWaitSec = 1;
-        Check.Eq(c0.RelockWaitSec, ChestKeyLooter.MinRelockWaitSec, "1 s is raised to the least, 5 s");
+        c0.RelockWaitSec = 0;
+        Check.Eq(c0.RelockWaitSec, ChestKeyLooter.MinRelockWaitSec, "0 s is raised to the least, 1 s");
         c0.RelockWaitSec = -40;
-        Check.Eq(c0.RelockWaitSec, 5, "a negative value too");
+        Check.Eq(c0.RelockWaitSec, 1, "a negative value too");
         c0.RelockWaitSec = 100_000;
         Check.Eq(c0.RelockWaitSec, ChestKeyLooter.MaxRelockWaitSec, "100000 s is cut to the most, 600 s");
         Check.Eq(ChestKeyLooter.ClampRelockWaitSec(45), 45, "in range: kept");
@@ -497,8 +653,15 @@ internal static class ItemToolTests
         Check.True(at >= 125_000 && at < 127_000, $"default: ~125 s after the open, as before ({at} ms)");
         at = NextKeyAfterOpen(5);
         Check.True(at >= 5_000 && at < 7_000, $"5 s: ~5 s after the open ({at} ms)");
+        // 1 s: the loot (1 s here) ends after that; with no close seen the old 2 s after the loot holds.
         at = NextKeyAfterOpen(1);
-        Check.True(at >= 5_000, $"1 s is used as 5 s ({at} ms)");
+        Check.True(at >= 1_000 + ChestKeyLooter.AfterLootMaxMs && at < 1_000 + ChestKeyLooter.AfterLootMaxMs + 1_500, $"1 s, close not seen: ~2 s after the loot ({at} ms)");
+        // ... and with the close seen (the client shows the chest shut at once), CloseSettleMs after it.
+        at = NextKeyAfterOpen(1, (env, _) => { }, shownOpen: false);
+        Check.True(at >= 1_000 + ChestKeyLooter.CloseSettleMs && at < 1_000 + ChestKeyLooter.CloseSettleMs + 1_000, $"1 s, close seen: ~{ChestKeyLooter.CloseSettleMs} ms after the loot ({at} ms)");
+        // A close that isn't seen in time: AfterLootMaxMs still ends the wait.
+        at = NextKeyAfterOpen(1, (env, _) => { }, shownOpen: true);
+        Check.True(at >= 1_000 + ChestKeyLooter.AfterLootMaxMs && at < 1_000 + ChestKeyLooter.AfterLootMaxMs + 1_500, $"1 s, the client still shows it open: ~2 s after the loot ({at} ms)");
 
         // Changed while the wait runs (the panel, mid-run): the running wait follows.
         at = NextKeyAfterOpen(ChestKeyLooter.DefaultRelockWaitSec, (env, ck) => { env.Run(10_000); ck.RelockWaitSec = 30; });
@@ -509,7 +672,7 @@ internal static class ItemToolTests
 
     private static void ChestRelockProbes()
     {
-        foreach (int sec in new[] { 20, 5, ChestKeyLooter.DefaultRelockWaitSec })
+        foreach (int sec in new[] { 20, 5, 1, ChestKeyLooter.DefaultRelockWaitSec })
         {
             var env = NewChest(out var ck);
             env.Unlimited = true;
@@ -529,7 +692,7 @@ internal static class ItemToolTests
             Check.Eq(keyAt.Count, 1 + limit + 1, $"{sec} s: bounded: the first use, the one after the wait, one per ask");
             for (int i = 2; i < keyAt.Count; i++)
                 Check.True(keyAt[i] - keyAt[i - 1] >= every, $"{sec} s: ask {i} came {keyAt[i] - keyAt[i - 1]} ms after the last (at least {every})");
-            Check.True(keyAt.Zip(keyAt.Skip(1), (a, b) => b - a).All(d => d >= ChestKeyLooter.MinProbeMs), $"{sec} s: never two key uses under 5 s apart");
+            Check.True(keyAt.Skip(1).Zip(keyAt.Skip(2), (a, b) => b - a).All(d => d >= ChestKeyLooter.MinProbeMs), $"{sec} s: never two asks under 5 s apart");
             Check.Eq(env.Sent.Count(s => s == "open"), 1, $"{sec} s: the empty chest is not opened again");
             Check.True(Said(env).Contains("hasn't re-locked"), $"{sec} s: says why: " + Said(env));
         }
@@ -582,12 +745,15 @@ internal static class ItemToolTests
             left = Items.Contains(itemId) ? (Counts.TryGetValue(itemId, out int c) ? c : 1) : 0;
             return !Items.Contains(itemId) || left < count;
         }
-        public bool Send(int itemId, int targetId)
+        public readonly List<int> Amounts = new();                  // each give's amount (0 = the whole object)
+        public int PendingAmount;
+        public bool Send(int itemId, int targetId, int amount)
         {
             Sent.Add((T, itemId));
+            Amounts.Add(amount);
             if (Silent) return true;
             if (Refuses.Contains(itemId)) { Refusals++; return true; }
-            PendingLand = itemId; LandAt = T + LandMs;
+            PendingLand = itemId; PendingAmount = amount; LandAt = T + LandMs;
             return true;
         }
         public int RefusalSeq() => Refusals;
@@ -602,7 +768,9 @@ internal static class ItemToolTests
                 T += 50;
                 if (PendingLand != 0 && T >= LandAt)
                 {
-                    if (TakesOneAtATime && Counts.TryGetValue(PendingLand, out int c) && c > 1) Counts[PendingLand] = c - 1;
+                    int have = Counts.TryGetValue(PendingLand, out int c) ? c : 1;
+                    int take = TakesOneAtATime ? 1 : PendingAmount > 0 ? PendingAmount : have;   // a split give takes its amount
+                    if (take < have) Counts[PendingLand] = have - take;
                     else Items.Remove(PendingLand);
                     PendingLand = 0;
                 }
@@ -712,6 +880,131 @@ internal static class ItemToolTests
         Check.False(q2.Running, "Stop always works");
     }
 
+    // ── Amount and Every (2026-11-27; spotted by SilentKelpie, Forgejo rynth PR #12) ──
+
+    private static void GiveAmountSplits()
+    {
+        var env = NewGive(out var qg);
+        env.Items.Clear(); env.Items.AddRange(new[] { 1, 2 });
+        env.Counts[1] = 3; env.Counts[2] = 50;
+        qg.SetAmount(20);
+        Check.True(qg.Start(out _), "starts");
+        Check.True(env.Said[0].Contains("20 of 'Mana Mote'"), "the start line says the amount: " + env.Said[0]);
+        env.Run(30_000, () => !qg.Running);
+        Check.Eq(string.Join(",", env.Sent.Select(s => s.Item)), "1,2", "the small stack whole, then the big one");
+        Check.Eq(string.Join(",", env.Amounts), "0,17", "the 3-stack goes whole (amount 0); 17 split off the 50");
+        Check.Eq(qg.Units, 20, "20 units in all");
+        Check.Eq(env.Counts[2], 33, "33 stay in the pack");
+        Check.True(env.Said.Last().Contains("gave 20"), "the round ends at the amount: " + env.Said.Last());
+        Check.False(qg.Running, "one round (Every 0): done");
+
+        // Amount 0 is the old behaviour: every unit.
+        var e2 = NewGive(out var q2);
+        e2.Counts[2] = 5;
+        q2.Start(out _);
+        e2.Run(30_000, () => !q2.Running);
+        Check.Eq(q2.Units, 7, "Amount 0: everything (1 + 5 + 1)");
+        Check.True(e2.Amounts.All(a => a == 0), "whole objects only");
+
+        Check.Eq(new QuickGive(new GiveEnv()).Amount, 0, "Amount starts at 0 (all)");
+        q2.SetAmount(-5); Check.Eq(q2.Amount, 0, "clamped at 0");
+        q2.SetAmount(int.MaxValue); Check.Eq(q2.Amount, QuickGive.MaxAmount, "clamped at the most");
+    }
+
+    private static void GiveAmountOnePerGive()
+    {
+        var env = NewGive(out var qg);
+        env.Items.Clear(); env.Items.Add(1);
+        env.Counts[1] = 10;
+        env.TakesOneAtATime = true;
+        qg.SetAmount(3);
+        qg.Start(out _);
+        env.Run(60_000, () => !qg.Running);
+        Check.Eq(qg.Units, 3, "three units, one a give");
+        Check.Eq(env.Counts[1], 7, "seven left in the pack");
+        Check.Eq(env.Sent.Count, 3, "three gives");
+    }
+
+    private static void GiveEveryRounds()
+    {
+        var env = NewGive(out var qg);
+        env.Items.Clear(); env.Items.Add(1);
+        env.Counts[1] = 10;
+        qg.SetAmount(2);
+        qg.SetEvery(30);
+        qg.Start(out _);
+        Check.True(env.Said[0].Contains("every 30 s until you stop it"), "the start line says it repeats: " + env.Said[0]);
+        env.Run(5_000);
+        Check.Eq(qg.Units, 2, "round 1: 2 units");
+        Check.Eq(qg.State, QuickGive.Phase.Waiting, "then waits");
+        Check.True(qg.Status.Contains("next round in"), "the status counts down: " + qg.Status);
+        Check.True(qg.NextRoundInMs > 20_000, "about 30 s to go");
+        env.Run(30_000);
+        Check.Eq(qg.Units, 4, "round 2 after the interval");
+        Check.Eq(qg.Rounds, 2, "two rounds");
+
+        // Between rounds: out of range holds the next one, it goes when the target is back.
+        env.Meters = 12;
+        env.Run(40_000);
+        Check.Eq(qg.Units, 4, "target 12 m away: no round");
+        Check.True(qg.Running, "still running");
+        Check.True(qg.Status.Contains("then waits"), "the status says why: " + qg.Status);
+        env.Meters = 2;
+        env.Run(3_000);
+        Check.Eq(qg.Units, 6, "back in range: the round goes");
+
+        // A fight holds it too.
+        env.Combat = true;
+        env.Run(40_000);
+        Check.Eq(qg.Units, 6, "in a fight: no round");
+        env.Combat = false;
+        env.Run(3_000);
+        Check.Eq(qg.Units, 8, "after the fight: the round goes");
+
+        // None left: the run waits for more.
+        env.Items.Clear();
+        env.Run(40_000);
+        Check.True(qg.Running, "none left: still running, waiting for more");
+        Check.True(qg.Status.Contains("no 'Mana Mote' in your packs"), "says so: " + qg.Status);
+        env.Items.Add(5); env.Counts[5] = 4;
+        env.Run(3_000);
+        Check.Eq(qg.Units, 10, "new ones go in the next round");
+
+        qg.Stop("stopped by you");
+        Check.False(qg.Running, "Stop ends it");
+        Check.True(env.Said.Last().Contains("rounds"), "the result counts the rounds: " + env.Said.Last());
+
+        // Every with nothing carried still starts (the first round waits).
+        var e2 = NewGive(out var q2);
+        e2.Items.Clear();
+        q2.SetEvery(10);
+        Check.True(q2.Start(out _), "Every set: starts with none carried");
+        q2.SetEvery(0);
+        var e3 = NewGive(out var q3);
+        e3.Items.Clear();
+        Check.False(q3.Start(out _), "Every 0: refused with none carried, as before");
+    }
+
+    private static void GiveEveryMidRound()
+    {
+        void Case(string name, Action<GiveEnv> change, bool runEnds)
+        {
+            var env = NewGive(out var qg);
+            env.Items.Clear(); env.Items.AddRange(Enumerable.Range(1, 30));
+            qg.SetEvery(20);
+            qg.Start(out _);
+            env.Run(600);
+            change(env);
+            env.Run(5000);
+            Check.Eq(qg.Running, !runEnds, $"{name}: {(runEnds ? "the run ends" : "the run goes on")}");
+            if (!runEnds) Check.Eq(qg.State, QuickGive.Phase.Waiting, $"{name}: the round ended, the next is due");
+        }
+        Case("fight", e => e.Combat = true, runEnds: false);
+        Case("vanishes", e => e.Loaded = false, runEnds: false);
+        Case("moves away", e => e.Meters = 30, runEnds: false);
+        Case("renamed", e => e.TargetName = "Somebody Else", runEnds: true);
+    }
+
     private static void GiveStartRefusals()
     {
         var env = NewGive(out var qg);
@@ -819,7 +1112,7 @@ internal static class ItemToolTests
         }
 
         /// <summary>The player types / presses: a trusted command.</summary>
-        public void Cmd(string args) => P.QueueItemToolCommand(args, trusted: true);
+        public void Cmd(string args, bool trusted = true) => P.QueueItemToolCommand(args, trusted);
     }
 
     private static string ProfilePath(string name)
@@ -881,6 +1174,49 @@ internal static class ItemToolTests
     }
 
     private static string Chat() => string.Join(" | ", FakeHost.Chat);
+
+    private const uint SidePack = 0x80290200, JunkBase = 0x80291000, SideJunkBase = 0x80292000;
+
+    /// <summary>The chest looter's room check with the main pack full and <paramref name="sideUsed"/> of a 24-slot side pack's slots used.</summary>
+    private static string? NoRoomWithFullMain(int sideUsed, bool mainFull = true)
+    {
+        BaseWorld();
+        FakeHost.Names[SidePack] = "Backpack";
+        FakeHost.ItemTypes[SidePack] = 0x200;
+        FakeHost.Ints[(SidePack, 6u)] = 24;   // ItemsCapacity
+        FakeHost.Containers[SidePack] = Player;
+        var ids = new List<uint> { Chest, Key, Key2, Gem, SidePack };
+        for (uint i = 0; i < (mainFull ? 102u : 50u); i++)
+        {
+            uint j = JunkBase + i;
+            FakeHost.Names[j] = $"Junk {i}"; FakeHost.ItemTypes[j] = 0x80; FakeHost.Containers[j] = Player;
+            ids.Add(j);
+        }
+        for (uint i = 0; i < sideUsed; i++)
+        {
+            uint j = SideJunkBase + i;
+            FakeHost.Names[j] = $"Side junk {i}"; FakeHost.ItemTypes[j] = 0x80; FakeHost.Containers[j] = SidePack;
+            ids.Add(j);
+        }
+        var bot = new Bot(FakeHost.Create(Player), ProfilePath("itemtool-chest.json"), ids.ToArray());
+        bot.Cache.GetDirectInventory(forceRefresh: true);
+        bot.Call("EnsureItemTool");
+        var env = (IChestKeyEnv)typeof(ChestKeyLooter).GetField("_env", Any)!.GetValue(bot.Get<ChestKeyLooter>("_chestKey"))!;
+        return env.NoRoomReason();
+    }
+
+    // 2026-11-28: looting stopped with a full main pack although the side packs had room; it should
+    // fill the side packs (the looter makes room since e026c97c).
+    private static void PluginNoRoomOnlyWhenAllFull()
+    {
+        Check.Eq(NoRoomWithFullMain(0, mainFull: false), null, "room in the main pack: keys go");
+        Check.Eq(NoRoomWithFullMain(0), null, "main pack full, an empty side pack: keys go (the looter moves one item to the side pack, then picks up)");
+        Check.Eq(NoRoomWithFullMain(22), null, "2 side slots left: still goes");
+        string? one = NoRoomWithFullMain(23);
+        Check.True(one != null && one.Contains("1 free slot(s) left in all your packs"), "1 slot left in all: held (looting keeps 2 for weapon swaps): " + one);
+        string? none = NoRoomWithFullMain(24);
+        Check.True(none != null && none.Contains("0 free slot(s)"), "every pack full: held: " + none);
+    }
 
     private static void PluginChestRun()
     {
@@ -1064,6 +1400,43 @@ internal static class ItemToolTests
 
     // ── Chest re-lock wait (the setting) ─────────────────────────────────────
 
+    private static void PluginGiveAmountEvery()
+    {
+        BaseWorld();
+        var bot = MakeBot("itemtool-giveamount.json");
+        string Run(string words, bool trusted = true)
+        {
+            FakeHost.Chat.Clear();
+            bot.Cmd(words, trusted);
+            bot.Tick();
+            return Chat();
+        }
+        string said = Run("giveamount 20");
+        var qg = bot.Get<QuickGive>("_quickGive");
+        Check.Eq(qg.Amount, 20, "giveamount 20");
+        Check.True(said.Contains("gives 20 a round"), "answers: " + said);
+        said = Run("giveevery 45");
+        Check.Eq(qg.EverySec, 45, "giveevery 45");
+        Check.True(said.Contains("a round every 45 s"), "answers: " + said);
+        said = Run("giveamount");
+        Check.True(said.Contains("Amount") && said.Contains("is 20"), "no number: says the value: " + said);
+        said = Run("giveevery soon");
+        Check.Eq(qg.EverySec, 45, "not a number: unchanged");
+        Check.True(said.Contains("'soon' isn't a number"), "says why: " + said);
+        said = Run("giveevery 999999");
+        Check.Eq(qg.EverySec, QuickGive.MaxEverySec, "clamped to the most");
+        Check.True(said.Contains("past the most"), "says it was clamped: " + said);
+        said = Run("giveamount 0", trusted: false);
+        Check.Eq(qg.Amount, 0, "a meta may set them (they only shape a give)");
+        Check.True(said.Contains("every matching item"), "answers: " + said);
+        Run("giveevery 0");
+
+        string json = bot.P.BuildItemToolJson();
+        Check.True(json.Contains("\"amount\":0") && json.Contains("\"everySec\":0") && json.Contains("\"amountMax\":" + QuickGive.MaxAmount)
+            && json.Contains("\"everyMax\":" + QuickGive.MaxEverySec) && json.Contains("\"rounds\":0") && json.Contains("\"nextInSec\":0"),
+            "the Item Tool panel's data carries Amount and Every: " + json);
+    }
+
     private static void PluginRelockCommand()
     {
         BaseWorld();
@@ -1083,9 +1456,11 @@ internal static class ItemToolTests
         Check.True(said.Contains("re-lock wait = 30 s"), "answers with the value now: " + said);
         Check.Eq(bot.Get<ChestKeyLooter>("_chestKey").RelockWaitSec, 30, "the looter has it");
 
+        said = Run("relock 0");
+        Check.Eq(bot.S.ChestRelockWaitSec, ChestKeyLooter.MinRelockWaitSec, "0 s is raised to 1 s");
+        Check.True(said.Contains("re-lock wait = 1 s") && said.Contains("the least is 1 s"), "says it was clamped: " + said);
         said = Run("relock 2");
-        Check.Eq(bot.S.ChestRelockWaitSec, ChestKeyLooter.MinRelockWaitSec, "2 s is raised to 5 s");
-        Check.True(said.Contains("re-lock wait = 5 s") && said.Contains("the least is 5 s"), "says it was clamped: " + said);
+        Check.Eq(bot.S.ChestRelockWaitSec, 2, "2 s is kept (the least was 5 s until 2026-11-28)");
 
         said = Run("chest relock 9999");
         Check.Eq(bot.S.ChestRelockWaitSec, ChestKeyLooter.MaxRelockWaitSec, "'chest relock' works too; 9999 is cut to 600");
@@ -1099,13 +1474,25 @@ internal static class ItemToolTests
         Check.True(said.Contains("'soon' isn't a number") && said.Contains("still 45 s") && said.Contains("/ra itemtool relock <seconds>"), "says why, the value and the usage: " + said);
 
         said = Run("relock");
-        Check.True(said.Contains("re-lock wait = 45 s") && said.Contains("5-600 s, default 125"), "no number: says the value and the range: " + said);
+        Check.True(said.Contains("re-lock wait = 45 s") && said.Contains("1-600 s, default 125"), "no number: says the value and the range: " + said);
         Check.Eq(bot.S.ChestRelockWaitSec, 45, "and changes nothing");
 
-        // The panel reads it.
+        // The panel reads it (the engine's slider takes its least from relockMin, never under 1).
         string json = bot.P.BuildItemToolJson();
-        Check.True(json.Contains("\"relockSec\":45") && json.Contains("\"relockMin\":5") && json.Contains("\"relockMax\":600") && json.Contains("\"relockReady\":true"),
+        Check.True(json.Contains("\"relockSec\":45") && json.Contains("\"relockMin\":1") && json.Contains("\"relockMax\":600") && json.Contains("\"relockReady\":true"),
             "the Item Tool panel's data carries the setting: " + json);
+        Check.True(json.Contains("\"relockSeen\":false"), "no run has seen a re-lock");
+
+        // A running looter that saw the chest re-lock as it closes: the panel's wait control goes
+        // (relockSec 0 hides it), the setting itself is kept.
+        var ck = bot.Get<ChestKeyLooter>("_chestKey");
+        typeof(ChestKeyLooter).GetField("<State>k__BackingField", Any)!.SetValue(ck, ChestKeyLooter.Phase.Waiting);
+        typeof(ChestKeyLooter).GetField("<RelockSeen>k__BackingField", Any)!.SetValue(ck, true);
+        json = bot.P.BuildItemToolJson();
+        Check.True(json.Contains("\"relockSec\":0,") && json.Contains("\"relockSeen\":true"), "re-lock seen while running: the control is hidden: " + json);
+        Check.Eq(bot.S.ChestRelockWaitSec, 45, "the setting is unchanged");
+        typeof(ChestKeyLooter).GetField("<State>k__BackingField", Any)!.SetValue(ck, ChestKeyLooter.Phase.Idle);
+        Check.True(bot.P.BuildItemToolJson().Contains("\"relockSec\":45"), "stopped: the control is back");
 
         // The wait the running looter uses is the setting's (the tick hands it over).
         bot.S.ChestRelockWaitSec = 77;
@@ -1141,7 +1528,7 @@ internal static class ItemToolTests
         Check.Eq(dst.ChestRelockWaitSec, 125, "an old profile loads 125 s");
         var edited = JsonSerializer.Deserialize("{\"ChestRelockWaitSec\":0}", RynthAiJsonContext.Default.LegacyUiSettings)!;
         copy.Invoke(null, new object[] { edited, dst });
-        Check.Eq(dst.ChestRelockWaitSec, ChestKeyLooter.MinRelockWaitSec, "a hand-edited 0 loads as 5 s");
+        Check.Eq(dst.ChestRelockWaitSec, ChestKeyLooter.MinRelockWaitSec, "a hand-edited 0 loads as 1 s");
 
         // The engine's settings payload: carries it; an engine that has no row for it leaves it alone.
         var payload = JsonSerializer.Deserialize("{\"PatrolOnLogin\":false}", RynthAiJsonContext.Default.SettingsBridgePayload);

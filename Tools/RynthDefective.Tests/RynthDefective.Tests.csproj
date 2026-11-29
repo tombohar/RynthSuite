@@ -53,6 +53,9 @@
     <Compile Include="..\..\Plugins\Shared\SafeImGui.cs" Link="Shared\SafeImGui.cs" />
     <Compile Include="..\..\Plugins\Shared\RynthUi\RynthUi.cs" Link="Shared\RynthUi\RynthUi.cs" />
     <Compile Include="..\..\Plugins\Shared\RynthUi\RynthIcons.cs" Link="Shared\RynthUi\RynthIcons.cs" />
+    <!-- The Appraisal window's name tables (linked into RynthDefective from RynthAi). -->
+    <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\Meta\PropertyNames.cs" Link="Shared\PropertyNames.cs" />
+    <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\ItemInfo\MagItemInfoTables.cs" Link="Shared\MagItemInfoTables.cs" />
     <Compile Include="..\..\..\RynthCore\src\RynthCore.Engine\UI\ScriptWindows\DisplayListParser.cs" Link="Engine\DisplayListParser.cs" />
   </ItemGroup>
   <ItemGroup>

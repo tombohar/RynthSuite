@@ -18,6 +18,14 @@ internal static class DefReplies
         _ => (false, $"This RynthCore has no {title} window (it needs plugin API v90)."),
     };
 
+    /// <summary>A window after a pop out / dock: <paramref name="state"/> 1 popped out, 0 docked, -1 not open (or no such window).</summary>
+    public static (bool Ok, string Text) PoppedOut(string title, int state) => state switch
+    {
+        1 => (true, $"{title} popped out: its own window, which you can put on another screen."),
+        0 => (true, $"{title} docked back into the game window."),
+        _ => (false, $"The {title} isn't open: open it first (/rdef appraisal), then pop it out."),
+    };
+
     /// <summary>
     /// /rdef daynight [show|hide]: the Day/Night timer after it (<paramref name="state"/> as <see cref="Window"/>),
     /// then the time now when the clock can be read (null = not in world): "Day/Night timer shown. Night now

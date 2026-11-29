@@ -70,6 +70,7 @@ internal sealed class DefStore
             st.IndependentBar = Bool(s, "independentBar", st.IndependentBar);   // missing (a file from before 2026-10-27): off
             st.QuantityBox = Bool(s, "quantityBox", st.QuantityBox);   // missing (a file from before 2026-10-30): on
             st.ClearStuckBusy = Bool(s, "clearStuckBusy", st.ClearStuckBusy);   // missing (a file from before 2026-11-04): off
+            st.AppraisalPinned = Bool(s, "appraisalPinned", st.AppraisalPinned);   // missing (a file from before 2026-11-28): off
             st.BarOpen = Bool(s, "barOpen", st.BarOpen);
             st.PickerOpen = Bool(s, "pickerOpen", st.PickerOpen);
             st.Clamp();
@@ -192,6 +193,7 @@ internal sealed class DefStore
             w.WriteBoolean("independentBar", s.IndependentBar);
             w.WriteBoolean("quantityBox", s.QuantityBox);
             w.WriteBoolean("clearStuckBusy", s.ClearStuckBusy);
+            w.WriteBoolean("appraisalPinned", s.AppraisalPinned);
             w.WriteBoolean("barOpen", s.BarOpen);
             w.WriteBoolean("pickerOpen", s.PickerOpen);
             w.WriteEndObject();

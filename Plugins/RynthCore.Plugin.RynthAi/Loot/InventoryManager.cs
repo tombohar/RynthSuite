@@ -335,6 +335,97 @@ public sealed class InventoryManager
     // tip a near-full sub-pack). It reuses AutoCram's single per-tick `inv` snapshot via
     // the snapshot overload (no extra BFS / no double-refresh).
 
+    // ── Room for loot (2026-11-28) ────────────────────────────────────────
+    // The client takes a corpse or chest item only into the main pack (8c14ea53, "You must first pick
+    // up the Silver Pea"), so with the main pack full the looter left every item that joins no stack,
+    // side packs empty or not. With RynthSort's auto-sort on (Auto Cram off) nothing ever emptied the
+    // main pack, and Auto Cram never runs while a corpse is open, so a big corpse lost what didn't fit.
+    // Now a pickup that finds the main pack full and a side pack with room first moves one loose item
+    // from the main pack into that side pack (a pack-to-pack move, which the client sends); the pickup
+    // then takes the freed slot. Loot the looter brought in goes first, newest first; then other loose
+    // items, newest first, with kits, stones and food last. Never a worn or wielded item, a pack, a
+    // focus, a weapon or wand, a UST, a Weapons-tab item, or one whose move failed lately.
+
+    private int _roomMoveId;
+
+    /// <summary>
+    /// Moves one loose item out of the main pack into the side pack with the most room, so a loot
+    /// pickup fits there. <paramref name="lootedNewestFirst"/>: the items the looter brought in, newest
+    /// first; they go first. False when no side pack has a free slot or nothing may move. The move is
+    /// noted like a cram move: <see cref="MoveUnanswered"/> holds the pickup until its answer.
+    /// </summary>
+    public bool MakeLootRoom(IEnumerable<int> lootedNewestFirst, out string what)
+    {
+        what = "";
+        if (!_host.HasMoveItemInternal) return false;
+        uint player = _host.GetPlayerId();
+        if (player == 0) return false;
+        int pid = unchecked((int)player);
+        var inv = _cache.GetDirectInventory(forceRefresh: true).ToList();
+
+        // The last room move: still in the main pack after its answer, so it did not go.
+        if (_roomMoveId != 0)
+        {
+            var last = inv.FirstOrDefault(o => o.Id == _roomMoveId);
+            if (last != null && last.Container == pid)
+            {
+                RegisterFailure(_cramBackoff, _roomMoveId);
+                _host.Log($"[RynthAi] Loot room: '{last.Name}' 0x{_roomMoveId:X8} is still in the main pack after its move; trying another item.");
+            }
+            else
+                _cramBackoff.Remove(_roomMoveId);
+            _roomMoveId = 0;
+        }
+
+        int pack = WorldObjectCache.FindPackFor(inv, pid, includeMainPack: false, requireFree: 1, _host);
+        if (pack == 0) return false;
+
+        WorldObject? pick = null;
+        var byId = new Dictionary<int, WorldObject>();
+        foreach (var o in inv) byId[o.Id] = o;
+        foreach (int id in lootedNewestFirst)
+            if (byId.TryGetValue(id, out var wo) && MayMoveForRoom(wo, pid, looted: true)) { pick = wo; break; }
+        pick ??= inv.Where(o => MayMoveForRoom(o, pid, looted: false))
+                    .OrderBy(o => IsHandyKind(o) ? 1 : 0)
+                    .ThenByDescending(o => unchecked((uint)o.Id))
+                    .FirstOrDefault();
+        if (pick == null) return false;
+
+        int amount = Math.Max(1, pick.Values(LongValueKey.StackCount, 1));
+        if (!_host.MoveItemInternal(unchecked((uint)pick.Id), unchecked((uint)pack), slot: 0, amount: amount))
+        {
+            RegisterFailure(_cramBackoff, pick.Id);
+            _host.Log($"[RynthAi] Loot room: the move of '{pick.Name}' 0x{pick.Id:X8} to pack 0x{(uint)pack:X8} was turned down; backing off that item.");
+            return false;
+        }
+        _roomMoveId = pick.Id;
+        NoteMoveSent(unchecked((uint)pick.Id), pid, amount, merge: false, $"'{pick.Name}'");
+        what = $"'{pick.Name}' 0x{pick.Id:X8} to pack 0x{(uint)pack:X8}";
+        return true;
+    }
+
+    /// <summary>A loose main-pack item a loot room move may take (<paramref name="looted"/>: one the looter brought in).</summary>
+    private bool MayMoveForRoom(WorldObject wo, int playerId, bool looted)
+    {
+        if (wo.Container != playerId) return false;
+        if (wo.Values(LongValueKey.EquippedSlots, 0) != 0) return false;
+        if (WorldObjectCache.IsWieldedByPlayer(_host, wo)) return false;
+        if (wo.ObjectClass is AcObjectClass.Container or AcObjectClass.Foci or AcObjectClass.Ust) return false;
+        if (!string.IsNullOrEmpty(wo.Name) && wo.Name.IndexOf("Foci", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+        if (wo.Values(LongValueKey.ItemsCapacity, 0) > 0 || wo.Values(LongValueKey.ContainersCapacity, 0) > 0) return false;
+        if (_cramPending.ContainsKey(wo.Id)) return false;
+        if (_cramBackoff.TryGetValue(wo.Id, out var b) && RynthClock.Now < b.NextRetry) return false;
+        if (_settings.ItemRules.Any(r => r.Id == wo.Id)) return false;   // the Weapons tab keeps these at hand
+        // The character's own weapons and wands stay where the swaps find them; looted ones are loot.
+        if (!looted && wo.ObjectClass is AcObjectClass.MeleeWeapon or AcObjectClass.MissileWeapon or AcObjectClass.WandStaffOrb)
+            return false;
+        return true;
+    }
+
+    /// <summary>Things a player reaches for (RynthSort's default handy kinds): moved for room only when nothing else may go.</summary>
+    private static bool IsHandyKind(WorldObject wo) =>
+        wo.ObjectClass is AcObjectClass.HealingKit or AcObjectClass.ManaStone or AcObjectClass.Food;
+
     // ── AutoStack ─────────────────────────────────────────────────────────
 
     private bool ProcessAutoStack(List<WorldObject> inv, int playerId)

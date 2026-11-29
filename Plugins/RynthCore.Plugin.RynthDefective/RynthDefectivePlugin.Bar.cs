@@ -94,6 +94,13 @@ public sealed partial class RynthDefectivePlugin : IBarActions
             "\",\"icon\":\"\\u" + ((int)RynthIcons.Crosshair[0]).ToString("X4", CultureInfo.InvariantCulture) +
             "\",\"width\":280,\"height\":46,\"minWidth\":120,\"minHeight\":24,\"bar\":false,\"edgeToEdge\":true," +
             "\"chrome\":\"none\",\"fitHeight\":true,\"corner\":\"top\",\"scale\":\"draw\"}";
+        // The Appraisal window (2026-11-28, API v100's player picks; an engine before v100 hosts at most 8
+        // windows, so it isn't declared there): a bar button of its own, first at the right.
+        string appraisal = !UsesAppraisal ? "" :
+            ",{\"id\":\"appraisal\",\"title\":\"" + Appraisal.AppraisalWindow.Title + "\",\"surface\":\"" + AppraisalSurface +
+            "\",\"icon\":\"\\u" + ((int)RynthIcons.MagnifyingGlass[0]).ToString("X4", CultureInfo.InvariantCulture) +
+            "\",\"width\":300,\"height\":220,\"minWidth\":200,\"minHeight\":60,\"bar\":true,\"edgeToEdge\":true," +
+            "\"chrome\":\"none\",\"fitHeight\":true,\"corner\":\"topRight\",\"scale\":\"draw\"}";
         // Where your corpses are (a bar button of its own).
         string corpses = ",{\"id\":\"corpses\",\"title\":\"" + Corpses.CorpsesWindow.Title + "\",\"surface\":\"" + CorpsesSurface +
             "\",\"icon\":\"\\u" + ((int)RynthIcons.Skull[0]).ToString("X4", CultureInfo.InvariantCulture) +
@@ -104,14 +111,15 @@ public sealed partial class RynthDefectivePlugin : IBarActions
             "\",\"icon\":\"\\u" + ((int)RynthIcons.Sun[0]).ToString("X4", CultureInfo.InvariantCulture) +
             "\",\"width\":150,\"height\":26,\"minWidth\":70,\"minHeight\":20,\"bar\":true,\"edgeToEdge\":true," +
             "\"chrome\":\"none\",\"fitHeight\":true,\"scale\":\"draw\"}";
-                // The extra bars (the engine hosts at most 8 windows for a plugin: these five and up to three of them).
+        // The extra bars (an engine before v100 hosts at most 8 windows for a plugin: these five and up to three
+        // of them; v100 hosts 12, and the Appraisal window makes nine).
         string extras = "";
         foreach (int n in _extraNumbers)
             extras += ",{\"id\":\"bar" + n.ToString(CultureInfo.InvariantCulture) + "\",\"title\":\"" + ExtraBar.TitleOf(n) + "\",\"surface\":\""
                 + ExtraBar.SurfaceOf(n) + "\",\"icon\":\"\\u" + ((int)RynthIcons.Lightning[0]).ToString("X4", CultureInfo.InvariantCulture) +
                 "\",\"width\":300,\"height\":80,\"minWidth\":90,\"minHeight\":40,\"bar\":false,\"edgeToEdge\":true," +
                 "\"chrome\":\"none\",\"fitHeight\":true,\"scale\":\"draw\"}";
-        return "{\"version\":1,\"windows\":[" + bar + panels + selection + corpses + dayNight + extras + "]}";
+        return "{\"version\":1,\"windows\":[" + bar + panels + selection + appraisal + corpses + dayNight + extras + "]}";
     }
 
     /// <summary>"window:bar2" ... "window:bar4": an extra bar's surface, and its number.</summary>

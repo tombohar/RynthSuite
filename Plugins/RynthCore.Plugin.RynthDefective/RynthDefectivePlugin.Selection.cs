@@ -44,6 +44,7 @@ public sealed partial class RynthDefectivePlugin
     {
         if (targetId != 0 && targetId == _selectionId)
             _health = new HealthSeen(targetId, healthRatio, currentHealth, maxHealth);
+        NoteAppraisalHealth(targetId, healthRatio);
     }
 
     /// <summary>RynthPluginRenderEmbed "window:selection". 1 drawn, 0 not ready, -2 failed (three in a row). Render thread.</summary>

@@ -38,6 +38,12 @@
     <!-- "RynthServer.QuestPack": the active server plugin's quest pack (as in the plugin's csproj). -->
     <Compile Include="..\..\Plugins\Shared\RynthServerQuestPackApi.cs" Link="RynthOracle\Shared\RynthServerQuestPackApi.cs" />
     <Compile Include="..\..\Plugins\Shared\ServerQuestPackClient.cs" Link="RynthOracle\Shared\ServerQuestPackClient.cs" />
+    <!-- "RynthServer.QuestGuide": the reader (as in the plugin's csproj) and a server plugin's side (the tests serve a guide). -->
+    <Compile Include="..\..\Plugins\Shared\RynthServerQuestGuideApi.cs" Link="RynthOracle\Shared\RynthServerQuestGuideApi.cs" />
+    <Compile Include="..\..\Plugins\Shared\QuestGuideData.cs" Link="RynthOracle\Shared\QuestGuideData.cs" />
+    <Compile Include="..\..\Plugins\Shared\ServerQuestGuideClient.cs" Link="RynthOracle\Shared\ServerQuestGuideClient.cs" />
+    <Compile Include="..\..\Plugins\Shared\ServerQuestGuideHost.cs" Link="RynthOracle\Shared\ServerQuestGuideHost.cs" />
+    <Compile Include="..\..\Plugins\Shared\QuestWikiText.cs" Link="RynthOracle\Shared\QuestWikiText.cs" />
     <Compile Include="..\..\Plugins\Shared\CommandReply.cs" Link="RynthOracle\Shared\CommandReply.cs" />
     <Compile Include="..\..\..\RynthCore\src\RynthCore.Engine\UI\ScriptWindows\DisplayListParser.cs" Link="Engine\DisplayListParser.cs" />
   </ItemGroup>

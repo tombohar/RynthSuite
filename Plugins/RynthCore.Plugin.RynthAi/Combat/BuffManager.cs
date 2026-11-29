@@ -183,14 +183,26 @@ public partial class BuffManager : IDisposable
     private readonly Dictionary<int, DateTime> _buffFailCooldownUntil = new();
     private const double BuffFailCooldownSec = 120.0;
 
-    // A vital spell LEVEL the server refused for missing components (Revitalize, Heal, Stamina
-    // to Mana...): that level is passed over for NoComponentsLevelSec and the next lower level
-    // with components is cast instead. It used to park the whole family, then retry the same
-    // top level the character had no components for (2026-10-08).
-    private readonly Dictionary<int, DateTime> _noComponentsUntil = new();
-    private const double NoComponentsLevelSec = 600.0;
-    private bool LevelLacksComponents(int spellId)
-        => _noComponentsUntil.TryGetValue(spellId, out DateTime until) && RynthClock.Now < until;
+    // A spell LEVEL the server refused for missing components (a vital: Revitalize, Heal, Stamina
+    // to Mana...; a buff since 2026-11-27): that level is passed over for SpellManager
+    // .NoComponentsSec and the next lower level is cast instead. It used to park the whole family,
+    // then retry the same top level the character had no components for (2026-10-08); a buff still
+    // did that until 2026-11-27. The list is SpellManager's, shared with combat's spell choice.
+    private bool LevelLacksComponents(int spellId) => _spellManager.LacksComponents(spellId);
+
+    /// <summary>
+    /// A hard refusal answers the last cast sent (ActionPacer.LastCastSpellId); it is the pending
+    /// buff's or vital's unless another cast (combat's) went out after it. Before, an attack refused
+    /// for components while a heal was pending parked the heal. True with nothing to tell.
+    /// </summary>
+    private static bool RefusalIsForPending(int pendingSpellId)
+    {
+        int last = ActionPacer.LastCastSpellId;
+        return pendingSpellId == 0 || last == 0 || last == pendingSpellId;
+    }
+
+    /// <summary>A spell the server refused for components: (spell name, what RynthAi does instead). The plugin shows it (Huds/CastWarningHud).</summary>
+    internal Action<string, string>? NoComponentsWarning { get; set; }
 
     // Per-family SILENT no-show counter. Distinct from _buffFailCooldownUntil
     // (which catches chat-explicit hard rejects). This catches the /god case:
@@ -3590,11 +3602,92 @@ public partial class BuffManager : IDisposable
     /// <summary>Casts that replaced an active buff of the same family at a lower level (tests, status).</summary>
     internal int BuffUpgrades { get; private set; }
 
+    /// <summary>
+    /// The spell a buff casts now: the highest level the skill allows (the Buffing tier lines) that
+    /// the character knows, passing over a level the server refused for components (the next lower
+    /// one goes instead); 0 when no level is castable, so the buff is left out until one is.
+    /// </summary>
     internal int FindBestSpellId(string baseName, AcSkillType skill)
     {
-        int id = _spellManager.GetDynamicSelfBuffId(baseName, skill);
-        return id != 0 ? id : ResolveProfileFallback(baseName, skill);
+        int id = _spellManager.GetDynamicSelfBuffId(baseName, skill, LevelLacksComponents);
+        if (id == 0) id = ResolveProfileFallback(baseName, skill);
+        if (id == 0 || !IsLastingBuff(id)) return 0;
+        return FellowshipVersion(id, skill);
     }
+
+    /// <summary>True while the character is in a fellowship (the plugin sets it; null = never).</summary>
+    internal Func<bool>? InFellowship { get; set; }
+
+    // The fellowship answer, kept a second: the picker asks per buff per tick.
+    private bool _inFellowshipCached;
+    private long _inFellowshipAt = long.MinValue / 2;
+
+    private bool InFellowshipNow()
+    {
+        long now = Environment.TickCount64;
+        if (now - _inFellowshipAt >= 1000)
+        {
+            _inFellowshipAt = now;
+            try { _inFellowshipCached = InFellowship?.Invoke() == true; }
+            catch { _inFellowshipCached = false; }
+        }
+        return _inFellowshipCached;
+    }
+
+    /// <summary>
+    /// With Use fellowship buffs in a fellowship on and in a fellowship: <paramref name="selfId"/>'s
+    /// fellowship version (the same family, so it replaces the self buff rather than stacking, and
+    /// every member gets it), at the highest level the skill allows that the character knows and that
+    /// wasn't refused for components, and never a lower level than <paramref name="selfId"/> (that
+    /// would weaken your own buff). Otherwise, or with none, <paramref name="selfId"/>.
+    /// Spotted by SilentKelpie (rynth PR #12); re-implemented here.
+    /// </summary>
+    private int FellowshipVersion(int selfId, AcSkillType skill)
+    {
+        if (!_settings.UseFellowshipBuffs || !_spellManager.IsKnownSnapshotWarm || !InFellowshipNow()) return selfId;
+        SpellCatalog.EnsureLoaded(m => _host.Log(m));   // the built-in list never loads it otherwise
+        SpellCatalogEntry? self = SpellCatalog.Get(selfId);
+        if (self == null || self.IsItemTarget || IsFellowshipSpell(self)) return selfId;
+        int maxTier = _spellManager.GetHighestBuffSpellTier(skill);
+        SpellCatalogEntry? best = null;
+        foreach (SpellCatalogEntry c in SpellCatalog.Family(self.FamilyId))
+        {
+            if (!IsFellowshipSpell(c) || c.DurationSec <= 0 || c.Level > maxTier || c.Level < self.Level) continue;
+            if (!_spellManager.IsKnownSpellId(c.Id) || LevelLacksComponents(c.Id)) continue;
+            if (best == null || c.Level > best.Level || (c.Level == best.Level && c.Power > best.Power)) best = c;
+        }
+        return best?.Id ?? selfId;
+    }
+
+    /// <summary>A spell cast on the whole fellowship (ACE's catalog: target Fellowship, or "... all Fellowship members ...").</summary>
+    internal static bool IsFellowshipSpell(SpellCatalogEntry c) =>
+        c.Target.Equals("Fellowship", StringComparison.OrdinalIgnoreCase)
+        || c.Description.Contains("fellowship member", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Buffing casts only spells that stay on (2026-11-27): never a heal for health, stamina or mana
+    /// (Heal Self, Revitalize, Mana Boost, Stamina to Mana and the other transfers; the vitals do
+    /// those, at Heal At and the like) and never a dispel, even when a list or a buff profile names
+    /// one. Lasting boosts (Regeneration, Rejuvenation, Mana Renewal) stay. The spell catalog decides
+    /// (a duration above 0 and a family that isn't a dispel); a spell it doesn't know goes by name.
+    /// Spotted by SilentKelpie (rynth PR #12); re-implemented here.
+    /// </summary>
+    internal static bool IsLastingBuff(int spellId)
+    {
+        SpellCatalog.EnsureLoaded();
+        SpellCatalogEntry? c = SpellCatalog.Get(spellId);
+        if (c != null)
+            return c.DurationSec > 0 && !c.FamilyName.Contains("Dispel", StringComparison.OrdinalIgnoreCase);
+        return !IsVitalOrDispelName(SpellTableStub.GetById(spellId)?.Name ?? "");
+    }
+
+    // By name, for a spell the catalog doesn't know: the dispels (Evaporate / Extinguish / ... All
+    // Magic), the vital heals and the transfers (Stamina to Mana, Mana to Health, ...).
+    private static readonly System.Text.RegularExpressions.Regex VitalOrDispelName = new(
+        @"All Magic|Dispel|Heal Self|Revitalize|Mana Boost|\b(Health|Stamina|Mana) to (Health|Stamina|Mana)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    internal static bool IsVitalOrDispelName(string name) => name.Length > 0 && VitalOrDispelName.IsMatch(name);
 
     // True for enchantments that live on an ITEM (armor or weapon), NOT on the
     // player. These do NOT appear in ReadPlayerEnchantments, so they must be
@@ -4087,6 +4180,10 @@ public partial class BuffManager : IDisposable
     internal static int GetSpellLevel(SpellInfo spell)
     {
         string n = spell.Name;
+        // A fellowship version (Use fellowship buffs in a fellowship): its name has no numeral (the
+        // name rules below read "Superior Volition of the Conclave" as V), so the catalog's level.
+        if (SpellCatalog.IsLoaded && SpellCatalog.Get(spell.Id) is { } fellow && IsFellowshipSpell(fellow) && fellow.Level > 0)
+            return fellow.Level;
         // "Aura of Incantation of Blood Drinker Self" etc. are tier 8 too (5400 s); they
         // fell to the "Aura of" rule below, got a 3600 s timer and recast 30 min early.
         if (n.StartsWith("Incantation") || n.Contains("Incantation of")) return 8;
@@ -5078,22 +5175,48 @@ public partial class BuffManager : IDisposable
             lower.Contains("you must specify") ||
             lower.Contains("have all the components for this spell"))
         {
+            // The refusal names no spell: it answers the LAST cast sent. With a combat cast sent
+            // after this one (an attack while a buff or heal was pending), it is that cast's
+            // (CombatManager takes it) and ours is still in flight.
+            if (!RefusalIsForPending(_pendingSpellId))
+            {
+                _host.Log($"[BuffChat] refusal is for the last cast sent ({SpellTableStub.GetById(ActionPacer.LastCastSpellId)?.Name ?? ActionPacer.LastCastSpellId.ToString()}), " +
+                          $"not pending {SpellTableStub.GetById(_pendingSpellId)?.Name ?? _pendingSpellId.ToString()}: pending kept.");
+                return;
+            }
             _cast.Result(null, "refused by the server", atStart: true);
             if (_pendingSpellId != 0)
             {
                 var pendingSpell = SpellTableStub.GetById(_pendingSpellId);
-                bool noCompsVital = _pendingSpellId == _pendingVitalSpellId
-                    && (lower.Contains("components") || lower.Contains("missing some required"));
+                bool noComps = lower.Contains("components") || lower.Contains("missing some required");
+                bool noCompsVital = _pendingSpellId == _pendingVitalSpellId && noComps;
+                // Every level refused for components is passed over (vitals, buffs and combat alike).
+                if (noComps) _spellManager.MarkNoComponents(_pendingSpellId);
+                if (noComps && pendingSpell != null)
+                    NoComponentsWarning?.Invoke(pendingSpell.Name, noCompsVital
+                        ? "RynthAi heals with a lower level of it instead, or a kit or potion."
+                        : "RynthAi buffs with a lower level of it instead.");
                 if (pendingSpell != null && noCompsVital)
                 {
                     // A vital spell: pass over this level only; the next lower one goes next.
-                    _noComponentsUntil[_pendingSpellId] = RynthClock.Now.AddSeconds(NoComponentsLevelSec);
-                    _host.WriteToChat($"[RynthAi] No components for {pendingSpell.Name}: using a lower level for {NoComponentsLevelSec / 60:0} min.", 2);
+                    _host.WriteToChat($"[RynthAi] No components for {pendingSpell.Name}: using a lower level for {SpellManager.NoComponentsSec / 60:0} min.", 2);
+                }
+                else if (pendingSpell != null && noComps && !PendingIsShield)
+                {
+                    // A buff: the same. FindBestSpellId passes over the level marked above, so the
+                    // next lower level of this buff goes next; with none left the buff is left out.
+                    // Parking the whole family here skipped the buff for the cooldown, then tried
+                    // the same top level again, although a lower level was castable.
+                    if (IsItemEnchantment(pendingSpell.Name))
+                    {
+                        _itemSpellTimers.Remove(pendingSpell.Family);
+                        SaveBuffTimers();
+                    }
+                    _host.WriteToChat($"[RynthAi] No components for {pendingSpell.Name}: buffing with a lower level for {SpellManager.NoComponentsSec / 60:0} min.", 2);
                 }
                 else if (pendingSpell != null && PendingIsShield)
                 {
                     // Aimed at the shield: the family rests on the shield only; the armor's is on.
-                    bool noComps = lower.Contains("components") || lower.Contains("missing some required");
                     ShieldCastRefused(pendingSpell, "hard rejection", BuffFailCooldownSec);
                     _host.WriteToChat($"[RynthAi] Skipping {pendingSpell.Name} on the shield for {BuffFailCooldownSec / 60:0} min " +
                                       $"({(noComps ? "no components for it" : "the server refused it")}).", 2);
@@ -5111,9 +5234,7 @@ public partial class BuffManager : IDisposable
                     // "Casting:" line, so say which one. The server's text is not
                     // echoed: this line comes back through this handler, and it must
                     // not match the refusal phrases above.
-                    bool noComps = lower.Contains("components") || lower.Contains("missing some required");
-                    _host.WriteToChat($"[RynthAi] Skipping {pendingSpell.Name} for {BuffFailCooldownSec / 60:0} min " +
-                                      $"({(noComps ? "no components for it" : "the server refused it")}).", 2);
+                    _host.WriteToChat($"[RynthAi] Skipping {pendingSpell.Name} for {BuffFailCooldownSec / 60:0} min (the server refused it).", 2);
                 }
                 _host.Log($"[BuffChat] CLEARED+COOLED pending={_pendingSpellId} ({BuffFailCooldownSec:0}s) — hard rejection in '{text}'");
             }

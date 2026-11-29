@@ -17,6 +17,7 @@ internal sealed class BarSettingsView
     public const string BarTitle = ShortcutBar.ShortcutBarWindow.Title;
     public const string PanelsTitle = ShortcutBar.PanelButtonsWindow.Title;
     public const string SelectionTitle = ShortcutBar.SelectionWindow.Title;
+    public const string AppraisalTitle = Appraisal.AppraisalWindow.Title;
 
     private readonly DefSession _s;
 
@@ -64,6 +65,15 @@ internal sealed class BarSettingsView
             w.Tooltip("In the Selection window: how many, with 1 / 10 / 100 / half / max, then Split that many into a pack, "
                       + "Give that many to the last player or NPC you selected, or Buy that many from the open vendor.\n"
                       + "/rdef qty, /rdef split, /rdef give and /rdef buy do the same with it off. Kept for this character.");
+        }
+        WindowBox(w, AppraisalTitle, "Appraisal", "set.win.appr",
+            "The appraisal of what YOU pick: middle-click something in the world (your selection doesn't change), or select it yourself. "
+            + "The bot's selections never change it (/rdef appraisal).");
+        if (WindowShown(AppraisalTitle) != null)
+        {
+            w.Checkbox("Appraisal: pinned (only a middle-click changes it)", "set.appr.pin", st.AppraisalPinned, v => { st.AppraisalPinned = v; Changed(); });
+            w.Tooltip("On: your own clicks and selection keys don't change the Appraisal window; only a middle-click does.\n"
+                      + "Off (the default): both do. The bot's selections never do. Kept for this character (/rdef appraisal pin | unpin).");
         }
 
         w.SeparatorText("Shortcuts bar");

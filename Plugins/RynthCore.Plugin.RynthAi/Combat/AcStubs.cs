@@ -175,9 +175,26 @@ public class WorldObject
         if (o != null)
         {
             if (o.Doubles.TryGetValue((uint)key, out double v)) return v;
-            if (!o.LiveFallback) return defaultValue;
+            if (!o.LiveFallback) return SlayerBonusOr(key, defaultValue);
         }
-        return Cache?.GetDoubleProperty(Id, (uint)key, defaultValue) ?? defaultValue;
+        double live = Cache?.GetDoubleProperty(Id, (uint)key, defaultValue) ?? defaultValue;
+        return SlayerBonusOr(key, live);
+    }
+
+    /// <summary>
+    /// SlayerDamageBonus (float 138) from the weapon's text when the server sent none: ACE never sends it, servers
+    /// built on ACECustom write "- Shadow Slayer: 1.5x Damage" (2026-11-27, RynthCore.Loot.SlayerText). A sent value
+    /// wins; any other key reads <paramref name="value"/>.
+    /// </summary>
+    private double SlayerBonusOr(DoubleValueKey key, double value)
+    {
+        if ((int)key != RynthCore.Loot.SlayerText.SlayerDamageBonusKey) return value;
+        try
+        {
+            return RynthCore.Loot.SlayerText.Resolve((int)key, value,
+                () => new string?[] { Values(StringValueKey.LongDesc, string.Empty), Values(StringValueKey.Use, string.Empty) });
+        }
+        catch { return value; }
     }
 }
 

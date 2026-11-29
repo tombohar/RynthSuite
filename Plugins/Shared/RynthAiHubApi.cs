@@ -30,7 +30,7 @@ public static class RynthAiHub
     public const string SectionVTankImport = "vtank-import";
 
     // BackAwayFrom results.
-    /// <summary>The back-jump started; attacks wait until it settles.</summary>
+    /// <summary>The back-away started (a run away, or the fallback back-jump); attacks wait until it is over.</summary>
     public const int BackAwayStarted = 1;
     /// <summary>Not now: RynthAi's macro isn't running with combat on, it is backing away already, or it isn't logged in.</summary>
     public const int BackAwayNotNow = 0;
@@ -205,9 +205,11 @@ public unsafe struct RynthAiHubApiV1
 
     /// <summary>
     /// BackAwayFrom(objectId, radiusYards, holdMs): a server plugin's "get out of this radius now" (RynthILT:
-    /// the Empyrean Handler's lethal ring). RynthAi faces the object, run-back jumps away from it (holdMs =
-    /// the jump's charge, 100-3000) and holds its attacks until the jump settles, then re-engages the same
-    /// target; the radius is at least the player's Ring Range. Only while RynthAi's macro runs with combat
+    /// the Empyrean Handler's lethal ring). RynthAi stops attacking, faces directly away from the object and
+    /// runs until outside the radius plus a margin (re-aiming as it goes; at most a few seconds), holds its
+    /// attacks until then and re-engages the same target; the radius is at least the player's Ring Range.
+    /// On an engine without heading snap or autorun it run-back jumps instead (holdMs = the jump's charge,
+    /// 100-3000). Only while RynthAi's macro runs with combat
     /// on. Returns <see cref="RynthAiHub.BackAwayStarted"/> and the other BackAway* results. Pump thread.
     /// </summary>
     public delegate* unmanaged[Cdecl]<uint, float, int, int> BackAwayFrom;

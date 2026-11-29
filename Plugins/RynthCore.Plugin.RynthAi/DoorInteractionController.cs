@@ -2,14 +2,22 @@
 //  DoorInteractionController.cs — partial class RynthAiPlugin
 //
 //  Detects closed doors while the macro is running and automatically opens them.
-//  Optionally uses lockpicks from the Consumable Items list on a door the server
-//  says is locked.
+//  Optionally (Auto-Unlock Doors) unlocks a door the server says is locked: a carried
+//  key first, then a lockpick from the Consumable Items list.
 //
 //  State machine:
 //    None -> Pending (a use waits for its turn) -> Opening (the use is out) ->
 //    Settling (the server answered; the door gets a moment to swing) -> done,
-//    or back to Pending for another use, or Unlocking (a lockpick is out) -> Pending,
+//    or back to Pending for another use, or Unlocking (a key or a lockpick is out) -> Pending,
 //    or Cooldown.
+//
+//  Keys before lockpicks (2026-11-27): the client can't tell which key fits (a key's KeyCode and a
+//  lock's LockCode are server-only), so each carried key not yet tried on this door goes on it, one
+//  at a time (at most DoorMaxKeyTries). ACE answers a key that doesn't fit with error 0x4B2
+//  (KeyDoesntFitThisLock) and spends nothing, so the next key goes at once; a key that fits (0) is
+//  followed by an open. When no key is left, the lockpick as before. AC gives lockpicks the key item
+//  type too, so a lockpick is never tried as a key (IsLockpickObject). Spotted by SilentKelpie (Forgejo
+//  rynth PR #12); re-implemented here.
 //
 //  Two ways in: the proximity scan (OpenDoors setting, nearest closed door in
 //  range), and a requested door (RequestDoorOpen): the nav engine's recovery
@@ -58,7 +66,12 @@ public sealed partial class RynthAiPlugin
     private int _doorRequestedId;        // asked for by the nav recovery detour; taken on the next idle tick
     private bool _doorTargetRequested;   // the current target came from a request
     private bool _doorWantLockpick;      // Pending sends a lockpick (the server said locked), not an open
-    private long _doorSentAt;            // when the last door use / lockpick went out
+    private int _doorWantKeyId;          // Pending sends this carried key (the server said locked), not an open
+    private bool _doorUnlockingWithKey;  // the use out in Unlocking is a key (else a lockpick)
+    private string _doorKeyName = "";    // that key's name
+    // Keys tried on the current door, by name (one of each name; the same key in another stack fits the same).
+    private readonly System.Collections.Generic.HashSet<string> _doorKeysTried = new(StringComparer.OrdinalIgnoreCase);
+    private long _doorSentAt;           // when the last door use / lockpick went out
     private int _doorSeqAtSend;          // the UseDone count read just before it went out
     private uint _doorAnswerErr;         // the error of the UseDone that answered it (0 = done)
     private bool _doorWaitLogged;        // one "waits" line per Pending
@@ -91,7 +104,11 @@ public sealed partial class RynthAiPlugin
     private const long DoorLockedSkipMs = 30000;
     private const int DoorMaxAttempts = 3;
     private const int DoorMaxPicks = 3;
+    /// <summary>Different carried keys tried on one door before the lockpick.</summary>
+    private const int DoorMaxKeyTries = 4;
     private const uint DoorTooBusyErr = 0x1D;
+    /// <summary>ACE WeenieError.KeyDoesntFitThisLock: nothing spent, try the next key.</summary>
+    private const uint DoorKeyDoesntFitErr = 0x4B2;
     private const float YardsToMeters = 0.9144f;
 
     // ACE: "The door is locked!"; other servers name the door ("The Gate is locked."). Server text only.
@@ -169,6 +186,7 @@ public sealed partial class RynthAiPlugin
             _doorAttempts = 0;
             _doorPicks = 0;
             _doorWantLockpick = false;
+            ClearDoorKeys();
 
             _navigationEngine?.Stop();
             if (Host.HasStopCompletely) Host.StopCompletelyBy("Door");
@@ -233,8 +251,25 @@ public sealed partial class RynthAiPlugin
                     MarkDoorOpenedAndReset(now);
                     return false;
                 }
-                bool answered = DoorUseAnswered(out _);
+                bool answered = DoorUseAnswered(out uint unlockErr);
                 if (!answered && now - _doorSentAt < DoorAnswerMaxMs) return true;
+                if (_doorUnlockingWithKey)
+                {
+                    _doorUnlockingWithKey = false;
+                    if (answered && unlockErr == 0)
+                    {
+                        Host.Log($"[RynthAi] Door: {_doorKeyName} answered, opening 0x{(uint)_doorTargetId:X8} again");
+                        EnterDoorPending(now);
+                        return true;
+                    }
+                    // Didn't fit (nothing spent), refused, or no answer: the next key, else the lockpick.
+                    Host.Log(!answered
+                        ? $"[RynthAi] Door: no answer to {_doorKeyName} in {now - _doorSentAt} ms; trying the next key or a lockpick"
+                        : unlockErr == DoorKeyDoesntFitErr
+                            ? $"[RynthAi] Door: {_doorKeyName} doesn't fit 0x{(uint)_doorTargetId:X8}; trying the next key or a lockpick"
+                            : $"[RynthAi] Door: the server answered {_doorKeyName} with error 0x{unlockErr:X}; trying the next key or a lockpick");
+                    return OnDoorLocked(settings, now);
+                }
                 Host.Log(answered
                     ? $"[RynthAi] Door: lockpick answered, opening 0x{(uint)_doorTargetId:X8} again"
                     : $"[RynthAi] Door: no answer to the lockpick in {now - _doorSentAt} ms, opening 0x{(uint)_doorTargetId:X8} again");
@@ -294,7 +329,20 @@ public sealed partial class RynthAiPlugin
 
         int seqBefore = ActionPacer.UseDoneSeqNow(Host);
         bool sent;
-        if (_doorWantLockpick)
+        if (_doorWantKeyId != 0)
+        {
+            int keyId = _doorWantKeyId;
+            if (_objectCache?[keyId] is not WorldObject key || !IsCarriedByPlayer(keyId))
+            {
+                Host.Log($"[RynthAi] Door: {_doorKeyName} is no longer in the pack; the next key or a lockpick");
+                _doorWantKeyId = 0;
+                return OnDoorLocked(settings, now);
+            }
+            Host.Log($"[RynthAi] Door: using key {key.Name} on 0x{(uint)_doorTargetId:X8}");
+            sent = Host.UseOnFor(unchecked((uint)keyId), unchecked((uint)_doorTargetId), "Door", "Auto Unlock Doors: the server says this door is locked; a carried key first");
+            if (sent) { _doorWantKeyId = 0; _doorUnlockingWithKey = true; _doorState = DoorState.Unlocking; }
+        }
+        else if (_doorWantLockpick)
         {
             var lockpick = FindLockpickInConsumables();
             if (lockpick == null)
@@ -312,6 +360,7 @@ public sealed partial class RynthAiPlugin
             string reason = _doorAttempts > 0
                 ? $"try {_doorAttempts + 1}: still closed after the last use"
                 : _doorPicks > 0 ? "open after the lockpick"
+                : _doorKeysTried.Count > 0 ? "open after the key"
                 : _doorTargetRequested ? "the nav detour asked to open this door"
                 : settings.OpenDoorsOnPathOnly ? $"Open Doors: closed door on the path, within {settings.OpenDoorRange:0} yd"
                 : $"Open Doors: closed door within {settings.OpenDoorRange:0} yd";
@@ -389,13 +438,26 @@ public sealed partial class RynthAiPlugin
         return true;
     }
 
-    /// <summary>The server said the door is locked: a lockpick if allowed and carried, else leave it for a while.</summary>
+    /// <summary>
+    /// The server said the door is locked (or the last key didn't open it): with Auto Unlock Doors, the next
+    /// carried key not tried on it, else a lockpick if carried, else leave it for a while.
+    /// </summary>
     private bool OnDoorLocked(LegacyUiSettings settings, long now)
     {
         if (!settings.AutoUnlockDoors)
         {
             Host.Log($"[RynthAi] Door: the server says 0x{(uint)_doorTargetId:X8} is locked; Auto Unlock Doors is off, cooldown");
             EnterDoorCooldown(now, locked: true);
+            return true;
+        }
+        if (_doorKeysTried.Count < DoorMaxKeyTries && NextDoorKey() is WorldObject key)
+        {
+            _doorKeysTried.Add(key.Name);
+            _doorWantKeyId = key.Id;
+            _doorKeyName = key.Name;
+            _doorWantLockpick = false;
+            Host.Log($"[RynthAi] Door: 0x{(uint)_doorTargetId:X8} is locked - trying the carried key {key.Name} ({_doorKeysTried.Count} of at most {DoorMaxKeyTries})");
+            EnterDoorPending(now);
             return true;
         }
         if (_doorPicks >= DoorMaxPicks)
@@ -407,7 +469,8 @@ public sealed partial class RynthAiPlugin
         var lockpick = FindLockpickInConsumables();
         if (lockpick == null)
         {
-            Host.Log($"[RynthAi] Door: the server says 0x{(uint)_doorTargetId:X8} is locked but there's no lockpick in consumables, cooldown");
+            string keys = _doorKeysTried.Count > 0 ? $"none of the {_doorKeysTried.Count} carried key(s) opened it and " : "";
+            Host.Log($"[RynthAi] Door: the server says 0x{(uint)_doorTargetId:X8} is locked but {keys}there's no lockpick in consumables, cooldown");
             EnterDoorCooldown(now, locked: true);
             return true;
         }
@@ -459,7 +522,24 @@ public sealed partial class RynthAiPlugin
         _doorAttempts = 0;
         _doorPicks = 0;
         _doorWantLockpick = false;
+        ClearDoorKeys();
         _doorTargetRequested = false;
+    }
+
+    private void ClearDoorKeys()
+    {
+        _doorWantKeyId = 0;
+        _doorUnlockingWithKey = false;
+        _doorKeyName = "";
+        _doorKeysTried.Clear();
+    }
+
+    /// <summary>The next carried key (never a lockpick) whose name hasn't been tried on this door, or null.</summary>
+    private WorldObject? NextDoorKey()
+    {
+        foreach (WorldObject wo in CarriedKeys())
+            if (!_doorKeysTried.Contains(wo.Name)) return wo;
+        return null;
     }
 
     /// <summary>

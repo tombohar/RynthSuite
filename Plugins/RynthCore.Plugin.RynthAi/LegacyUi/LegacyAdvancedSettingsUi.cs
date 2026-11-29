@@ -890,7 +890,7 @@ internal sealed class LegacyAdvancedSettingsUi
 
                     ImGui.Checkbox("Auto-Unlock Doors", ref _settings.AutoUnlockDoors);
                     if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip("If a door is locked, try to use a lockpick from your Consumable Items list.");
+                        ImGui.SetTooltip("If a door is locked, try the keys you carry first (up to 4, one at a time), then a lockpick from your Consumable Items list.");
                 }
 
                 ImGui.Spacing();
@@ -1050,6 +1050,13 @@ internal sealed class LegacyAdvancedSettingsUi
                 string skipped = _buffSkips?.Invoke() ?? "";
                 if (_settings.SkipUnusableBuffs && skipped.Length > 0)
                     SafeImGui.TextWrapped("Skipping: " + skipped);
+                ImGui.Checkbox("Use fellowship buffs in a fellowship", ref _settings.UseFellowshipBuffs);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(
+                        "In a fellowship, a buff with a fellowship version casts that version instead\n" +
+                        "(the Conclave attributes, the Clutch defenses, the Chants masteries, the Wards,\n" +
+                        "the Winds, the Endless Well), so every member gets it. Never a lower level than\n" +
+                        "the self buff it replaces. Solo it never applies. Off by default.");
 
                 ImGui.Spacing();
                 if (ImGui.Button("Force Buff##forceBuff") && _forceBuff != null) _forceBuff();

@@ -212,6 +212,7 @@ internal static class Program
         InventoryAttributeFilterTests.Register(runner);
         StuckCastTests.Register(runner);
         KillNoticeTests.Register(runner);
+        PredictedKillReclaimTests.Register(runner);
         PacerEdgeTests.Register(runner);
         RecoveryRetryTests.Register(runner);
         HpFailsafeTests.Register(runner);
@@ -237,6 +238,7 @@ internal static class Program
         CallStateRepairTests.Register(runner);
         ProfileButtonTests.Register(runner);
         MonsterProfileTests.Register(runner);
+        ProfileStartTests.Register(runner);
         GiveProfileTests.Register(runner);
         TinkerTests.Register(runner);
         KitRunnerTests.Register(runner);

@@ -105,6 +105,12 @@ internal static class MetaSchedulerTests
             MyQuestsLineKind.Quest, "underscores in the name");
         Check.Eq(e.Name, "stipendtimer_monthly", "underscored name");
 
+        // A space between the timestamp and the message (some servers send it so).
+        Check.Eq(MyQuestsParser.Parse("stipendtimer_monthly - 12 solves (1759276800) \"Monthly Stipend\" -1 2592000", out e),
+            MyQuestsLineKind.Quest, "a space after the timestamp");
+        Check.Eq(e.Message, "Monthly Stipend", "message after the space");
+        Check.Eq(e.MinDeltaSeconds, 2592000L, "delta after the space");
+
         // The message may hold quotes and the line may carry the client's trailing newline.
         Check.Eq(MyQuestsParser.Parse("taskmoarsmenartifactswait - 1 solves (1759000000)\"Bring \"artifacts\" to Kanji\" -1 72000\n", out e),
             MyQuestsLineKind.Quest, "quotes in the message, trailing newline");

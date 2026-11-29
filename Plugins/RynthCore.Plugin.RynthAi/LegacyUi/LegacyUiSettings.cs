@@ -262,9 +262,9 @@ public sealed class LegacyUiSettings
     public bool LootNearbyChests = false;
     /// <summary>
     /// Item Tool > Chest re-lock wait (s) (2026-11-05): the chest looter's next key goes on the chest
-    /// this long after it was opened (sooner when the client reads it locked again). 125 s covers ACE's
-    /// default chest reset (120 s); a chest with a shorter timer can use less. 5..600
-    /// (ItemTool.ChestKeyLooter.ClampRelockWaitSec).
+    /// this long after it was opened (sooner when the client sees it re-lock). 125 s covers ACE's
+    /// default chest reset (120 s); a chest with a shorter timer can use less, and one that resets as
+    /// it closes 1 s. 1..600 (5..600 until 2026-11-28; ItemTool.ChestKeyLooter.ClampRelockWaitSec).
     /// </summary>
     public int ChestRelockWaitSec = ItemTool.ChestKeyLooter.DefaultRelockWaitSec;
     public int LootJumpHeight = 10; // kept for old profiles and metas; jump-loot uses the keyboard tap jump (fixed height)
@@ -370,6 +370,9 @@ public sealed class LegacyUiSettings
     public int DeathRecallSpellId = 48;          // Primary Portal Recall
     public string DeathRecallItem = string.Empty;
     public bool StopMacroOnNoComponents = false;
+    // Settings > General > Show No Components Warning (Huds/CastWarningHud): the "Out of components"
+    // window when the server refuses one of RynthAi's spells for components. On by default.
+    public bool ShowNoComponentsWarning = true;
     // Recall When Low On Components (RynthAiPlugin.LowComponents.cs): tapers at or under LowCompsTaperMin,
     // or a scarab kind (not Diamond) at or under LowCompsScarabMin, stops the macro and recalls home.
     public bool LowCompsRecall = false;
@@ -613,6 +616,13 @@ public sealed class LegacyUiSettings
     /// listed weapons. A mastery for an untrained skill is never cast, whatever this says.
     /// </summary>
     public bool SkipUnusableBuffs = true;
+    /// <summary>
+    /// Buffing > Use fellowship buffs in a fellowship (off by default): in a fellowship, a buff with a
+    /// fellowship version (the Conclave attributes, the Clutch defenses, the Chants masteries, the Wards
+    /// protections, the Winds, the Endless Well) casts that version instead, at the same level rules and
+    /// never lower than the self buff it replaces (BuffManager.FellowshipVersion). Solo it never applies.
+    /// </summary>
+    public bool UseFellowshipBuffs;
     /// <summary>
     /// Buff base names the player unticked in Buffing settings (the Protections and Banes grid,
     /// e.g. "Fire Protection Self", "Flame Bane"): left out of the buff list, so never cast and
@@ -1509,6 +1519,7 @@ public sealed class SettingsBridgePayload
     public int StaminaToHealthMinStamina { get; set; } = 20;
     public bool StopMacroOnDeath { get; set; }
     public bool StopMacroOnNoComponents { get; set; }
+    public bool? ShowNoComponentsWarning { get; set; }   // Show No Components Warning (2026-11-27); absent = unchanged
     // Absent from an older engine: null keeps the plugin's values.
     public bool? LowCompsRecall { get; set; }
     public int? LowCompsTaperMin { get; set; }
@@ -1656,6 +1667,7 @@ public sealed class SettingsBridgePayload
     // Settings face must leave the setting alone rather than force it either way.
     public bool? CastBuffsOverItemBuffs { get; set; }
     public bool? SkipUnusableBuffs { get; set; }
+    public bool? UseFellowshipBuffs { get; set; }   // Use fellowship buffs in a fellowship (2026-11-27); absent = unchanged
     // Null (absent) likewise leaves the unticked prots/banes alone; an empty list ticks them all.
     public List<string>? DisabledBuffs { get; set; }
     // The Buff Items lists (RynthAi's Spells window draws them; the engine's face has no rows for

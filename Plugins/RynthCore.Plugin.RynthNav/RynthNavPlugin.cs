@@ -155,6 +155,8 @@ public sealed partial class RynthNavPlugin : RynthPluginBase
         _portalsEnabled = NavDataConfig.ReadSwitch("portals", true);
         _recallsEnabled = NavDataConfig.ReadSwitch("recalls", true);
         LoadAvoidSettings();
+        LoadInsideSettings();   // RynthNavPlugin.Inside.cs
+        LoadFollowSettings();   // RynthNavPlugin.Follow.cs
         LoadMarkerSettings();
         LoadMeshSettings();
         Host.Log($"[RynthNav] Initialized v{PluginVersion} (tiled streaming + long-range goto + portal/recall routing + arrow + atlas + route maker). Panel: RynthNav. Tiles: {NavDataDir} ({NavConfig.Source})");
@@ -899,8 +901,10 @@ public sealed partial class RynthNavPlugin : RynthPluginBase
         AutoRun.Stop();
         lock (_gate) _status = status;
         _gotoEndStatus = status; _gotoEndSeq++;   // a route maker go job reads how it ended (RynthNavPlugin.RouteMaker.cs)
-        Host.Log($"[RynthNav] goto: {status}");
-        Say(status == "arrived" && _gotoName.Length > 0 ? $"goto: arrived at {_gotoName}" : $"goto: {status}");
+        // Someone inside a dungeon (RynthNavPlugin.Inside.cs): where in it, and the walk there handed on.
+        string inside = TakeInsideTail(status);
+        Host.Log($"[RynthNav] goto: {status}{inside}");
+        Say((status == "arrived" && _gotoName.Length > 0 ? $"goto: arrived at {_gotoName}" : $"goto: {status}") + inside);
         _goNote = status == "arrived" && _gotoName.Length > 0 ? $"arrived at {_gotoName}" : status;
         if (status == "arrived") _wayChosenMs = 0;   // there: the next trip there is planned afresh (RynthNavPlugin.Ways.cs)
         _enterName = ""; _enterType = "";
@@ -979,7 +983,7 @@ public sealed partial class RynthNavPlugin : RynthPluginBase
 
     private void EnsurePortalsLoaded()
     {
-        if (_portals != null) return;
+        if (_tsvPortals != null) return;
         var list = new List<PortalLink>();
         int withRules = 0;
         try
@@ -1003,7 +1007,9 @@ public sealed partial class RynthNavPlugin : RynthPluginBase
             else Host.Log("[RynthNav] portals.tsv not found — portal routing off");
         }
         catch (Exception ex) { Host.Log($"[RynthNav] portals load failed: {ex.Message}"); }
-        _portals = list;
+        // The route planner's list: these, then this server's custom portals (RynthNavPlugin.CustomPortals.cs).
+        _tsvPortals = list; _routeLinksKey = "";
+        RefreshRoutePortals();
     }
 
     // Returns the leg list if portals or recalls beat walking, else null (pure navmesh goto).
@@ -1103,6 +1109,9 @@ public sealed partial class RynthNavPlugin : RynthPluginBase
         bool loadedMore = false;
         var steer = CoarseSteer(sRef, sPt, ref loadedMore);
         if (loadedMore) _query = new DtNavMeshQuery(_navMesh!);
+        // The trip's own path (RynthNavPlugin.Follow.cs): a few yards along the walk the markers draw, so the
+        // walk keeps to it instead of finding its own way to the route graph's next crossing.
+        if (FollowSteer() is { } along) steer = along;
 
         // Prefer a DIRECT path to the actual target when its tile is loaded — one stable
         // corridor we follow steadily. Only fall back to the 500u line-probe leapfrog when

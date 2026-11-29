@@ -80,6 +80,10 @@ public sealed partial class RynthAiPlugin
             }
             case ProfileVerb.Folder:
                 return dash.OpenProfileFolder(kind);
+            case ProfileVerb.ClearMonsters:
+                return kind == ProfileKind.Settings
+                    ? dash.ClearMonsterRules()
+                    : ProfileResult.Failed("Only a settings profile has a Monsters list.");
             default:
                 return OpenProfileEditor(kind);
         }
@@ -139,7 +143,8 @@ public sealed partial class RynthAiPlugin
             case "delete": verb = ProfileVerb.Delete; break;
             case "folder": verb = ProfileVerb.Folder; break;
             case "save" when kind is ProfileKind.Meta or ProfileKind.Settings: verb = ProfileVerb.Save; break;
-            case "new" when kind is ProfileKind.Nav or ProfileKind.Loot: verb = ProfileVerb.New; break;
+            // /ra settings new <name>: a fresh settings profile (saveas makes a copy; 2026-11-27).
+            case "new" when kind is ProfileKind.Nav or ProfileKind.Loot or ProfileKind.Settings: verb = ProfileVerb.New; break;
             case "edit" when kind == ProfileKind.Loot: verb = ProfileVerb.Edit; break;
             default: return false;
         }

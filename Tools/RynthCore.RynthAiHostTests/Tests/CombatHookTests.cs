@@ -69,6 +69,8 @@ internal static class CombatHookTests
         r.Add("combat hook: a script cast at the fight target is tagged for the Damage tab (element and tier from its spell)", ScriptCastAttribution);
         r.Add("combat hook: a heal request names the fight target and its health; a nil answer target still heals the player", HealRequestNamesFightTarget);
         r.Add("combat hook: a refusal after another cast (a heal) or after the script spell landed does not park the script spell", RefusalNotMisattributed);
+        // Spotted by SilentKelpie (rynth PR #12); re-implemented here.
+        r.Add("no components: an attack spell refused for components drops a level (not cast again); a refusal after a later cast is not the attack's", AttackNoComponentsDropsALevel);
         r.Add("combat hook: a script bolt predicted to kill swaps to the next target like RynthAi's own (not without an alternate, not NOJUDGE)", ScriptKillShotSwaps);
         r.Add("combat hook: with War and Void untrained, a held attack kind makes the listed wand the weapon: Magic stance, not unarmed Melee", HookMakesWandTheWeapon);
     }
@@ -1654,7 +1656,7 @@ internal static class CombatHookTests
         MethodInfo issue = typeof(CombatManager).GetMethod("IssueScriptCast", BindingFlags.NonPublic | BindingFlags.Instance)!;
         void ScriptAttack(HealRig rig) =>
             Check.True((bool)issue.Invoke(rig.C, new object[] { drain, (uint)Target, RynthAiCombat.FlagArea, "Fire" })!, "the script's attack cast went out");
-        bool HealParked(HealRig rig, int id) => Field<System.Collections.Generic.Dictionary<int, DateTime>>(rig.B, "_noComponentsUntil").ContainsKey(id);
+        bool HealParked(HealRig rig, int id) => Field<SpellManager>(rig.B, "_spellManager").LacksComponents(id);
 
         // Control: the refusal right after the script's cast is the script spell's.
         var ctl = new HealRig();
@@ -1682,6 +1684,32 @@ internal static class CombatHookTests
         landed.C.HandleChatForDebuffs("You cast Drain Health Other V on Drudge Skulker and drain 40 points of its health.");
         landed.C.HandleChatForDebuffs(Missing);
         Check.False(landed.C.ScriptSpellParked(drain), "landed: not parked");
+    });
+
+    private static void AttackNoComponentsDropsALevel() => Guard(() =>
+    {
+        int vi = Id("Flame Bolt VI"), v = Id("Flame Bolt V");
+        void KnowV() { foreach (var row in SpellTable.Named("Flame Bolt V")) FakeHost.Spellbook.Add((uint)row.Id); }
+
+        var rig = new AttackRig(setup: KnowV);
+        rig.Attack();
+        Check.Eq(rig.LastCast, "Flame Bolt VI", "the top level first");
+        rig.C.HandleChatForDebuffs(NoComponents);
+        Check.True(rig.Sm.LacksComponents(vi), "refused for components: that level is passed over");
+        Check.Eq(rig.PendingOffensive, 0, "and the pending cast is cleared");
+        Check.True(FakeHost.Chat.Count(c => c.Contains("No components for Flame Bolt VI: attacking with a lower level")) == 1, "chat says so once");
+        rig.Attack();
+        Check.Eq(rig.LastCast, "Flame Bolt V", "the next attack is a level lower, not the refused level again");
+        Check.Eq(FakeHost.Casts.Count(c => c.SpellId == vi), 1, "the refused level went out once");
+
+        // A heal sent after the attack: the refusal is the heal's, and the attack stays pending.
+        var mixed = new AttackRig(setup: KnowV);
+        mixed.Attack();
+        Check.Eq(mixed.LastCast, "Flame Bolt VI", "mixed: the attack went out");
+        Check.True(ActionPacer.CastSpellFor(mixed.Host, Player, Id("Heal Self V"), "Buff", "Heal Self V"), "mixed: then a heal");
+        mixed.C.HandleChatForDebuffs(NoComponents);
+        Check.False(mixed.Sm.LacksComponents(vi), "mixed: the attack level is not passed over");
+        Check.Eq(mixed.PendingOffensive, vi, "mixed: the attack is still pending");
     });
 
     private static void ScriptKillShotSwaps() => Guard(() =>

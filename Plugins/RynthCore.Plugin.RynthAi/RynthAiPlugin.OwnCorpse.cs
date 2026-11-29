@@ -208,6 +208,10 @@ public sealed partial class RynthAiPlugin
         if (_busyCount > 0 && _lastLootActionAt != 0 && now - _lastLootActionAt < OwnCorpseBusyWaitMs)
             return;
 
+        // A full main pack: one item goes to a side pack first (the client loots only into the main pack).
+        if (HoldForLootRoom(next.Id, string.IsNullOrWhiteSpace(next.Name) ? $"0x{(uint)next.Id:X8}" : next.Name))
+            return;
+
         // Still animating: right after a pickup's answer that is its Return, and ACE queues one
         // move that arrives then (see TickOpenCorpseLooting); anything else, wait.
         bool pipelined = false;
@@ -227,7 +231,7 @@ public sealed partial class RynthAiPlugin
         int errSeqAtSend = LastWeenieErrorSeq();
         bool stackable = IsStackAtSend(next.Id);
         LootPickupResult pickup = SendLootPickup(next.Id, name, corpseId);
-        if (pickup == LootPickupResult.NoRoom || pickup == LootPickupResult.Refused)
+        if (pickup is LootPickupResult.NoRoom or LootPickupResult.Refused or LootPickupResult.MainPackFull)
             return;   // SendLootPickup paused the corpse / left the item
         if (pickup != LootPickupResult.Moved && pickup != LootPickupResult.Used)
         {

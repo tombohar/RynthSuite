@@ -105,6 +105,8 @@ internal static unsafe class FakeHost
     /// <summary>Every SetAutoRun call, in order; AutoRun is the last value sent.</summary>
     public static readonly List<bool> AutoRunCalls = new();
     public static bool AutoRun;
+    /// <summary>An engine without SetAutoRun and TurnToHeading (the back-away's jump fallback).</summary>
+    public static bool NoTurnOrAutoRun;
     public static int Jumps;
     /// <summary>Runs inside CastSpell, after the cast is recorded (a UseDone that lands during the send).</summary>
     public static Action? AfterCastSpell;
@@ -326,7 +328,7 @@ internal static unsafe class FakeHost
         Vitals = default; BaseVitals = default; WorldName = ""; AccountName = "";
         HeadingDeg = 0; Wcids.Clear(); Spellbook.Clear(); PlayerIdValue = 0;
         Logs.Clear(); Chat.Clear(); ChatTypes.Clear(); ChatCommands.Clear(); AfterCastSpell = null;
-        AutoRunCalls.Clear(); AutoRun = false; Jumps = 0; TapJumpCalls = false; TapJumps = 0; TapJumpRefuse = false; Order.Clear(); Turns = 0; Casts.Clear(); CastRefused = false; CastsRefused = 0; StopCalls = false; Stops = 0; SetMotionCalls = false; MotionCalls.Clear(); AttackSendCalls = false; AttackCalls.Clear(); NativeAttackCalls = false; CancelAttackCalls = false; CancelAttacks = 0; Sent.Clear(); GiveCalls = false; Gives.Clear(); GiveLands = true; GiveHandler = null;
+        AutoRunCalls.Clear(); AutoRun = false; NoTurnOrAutoRun = false; Jumps = 0; TapJumpCalls = false; TapJumps = 0; TapJumpRefuse = false; Order.Clear(); Turns = 0; Casts.Clear(); CastRefused = false; CastsRefused = 0; StopCalls = false; Stops = 0; SetMotionCalls = false; MotionCalls.Clear(); AttackSendCalls = false; AttackCalls.Clear(); NativeAttackCalls = false; CancelAttackCalls = false; CancelAttacks = 0; Sent.Clear(); GiveCalls = false; Gives.Clear(); GiveLands = true; GiveHandler = null;
         Uses.Clear(); IdRequests.Clear(); TargetCalls = false; HealthQueries.Clear(); IdTimes.Clear(); Moves.Clear(); Appraised.Clear(); WeaponCalls = false; ContentsCalls = false; CombatModeValue = 1;
         RequestIdAccepts = true; RefusedIdRequests = 0; UseObjectAccepts = true;
         VTankFlags = -1; VTankSeq = 0; LogCostMicros = 0;
@@ -396,8 +398,11 @@ internal static unsafe class FakeHost
             api.GetObjectStateFn = (IntPtr)(delegate* unmanaged[Cdecl]<uint, uint*, int>)&GetObjectState;
         if (InstanceIds.Count > 0)
             api.GetObjectInstanceIdPropertyFn = (IntPtr)(delegate* unmanaged[Cdecl]<uint, uint, uint*, int>)&GetObjectInstanceIdProperty;
-        api.SetAutoRunFn            = (IntPtr)(delegate* unmanaged[Cdecl]<int, int>)&SetAutoRun;
-        api.TurnToHeadingFn         = (IntPtr)(delegate* unmanaged[Cdecl]<float, int>)&TurnToHeading;
+        if (!NoTurnOrAutoRun)
+        {
+            api.SetAutoRunFn        = (IntPtr)(delegate* unmanaged[Cdecl]<int, int>)&SetAutoRun;
+            api.TurnToHeadingFn     = (IntPtr)(delegate* unmanaged[Cdecl]<float, int>)&TurnToHeading;
+        }
         api.GetPlayerHeadingFn      = (IntPtr)(delegate* unmanaged[Cdecl]<float*, int>)&GetPlayerHeading;
         api.JumpNonAutonomousFn     = (IntPtr)(delegate* unmanaged[Cdecl]<float, int>)&JumpNonAutonomous;
         if (TapJumpCalls)

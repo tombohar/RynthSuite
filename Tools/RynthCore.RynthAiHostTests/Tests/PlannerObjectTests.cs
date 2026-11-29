@@ -37,6 +37,7 @@ internal static class PlannerObjectTests
         r.Add("planner objects (11-18): a stuck escape burst heading into a wall or an object within 2 m turns to where the dungeon map has room", EscapeRoomTest);
         r.Add("planner objects (11-18): 0x0190 room 88's table and 0x00C1 room 81's statue on the real dats - an in-room recovery plan, no sample inside (if the dats are here)", InRoomReal);
         r.Add("planner objects (11-18): Thread patrols with an exit portal at the entry cell on the real dats - no leg through an object, none into the portal (if the dats are here)", PortalPatrolsReal);
+        r.Add("planner objects (11-27): 0x0182's arrival on the real dats - its loop's [0] is in your room with a clear walk (the start pick counts it), [132] is in a room under it (if the dats are here)", OwnRoomStartReal);
         r.Add("planner objects (review): the room planner never moves a waypoint up on a dais, a ramp or a platform, or in a step, off it (TargetMoved skipped it); a statue's still", OnTopTargets);
         r.Add("planner objects (review): the walk test from a spot up on a dais is judged from where the leg leaves it, not failed at its first sample", WalkTestFromOnTop);
     }
@@ -496,6 +497,39 @@ internal static class PlannerObjectTests
     }
 
     // ── Real dats ─────────────────────────────────────────────────────────────────────────────
+
+    // Desert Mine 0x0182, 2026-11-27: arrived in cell 0x0182017B at about (41, -25.5, 0); the Thread route's [0] is
+    // (40, -30, 0), its [132] (39.13, -25.97, -11.97) is on the floor under it. The planner's start-pick answer for [0]
+    // comes from these pieces: the same containing cell as yours, and the in-room walk clear (StraightWalkClearWhy).
+    private static void OwnRoomStartReal()
+    {
+        var loader = Loader(out var before);
+        if (loader == null) return;
+        try
+        {
+            const uint lb = 0x0182;
+            DungeonPathfinder.InvalidateCache();
+            var geo = DungeonPathfinder.GetGeometry(lb, loader.CellDat, loader.DungeonLOS)!;
+            Check.NotNull(geo, "0x0182: the dungeon map");
+            var floors = new List<(uint, RynthCore.Plugin.RynthAi.Raycasting.Vector3[])>();
+            foreach (var poly in loader.DungeonLOS!.GetDungeonMapFloorPolygons(lb))
+                if (!poly.IsPortal && poly.Vertices != null && DungeonGeometry.IsUpwardFloor(poly.Vertices)) floors.Add((poly.CellId, poly.Vertices));
+            double ox = 0x01 * 192.0, oy = 0x82 * 192.0;
+            (double X, double Y, double Z) me = (ox + 41.15, oy - 25.52, 0.0), first = (ox + 40.0, oy - 30.0, 0.03), under = (ox + 39.13, oy - 25.97, -11.97);
+            uint cMe = NavRecoveryPlanner.PickContainingCell(floors, me.X, me.Y, (float)me.Z);
+            uint cFirst = NavRecoveryPlanner.PickContainingCell(floors, first.X, first.Y, (float)first.Z);
+            uint cUnder = NavRecoveryPlanner.PickContainingCell(floors, under.X, under.Y, (float)under.Z);
+            Console.WriteLine($"    cells: you 0x{cMe:X8}, [0] 0x{cFirst:X8}, [132] 0x{cUnder:X8}");
+            Check.Eq(cMe & 0xFFFF, 0x017Bu, "you are in 0x017B (the arrival's cell in the log)");
+            Check.Eq(cFirst, cMe, "[0] is in your room");
+            Check.True(cUnder != 0 && cUnder != cMe, "[132] is in another room");
+            var plan = NavRecoveryPlanner.PlanInRoom(geo, DungeonGeometry.WorldToNav(me.Y), DungeonGeometry.WorldToNav(me.X), me.Z,
+                                                     DungeonGeometry.WorldToNav(first.Y), DungeonGeometry.WorldToNav(first.X), first.Z, out string why);
+            Check.Null(plan, "you to [0]: no in-room plan (nothing to walk round)");
+            Check.Eq(why, NavRecoveryPlanner.StraightWalkClearWhy, "you to [0]: the straight walk is clear, so the start pick counts it");
+        }
+        finally { DungeonPathfinder.StaticMeshSource = before; DungeonPathfinder.InvalidateCache(); loader.Dispose(); }
+    }
 
     private static GeometryLoader? Loader(out Func<uint, List<(uint, uint, BoundingVolume)>>? before)
     {

@@ -105,7 +105,9 @@ public sealed class LootEditSession
             _bom = bom;
             _crlf = text.Contains("\r\n", StringComparison.Ordinal);
             _finalNewline = finalNewline;
-            return Ok(reason.Length == 0 ? $"Opened {FileName(path)} ({RuleCount} rules)." : $"Opened {FileName(path)} ({RuleCount} rules), read-only.");
+            string opened = reason.Length == 0 ? $"Opened {FileName(path)} ({RuleCount} rules)." : $"Opened {FileName(path)} ({RuleCount} rules), read-only.";
+            foreach (string hint in LootRuleText.ProfileHints(profile.Rules)) opened += " " + hint;
+            return Ok(opened);
         }
         catch (Exception ex)
         {
@@ -286,7 +288,9 @@ public sealed class LootEditSession
                 if (cmd.Rule == null) { Fail("No rule in the update."); return Outcome.Refused; }
                 string? error = ApplyRule(rule, cmd.Rule);
                 if (error != null) { Fail(error); return Outcome.Refused; }
-                return Changed($"Updated \"{rule.Name}\" (not saved yet).", cmd.Index);
+                string updated = $"Updated \"{rule.Name}\" (not saved yet).";
+                foreach (string hint in LootRuleText.Hints(rule)) updated += " " + hint;
+                return Changed(updated, cmd.Index);
             }
         }
         Fail($"Unknown loot edit command '{cmd.Op}'.");

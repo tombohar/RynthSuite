@@ -65,7 +65,20 @@ internal enum NavAreaCheck
 internal interface INavRecoveryPlanner
 {
     NavRecoveryPlan? TryPlan(NavPoint target, out string why);
+    /// <summary>
+    /// How far the character walks to <paramref name="target"/>, for choosing the waypoint a route starts at: a plan's
+    /// length, or for a waypoint in the character's own room with nothing placed in the way, the straight line (TryPlan
+    /// has no plan for that one: there is nothing to walk round). Null when the map has no way there.
+    /// </summary>
+    double? WalkLengthYd(NavPoint target) => TryPlan(target, out _)?.LengthYd;
     NavAreaCheck CheckArea(uint playerCell, double tNs, double tEw, out string routeArea, out string playerArea);
+    /// <summary>
+    /// Whether the character can walk straight to <paramref name="target"/> with nothing in the way, on the dungeon map
+    /// (NavRecoveryPlanner.WalkInSightOn: no wall across the walk at a body's height and width, on the floor all the way,
+    /// through nothing placed). Null where the map can't say (outside a dungeon, the map not loaded, the character not
+    /// on its floor): the caller then walks as it did before.
+    /// </summary>
+    bool? StraightWalkInSight(NavPoint target) => null;
 }
 
 internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
@@ -118,9 +131,82 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
     /// with <paramref name="why"/> set when no pathfinder can help (the caller then uses
     /// the old escape ladder).
     /// </summary>
-    public NavRecoveryPlan? TryPlan(NavPoint target, out string why)
+    public NavRecoveryPlan? TryPlan(NavPoint target, out string why) => Plan(target, out why, out _);
+
+    /// <summary>
+    /// The walk to <paramref name="target"/> for the start pick (INavRecoveryPlanner.WalkLengthYd). A waypoint in your own
+    /// room with a clear walk to it counts as the straight line: with no plan for it, the pick used to leave it out, so
+    /// the one you stand on lost to one a floor below with a way down (Desert Mine 0x0182, 2026-11-27: the loop's [0] at
+    /// the arrival lost to [132], 12 m under it, a 99 yd walk; reached at once from above, since arriving doesn't look at
+    /// height, it sent the bot at the wall toward [133]).
+    /// </summary>
+    public double? WalkLengthYd(NavPoint target)
+    {
+        var plan = Plan(target, out _, out double inRoomYd);
+        if (plan != null) return plan.LengthYd;
+        return inRoomYd >= 0 ? inRoomYd : null;
+    }
+
+    /// <summary>INavRecoveryPlanner.StraightWalkInSight: in a dungeon's cell, on that dungeon's map (WalkInSightOn).</summary>
+    public bool? StraightWalkInSight(NavPoint target)
+    {
+        if (!_host.HasGetPlayerPose ||
+            !_host.TryGetPlayerPose(out uint cell, out float lx, out float ly, out float lz, out _, out _, out _, out _) ||
+            (cell & 0xFFFF) < 0x0100 ||
+            !NavCoordinateHelper.TryConvertPoseToCoords(cell, lx, ly, out double pNs, out double pEw))
+            return null;
+        var cellDat = CellDat;
+        if (cellDat == null) return null;
+        uint lb = cell >> 16;
+        if (!IsDungeonLandblock(lb, cellDat)) return null;
+        try
+        {
+            var geo = DungeonPathfinder.GetGeometry(lb, cellDat, _raycast()?.GeometryLoader?.DungeonLOS);
+            return geo == null ? null : WalkInSightOn(geo, pNs, pEw, lz, target);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Half a body's width: the sight lines either side of the walk's middle (metres).</summary>
+    internal const double InSightSide = 0.35;
+    /// <summary>The side lines leave out this much at each end, where the body stands (a character against a wall after a fight).</summary>
+    internal const double InSightEndSkip = 0.5;
+
+    /// <summary>
+    /// The straight walk from the character at (pNs, pEw), height pz (world), to <paramref name="target"/> on the dungeon
+    /// map: no wall reaching knee to head height across it (DungeonGeometry.SightClear) on its middle line and on a line
+    /// <see cref="InSightSide"/> to either side, and on the floor all the way through nothing placed
+    /// (DungeonPathfinder.StraightWalkClear). A route waypoint's Z of 0 (not recorded) is taken at the character's height.
+    /// Null when the character isn't on the map's floor (the map can't say).
+    /// </summary>
+    internal static bool? WalkInSightOn(DungeonGeometry geo, double pNs, double pEw, double pz, NavPoint target)
+    {
+        double px = DungeonGeometry.NavToWorld(pEw), py = DungeonGeometry.NavToWorld(pNs);
+        if (!geo.TryFloorHeight(px, py, pz, 3.0, out double ph)) return null;
+        double tx = DungeonGeometry.NavToWorld(target.EW), ty = DungeonGeometry.NavToWorld(target.NS);
+        double tz = target.Z != 0.0 ? target.Z * 240.0 : pz;
+        if (!geo.TryFloorHeight(tx, ty, tz, 3.0, out double th)) th = tz;
+
+        double dx = tx - px, dy = ty - py, len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 0.5) return true;
+        if (!geo.SightClear(px, py, ph, tx, ty, th)) return false;
+        if (len > 2 * InSightEndSkip + 0.1)
+        {
+            double ux = dx / len, uy = dy / len, ox = -uy * InSightSide, oy = ux * InSightSide;
+            double ax = px + ux * InSightEndSkip, ay = py + uy * InSightEndSkip, az = ph + (th - ph) * InSightEndSkip / len;
+            double bx = tx - ux * InSightEndSkip, by = ty - uy * InSightEndSkip, bz = th - (th - ph) * InSightEndSkip / len;
+            if (!geo.SightClear(ax + ox, ay + oy, az, bx + ox, by + oy, bz)) return false;
+            if (!geo.SightClear(ax - ox, ay - oy, az, bx - ox, by - oy, bz)) return false;
+        }
+        var from = new NavPoint { Type = NavPointType.Point, NS = pNs, EW = pEw, Z = ph / 240.0 };
+        var to   = new NavPoint { Type = NavPointType.Point, NS = target.NS, EW = target.EW, Z = th / 240.0 };
+        return DungeonPathfinder.StraightWalkClear(geo, from, to);
+    }
+
+    private NavRecoveryPlan? Plan(NavPoint target, out string why, out double inRoomYd)
     {
         why = string.Empty;
+        inRoomYd = -1;
         if (!_host.HasGetPlayerPose ||
             !_host.TryGetPlayerPose(out uint cell, out float lx, out float ly, out float lz, out _, out _, out _, out _) ||
             !NavCoordinateHelper.TryConvertPoseToCoords(cell, lx, ly, out double pNs, out double pEw))
@@ -136,7 +222,7 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
         string indoorWhy = string.Empty;
         if (inEnvCell)
         {
-            var plan = PlanIndoor(cell, pNs, pEw, lz, target.NS, target.EW, tz, out bool applicable, out indoorWhy);
+            var plan = PlanIndoor(cell, pNs, pEw, lz, target.NS, target.EW, tz, out bool applicable, out indoorWhy, out inRoomYd);
             if (plan != null) return plan;
             if (applicable) { why = indoorWhy; return null; }
             // In a dungeon the landscape navmesh is meaningless: a tile baked for this
@@ -159,10 +245,11 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
 
     private NavRecoveryPlan? PlanIndoor(uint playerCell, double pNs, double pEw, float pz,
                                         double tNs, double tEw, float tz,
-                                        out bool applicable, out string why)
+                                        out bool applicable, out string why, out double inRoomYd)
     {
         applicable = false;
         why = string.Empty;
+        inRoomYd = -1;
         var cellDat = CellDat;
         if (cellDat == null) { why = "dungeon data not loaded yet"; return null; }
 
@@ -197,6 +284,8 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
             string roomWhy = string.Empty;
             var inRoom = geo != null ? PlanInRoom(geo, pNs, pEw, pz, tNs, tEw, tz, out roomWhy) : null;
             if (inRoom != null) return inRoom;
+            // Nothing in the way (or no map of what is placed): the walk there is the straight line.
+            if (geo == null || roomWhy == StraightWalkClearWhy) inRoomYd = NavYd(tNs - pNs, tEw - pEw);
             why = geo == null ? "already in the waypoint's room, the map has no way around"
                               : $"already in the waypoint's room, the map has no way around ({roomWhy})";
             return null;
@@ -226,6 +315,8 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
     internal const double InRoomTargetClearance = 1.0;
     /// <summary>... at most this far (0x00C1's statue is 9 x 9 m: its waypoint came 2.5 m out).</summary>
     internal const double InRoomTargetPushMax = 8.0;
+    /// <summary>PlanInRoom's answer when nothing placed is in the way (the start pick counts that walk as the straight line).</summary>
+    internal const string StraightWalkClearWhy = "the straight walk is clear on the map (the snag isn't on it)";
 
     /// <summary>
     /// The walk from the character (pNs, pEw, pz) to the waypoint (tNs, tEw, tz) within one room, on the dungeon map:
@@ -284,7 +375,7 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
         int left0 = DungeonPathfinder.HolesLeft;
         int round = DungeonPathfinder.WalkRoundHoles(pts, geo, objectsOnly: true);
         if (round == 0 && DungeonPathfinder.HolesLeft > left0) { why = "no way round what is placed there"; return null; }
-        if (round == 0 && !moved) { why = "the straight walk is clear on the map (the snag isn't on it)"; return null; }
+        if (round == 0 && !moved) { why = StraightWalkClearWhy; return null; }
 
         var plan = new NavRecoveryPlan { Planner = moved ? "dungeon map (room, waypoint moved out of an object)" : "dungeon map (room)", TargetMoved = moved };
         // The character's own spot is not walked to; the waypoint is the engine's, unless it was moved.

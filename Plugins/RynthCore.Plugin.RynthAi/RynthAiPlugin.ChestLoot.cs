@@ -268,6 +268,7 @@ public sealed partial class RynthAiPlugin
     /// </summary>
     private void FinishChestLoot(int chestId, string why, bool close, bool sayNothingMatched)
     {
+        NoteChestLootTally(chestId);   // the Item Tool's chest looter reads it (RynthAiPlugin.ItemTool.cs)
         if (why == "completed")
             _lastChestLootedId = unchecked((uint)chestId);   // ralastchestlooted[]
         // Pickup with macro off > Leave the chest open: a chest the player opened stays open, and chat says so.

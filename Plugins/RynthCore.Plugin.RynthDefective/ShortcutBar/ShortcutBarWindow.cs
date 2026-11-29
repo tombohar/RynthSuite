@@ -556,6 +556,8 @@ internal sealed class ShortcutBarWindow
         if (_host.HasAcPanels) PanelToggle(PanelButtonsWindow.Title, "Game panel buttons",
             "The buttons for the game's own panels (pack, spellbook, map ...), first in the bottom-right corner (/rdef panels).");
         PanelToggle(SelectionWindow.Title, "Selection", "What is selected, how far and which way, and a creature's health (/rdef selection).");
+        if (_host.HasPlayerPick) PanelToggle(Appraisal.AppraisalWindow.Title, "Appraisal",
+            "The appraisal of what you pick: middle-click something in the world, or select it yourself; never the bot's picks (/rdef appraisal).");
     }
 
     private void PanelToggle(string title, string label, string tip)

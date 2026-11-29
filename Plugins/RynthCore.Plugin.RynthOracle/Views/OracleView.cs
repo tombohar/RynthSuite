@@ -9,7 +9,7 @@ namespace RynthCore.Plugin.RynthOracle.Views;
 /// </summary>
 internal sealed partial class OracleView
 {
-    public const string TabQuests = "Quests", TabCharacter = "Character",
+    public const string TabQuests = "Quests", TabGuide = "Guide", TabCharacter = "Character",
         TabSkills = "Skills", TabAttributes = "Attributes", TabProgress = "Progress",
         TabAugs = "Augs", TabSociety = "Society",
         TabTitles = "Titles", TabVoid = "Void", TabFellowship = "Fellowship",
@@ -40,6 +40,9 @@ internal sealed partial class OracleView
         {
             new(TabQuests, DrawQuests, true, () => RefreshQuests(),
                 () => "Sends /myquests to the server and reads the reply."),
+            // The quest guide (2026-11-27): wiki quests with their steps (the server plugin's guide and the AC Community Wiki feed).
+            new(TabGuide, DrawGuide, true, RefreshGuide,
+                () => "Reads your quest flags again (/myquests), and the guides: the server plugin's and, when its feed is on, the AC Community Wiki's."),
             new(TabCharacter, DrawCharacter, true, RefreshCharacter,
                 () => "Re-reads your level, experience, buffs and skills from the game now (and RynthAi's session)."),
             // Skills / Attributes / Progress: RynthCore draws its Skills panel body under the tab

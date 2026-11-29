@@ -3,7 +3,7 @@ using System;
 namespace RynthCore.Plugin.RynthDefective.Model;
 
 internal enum DefVerb { Toggle, Help, Use, Set, Clear, Bind, Unbind, Weapons, Favourite, Slots, List, Status, Error, Panels, Selection, Settings, Spell, Corpses,
-    Quantity, Split, Give, Buy, DayNight, Bars, Shortcuts }
+    Quantity, Split, Give, Buy, DayNight, Bars, Shortcuts, Appraisal }
 
 /// <summary>
 /// A parsed "/rdef ..." line. Use: <see cref="Slot"/> (1-based) or <see cref="Text"/> (an item name).
@@ -19,7 +19,7 @@ internal static class DefCommandParser
 {
     public const string Usage =
         "/rdef [use <slot or item name> | set <slot> [item name] | spell <slot> <spell name> | clear <slot> | bind <slot> <key> | unbind <slot> | "
-        + "weapons [search] | fav | slots <count> | list | status | settings | panels (the game panel buttons) | selection | corpses [clear] | "
+        + "weapons [search] | fav | slots <count> | list | status | settings | panels (the game panel buttons) | selection | appraisal [pin|unpin|again|popout|dock] | corpses [clear] | "
         + "bars [add | remove <bar> | slots <bar> <count> | show <bar>] | shortcuts clearbusy [on|off] | "
         + "qty [number|max|half] | split [number] [into <pack>] | give [number] | buy [number] [item name] | daynight [show|hide]]";
 
@@ -54,6 +54,8 @@ internal static class DefCommandParser
             case "panels": case "panel": return new DefCommand(DefVerb.Panels);
             case "settings": case "options": case "setup": return new DefCommand(DefVerb.Settings);
             case "corpses": case "corpse": return new DefCommand(DefVerb.Corpses, Text: rest);
+            // The Appraisal window (2026-11-28): Text "", "pin", "unpin", "again", or an object id (a test hook).
+            case "appraisal": case "appraise": case "examine": return new DefCommand(DefVerb.Appraisal, Text: rest);
             case "selection": case "target":
                 // "/rdef selection 0x80001234": select that object (a test hook for the Selection window).
                 return new DefCommand(DefVerb.Selection, Text: rest);

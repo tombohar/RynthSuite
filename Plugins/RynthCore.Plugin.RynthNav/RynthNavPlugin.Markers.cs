@@ -117,7 +117,7 @@ public sealed partial class RynthNavPlugin
         _markLb = CurrentLandblock;
         _saveConflict = "";
         _saveDefault = NavRouteExport.SafeName("To " + goal);
-        if (_markersOn && buildPath) StartPathBuild();
+        if ((_markersOn || FollowWantsPath(trip)) && buildPath) StartPathBuild();   // a goto keeps to it (RynthNavPlugin.Follow.cs)
         _markerStatus = "working out the path…";
         return trip;
     }
@@ -176,7 +176,7 @@ public sealed partial class RynthNavPlugin
             return;
         }
         var (path, ms, tiles) = task.Result;
-        if (_trip == null || path.TripId != _trip.Id) { if (_markersOn || _pendingSave != null) StartPathBuild(); return; }   // planned for an older trip
+        if (_trip == null || path.TripId != _trip.Id) { if (_markersOn || _pendingSave != null || FollowWantsPath(_trip)) StartPathBuild(); return; }   // planned for an older trip
         _tripPath = path;
         int points = 0;
         foreach (WorldPt[]? w in path.Walks) points += w?.Length ?? 0;

@@ -49,6 +49,7 @@ internal static partial class Program
         RunLootAddAttributeTests();
         RunUnknownNodeTests();
         RunPerDayTests();
+        RunSlayerTextTests();
 
         Console.WriteLine($"\nGolden tests: {_asserts} assertions, {_fails} failed.");
 

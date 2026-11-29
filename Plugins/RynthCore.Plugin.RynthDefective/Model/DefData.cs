@@ -128,6 +128,11 @@ internal sealed class DefSettings
     /// within 4 s; this only saves those seconds.
     /// </summary>
     public bool ClearStuckBusy;
+    /// <summary>
+    /// The Appraisal window is pinned (2026-11-28): only a middle-click changes what it shows, not the
+    /// player's own selections. Off (the default, and what a file from before reads as): both do.
+    /// </summary>
+    public bool AppraisalPinned;
     public bool BarOpen;
     public bool PickerOpen;
 

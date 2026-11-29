@@ -187,7 +187,10 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     private int _giveGoneStreak;
     private int _giveUnclassified;   // unclassified chat lines logged for this give (max 5)
     // Chat verdict on the in-flight give, set by OnChatWindowText and read on the tick.
-    private enum GiveChat { None, Busy, Permanent, ItemNotFound }
+    private enum GiveChat { None, Busy, Permanent, ItemNotFound, Examined }
+    // Items the target looked at and handed back ("You allow X to examine your Y.": ACE's Refuse emote,
+    // e.g. an NPC that stamps a parchment). An answer, so no re-send; counted apart from items given.
+    private int _giveRunShown;
     private int _giveChatVerdict;   // a GiveChat, handed from OnChatWindowText to the tick with Interlocked
     private string _giveChatLine = string.Empty;
     private bool _giveSawAcceptLine;
@@ -312,6 +315,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     public override void Shutdown()
     {
         long t0 = Environment.TickCount64;
+        try { ForgetWalkTrip(); } catch { }        // a walk-only trip's switches back before they're saved
         try { _dashboard?.SaveSettings(); } catch { }
         try { _sessionStats?.Shutdown(); } catch { }
         try { ShutdownMonsterStats(); } catch { }   // kept for the next copy, with the session
@@ -372,6 +376,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     public override void OnLogout()
     {
         Log("RynthAi: logout — tearing down session.");
+        try { ForgetWalkTrip(); } catch { }        // a walk-only trip's switches back before they're saved
         try { _dashboard?.SaveSettings(); } catch { }
         try { _sessionStats?.OnLogout(); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "session stats logout"); }
         try { OnLogoutMonsterStats(); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "monster stats logout"); }
@@ -753,7 +758,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _weaponSwapGate.ServerIdle = () => RynthCore.Plugin.Shared.ActionPacer.Enabled && RynthCore.Plugin.Shared.ActionPacer.Current(Host) == null;
         _weaponSwapGate.IsWielded = id => RynthCore.Plugin.Shared.ActionPacer.IsWieldedByPlayer(Host, unchecked((uint)id));
 
+        _castWarning = new Huds.CastWarningHud(() => _dashboard?.Settings?.ShowNoComponentsWarning != false);
         _buffManager = new BuffManager(Host, _dashboard.Settings, _spellManager, _vitals);
+        _buffManager.NoComponentsWarning = (spell, next) => _castWarning?.Post(spell, next);
         // The HP failsafe's recall stops the macro as /ra stop does (the macro-stop edge in OnTick
         // then cancels the attack and stops movement): a move during the recall cancels it.
         _buffManager.MacroStopForRecall = () =>
@@ -803,6 +810,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             _currentCombatMode = Host.GetCurrentCombatMode();
 
         _combatManager = new CombatManager(Host, _dashboard.Settings, _objectCache!, _spellManager);
+        _combatManager.NoComponentsWarning = (spell, next) => _castWarning?.Post(spell, next);
         _combatManager.SetWeaponSwapGate(_weaponSwapGate);
         _combatManager.Vitals = _vitals;   // the script hook's request carries the player's vitals
         _combatManager.HoldIdlePeace = LootHoldsIdlePeace;
@@ -855,6 +863,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
 
         _fellowshipTracker?.Dispose();
         _fellowshipTracker = new FellowshipTracker();
+        if (_buffManager != null) _buffManager.InFellowship = () => _fellowshipTracker?.IsInFellowship == true;
         _dashboard?.SetFellowshipTracker(_fellowshipTracker);
 
         _questTracker = new QuestTracker(Host);
@@ -1895,6 +1904,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                     TickDunExplore();
                     // Outdoor hunting's next walk (no-op unless /ra hunt is on).
                     TickOutdoorHunt();
+                    // A walk-only trip's end: the switches put back (no-op unless one runs; RynthAiPlugin.WalkTrip.cs).
+                    TickWalkTrip();
                 });
 
                 // ── Activity arbiter — STEP 5: AUTHORITATIVE, full stop ──
@@ -2452,6 +2463,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ScanInventoryStatus(out int freeSlots, out int scarabs, out int tapers, out var scarabsByType, out var equipment);
         _dashboard?.SetFreeSlots(freeSlots);
         _dashboard?.SetComponentCounts(scarabs, tapers, scarabsByType);
+        // More scarabs or tapers (bought, looted): spells refused for components are tried again.
+        _spellManager?.NoteComponentCounts(scarabs, tapers);
         _dashboard?.SetEquipment(AppraiseEquipment(equipment));
 
         // Remote full-inventory snapshot (P1) — same 3s gate, reuses the cached walk.
@@ -3770,6 +3783,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         Interlocked.Exchange(ref _giveChatVerdict, 0);
         _giveRunActive = false;
         _giveRunItems = 0;
+        _giveRunShown = 0;
         _giveRunSkips.Clear();
     }
 
@@ -3781,6 +3795,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     private static GiveChat ClassifyGiveChat(string text)
     {
         string t = text.ToLowerInvariant();
+        // "You allow <target> to examine your <item>.": the give reached the target, whose Refuse emote ran
+        // and left the item with you. An answer, not silence (a re-send would run the emote again).
+        if (t.StartsWith("you allow ", StringComparison.Ordinal) && t.Contains(" to examine your ")) return GiveChat.Examined;
         // Busy class first: "<npc> is too busy to accept gifts" must not read as "not accepting gifts".
         if (t.Contains("too busy") || t.Contains("is busy right now")) return GiveChat.Busy;
         if (t.Contains("item not found")) return GiveChat.ItemNotFound;
@@ -3874,6 +3891,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             _giveRunStartAt = now;
             _giveRunLastAnswerAt = now;
             _giveRunItems = 0;
+            _giveRunShown = 0;
             _giveRunSkips.Clear();
         }
         if (!SendGive(itemId, targetId, amount, 1, resent: false, now))
@@ -3957,6 +3975,13 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             }
             Host.Log($"[RynthAi] Give answer: permanent {tag} '{_giveChatLine}' after {sinceSend} ms");
             SkipGiveStack("item not found", tag, now);
+            return true;
+        }
+        if (chat == GiveChat.Examined)
+        {
+            Host.Log($"[RynthAi] Give answer: examined {tag} '{_giveChatLine}' after {sinceSend} ms (looked at and handed back)");
+            _giveRunShown++;
+            CompleteGiveStack(0, now);
             return true;
         }
         if (chat == GiveChat.Permanent)
@@ -4090,10 +4115,12 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         long elapsed = Math.Max(0, _giveRunLastAnswerAt - _giveRunStartAt);
         string avg = _giveRunItems > 0 ? $"{elapsed / _giveRunItems} ms" : "n/a";
         string why = _giveRunSkips.Count == 0 ? string.Empty : $" ({string.Join("; ", _giveRunSkips)})";
-        string line = $"[RynthAi] Give queue complete: {_giveRunItems} item(s) given, {_giveRunSkips.Count} stack(s) skipped{why}, {elapsed / 1000.0:0.0}s total, {avg} per give.";
+        string shown = _giveRunShown > 0 ? $", {_giveRunShown} examined and handed back" : string.Empty;
+        string line = $"[RynthAi] Give queue complete: {_giveRunItems} item(s) given{shown}, {_giveRunSkips.Count} stack(s) skipped{why}, {elapsed / 1000.0:0.0}s total, {avg} per give.";
         Host.Log(line);
         ChatLine(line);
         _giveRunItems = 0;
+        _giveRunShown = 0;
         _giveRunSkips.Clear();
     }
 

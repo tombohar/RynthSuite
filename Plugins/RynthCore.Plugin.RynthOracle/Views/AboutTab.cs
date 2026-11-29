@@ -30,6 +30,11 @@ internal sealed partial class OracleView
         w.Checkbox("Check once a day for a newer quest list", "o.daily", s.CheckQuestListDaily, v => { s.CheckQuestListDaily = v; s.Save(); });
         w.Tooltip("Downloads Oracle of Dereth's master quest list from GitHub, as the original plugin does.");
 
+        w.SeparatorText("Quest guide (the Guide tab)");
+        DrawWikiFeedControls(w, "o", full: true);
+        if (_c.ServerGuide.Available)
+            w.TextDisabled($"{_c.ServerGuide.Tag}'s own guide (from its server plugin): {_c.ServerGuide.Guide.Quests.Count} quests. {_c.ServerGuide.Info?.Status}");
+
         w.SeparatorText("Server");
         ServerIdentity sv = _c.Server;
         QuestCatalog pc = _c.Catalog;
@@ -83,6 +88,8 @@ internal sealed partial class OracleView
         w.BulletText("/ro about  this tab (settings, server, quest list)");
         w.BulletText("/ro void  open or close the Void window");
         w.BulletText("/ro quests  read your quest flags now");
+        w.BulletText("/ro guide  the Guide tab: wiki quests with their steps (/ro killtasks, /ro guide society, /ro contracts)");
+        w.BulletText("/ro wiki on|off|read|status  the AC Community Wiki feed (off until you turn it on)");
         w.BulletText("/ro help  list the commands in chat");
         w.TextDisabled("A server quest pack can be replaced without a rebuild: put quests.<server id>.csv in %APPDATA%\\RynthCore\\RynthOracle\\packs.");
     }

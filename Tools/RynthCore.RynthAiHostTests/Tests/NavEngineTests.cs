@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using RynthCore.Plugin.RynthAi;
 using RynthCore.Plugin.RynthAi.LegacyUi;
+using RynthCore.Plugin.RynthAi.Raycasting;
 using RynthCore.RynthAiHostTests.Fakes;
 using RynthCore.RynthAiTests.Harness;
 using T = RynthCore.Plugin.RynthAi.LegacyUi.NavPointType;
@@ -39,10 +41,17 @@ internal static class NavEngineTests
         r.Add("nav engine: a recall that never fires, next waypoint close: moves on after 60 s", RecallTimeoutNear);
         r.Add("nav engine: macro start picks the nearest plain waypoint", ResumeNearest);
         r.Add("nav engine: indoors, macro start picks the nearest waypoint on foot, not through a wall", ResumeNearestByWalk);
+        r.Add("nav engine (11-27): indoors, macro start keeps the waypoint in your own room (no plan, a clear walk) over one a floor below", ResumeNearestOwnRoom);
         r.Add("nav engine: macro start skips a nearest waypoint already walked past, not one still ahead", ResumeNearestPassed);
         r.Add("nav engine: back from a pause that moved 10+ yd, nav heads for the closest waypoint", ResumeAfterPauseMoved);
         r.Add("nav engine: back from a pause that moved under 10 yd, nav keeps its waypoint", ResumeAfterPauseStill);
         r.Add("nav engine: the dungeon patrol keeps its waypoint after a pause that moved it (no closest-waypoint pick)", ResumeAfterPausePatrol);
+        r.Add("nav engine (11-28): back from a fight in a side room, the patrol's waypoint behind a wall: walks to the route in sight first, then on to it", InSightSideRoom);
+        r.Add("nav engine (11-28): back from a fight, a clear walk to the waypoint (or a map that can't say): nothing changes", InSightClearOrUnknown);
+        r.Add("nav engine (11-28): back from a fight, only the leg out of the waypoint in sight: goes on from there, passing over it", InSightAhead);
+        r.Add("nav engine (11-28): back from a fight, nothing of the route near in sight: the map's way to the waypoint", InSightNoneFallsBack);
+        r.Add("nav engine (11-28): a fight during the walk to the route in sight: looked at again from where it ends", InSightInterrupted);
+        r.Add("nav engine (11-28): Lugian Excavations 0x02E7 on the real dats: the patrol's legs are clear walks, the 18:56 wall stuck isn't, and the route in sight is found from there and from the rooms off the route (if the dats are here)", InSightLugianRealDats);
         r.Add("nav engine: Go To Closest Waypoint off keeps the last waypoint (hazard/corpse still rejoin)", ResumeNearestOff);
         r.Add("nav engine: a loaded route starts at [0] for Once/Follow, or for any route with the option off", StartsAtFirstPoint);
         r.Add("nav engine: nearest waypoint lookup", FindNearest);
@@ -98,7 +107,7 @@ internal static class NavEngineTests
         public readonly FakePlanner? P;
 
         /// <summary>Call FakeHost.Reset() and At(...) first.</summary>
-        public Nav(NavRouteParser route, int idx = 0, FakePlanner? planner = null)
+        public Nav(NavRouteParser route, int idx = 0, FakePlanner? planner = null, INavRecoveryPlanner? other = null)
         {
             _now = 1_000_000;
             NavigationEngine.Clock = static () => _now;
@@ -107,6 +116,7 @@ internal static class NavEngineTests
             E = new NavigationEngine(host, S);
             P = planner;
             if (planner != null) E.SetRecoveryPlanner(planner);
+            else if (other != null) E.SetRecoveryPlanner(other);
         }
 
         public void Tick(int ms = 40) { _now += ms; E.Tick(); }
@@ -133,6 +143,24 @@ internal static class NavEngineTests
         /// <summary>Per-target walk length (yd); null = no path. Used instead of GivePlan when set.</summary>
         public Func<NavPoint, double?>? WalkYd;
         public readonly List<NavPoint> PlanTargets = new();
+        /// <summary>
+        /// Per-target walk for a waypoint in your own room with a clear walk (TryPlan has no plan for it): what the real
+        /// planner's WalkLengthYd answers there. Null = not in your room.
+        /// </summary>
+        public Func<NavPoint, double?>? InRoomYd;
+        /// <summary>The dungeon map's straight walk from where the fake character stands (null: the map can't say).</summary>
+        public Func<NavPoint, bool?>? InSight;
+        /// <summary>Every StraightWalkInSight asked, with its answer.</summary>
+        public readonly List<(NavPoint Target, bool? Answer)> SightAsks = new();
+
+        public double? WalkLengthYd(NavPoint target) => TryPlan(target, out _)?.LengthYd ?? InRoomYd?.Invoke(target);
+
+        public bool? StraightWalkInSight(NavPoint target)
+        {
+            bool? a = InSight?.Invoke(target);
+            SightAsks.Add((target, a));
+            return a;
+        }
 
         public NavRecoveryPlan? TryPlan(NavPoint target, out string why)
         {
@@ -559,6 +587,36 @@ internal static class NavEngineTests
         Check.Eq(blind.Idx, 1, "no position: untouched");
     }
 
+    private static void ResumeNearestOwnRoom()
+    {
+        // Desert Mine 0x0182, 2026-11-27: [0] is beside you in your own room, where the planner has no plan (nothing
+        // to walk round); [2] is nearer on the map but a floor below, a 99 yd walk. The walk pick left [0] out and took
+        // [2] (reached at once from above, the bot then ran at the wall toward [3]).
+        FakeHost.Reset(); At(0, 0);
+        var pose = FakeHost.PlayerPose;
+        FakeHost.PlayerPose = ((pose.Cell & 0xFFFF0000) | 0x017B, pose.X, pose.Y, pose.Z);
+        var route = Route(RT.Circular, Pt(3, 0), Pt(200, 0), Pt(1, 0), Pt(8, 0), Pt(300, 0));
+        Func<NavPoint, double?> walk = t => t.NS == route.Points[2].NS ? 99 : t.NS == route.Points[3].NS ? 110 : null;
+        Func<NavPoint, double?> room = t => t.NS == route.Points[0].NS ? 3 : null;
+        var nav = new Nav(route, idx: 0, planner: new FakePlanner { WalkYd = walk, InRoomYd = room });
+        nav.E.ResumeFromNearestWaypoint();
+        Check.Eq(nav.Idx, 0, "loaded at [0]: the waypoint in your own room (3 yd) stays over [2] a floor below (99 yd walk)");
+
+        // Old Mine 0x0190, 2026-11-26: the load's map pick put it a floor below ([2]); the macro start takes [0].
+        FakeHost.Reset(); At(0, 0);
+        FakeHost.PlayerPose = ((pose.Cell & 0xFFFF0000) | 0x017B, pose.X, pose.Y, pose.Z);
+        var nav2 = new Nav(route, idx: 2, planner: new FakePlanner { WalkYd = walk, InRoomYd = room });
+        nav2.E.ResumeFromNearestWaypoint();
+        Check.Eq(nav2.Idx, 0, "loaded at [2] a floor below: the macro start moves it to [0] in your room");
+
+        // With nothing in your room the walks decide, as before.
+        FakeHost.Reset(); At(0, 0);
+        FakeHost.PlayerPose = ((pose.Cell & 0xFFFF0000) | 0x017B, pose.X, pose.Y, pose.Z);
+        var nav3 = new Nav(route, idx: 0, planner: new FakePlanner { WalkYd = walk });
+        nav3.E.ResumeFromNearestWaypoint();
+        Check.Eq(nav3.Idx, 2, "no waypoint in your room: the shortest walk ([2], 99 yd)");
+    }
+
     private static void ResumeNearestByWalk()
     {
         // In a dungeon cell: [2] is 5 yd away through a wall (a 300 yd walk), [1] (current) is
@@ -647,6 +705,321 @@ internal static class NavEngineTests
         nav.Run(1.0);
         Check.Eq(nav.Idx, 2, "kept: moved under 10 yd");
         Check.Eq(LogCount("back from a pause"), 0, "nothing re-picked");
+    }
+
+    // ── Back to the route in sight (11-28) ───────────────────────────────────
+    // Lugian Excavations, a melee patrol with Monster Range 20 m: after the fights nav steered straight at the patrol's
+    // waypoint behind a wall and ran into it. The dungeon map's straight-walk answer is faked here by walls on the plan.
+
+    /// <summary>A fake dungeon map: the straight walk from the fake character to a point is clear unless it crosses one of
+    /// these walls ((north, east) yd, end to end).</summary>
+    private static Func<NavPoint, bool?> Walls(params (double N0, double E0, double N1, double E1)[] walls)
+        => t =>
+        {
+            var (tn, te) = NE(t);
+            foreach (var w in walls)
+                if (Crosses(_n, _e, tn, te, w.N0, w.E0, w.N1, w.E1)) return false;
+            return true;
+        };
+
+    private static bool Crosses(double ax, double ay, double bx, double by, double cx, double cy, double dx, double dy)
+    {
+        static double O(double ax, double ay, double bx, double by, double px, double py) => (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+        return O(cx, cy, dx, dy, ax, ay) * O(cx, cy, dx, dy, bx, by) < 0 && O(ax, ay, bx, by, cx, cy) * O(ax, ay, bx, by, dx, dy) < 0;
+    }
+
+    private static (double N, double E) NE(NavPoint p) => ((p.NS - NS0) * 240.0, (p.EW - EW0) * 240.0);
+
+    /// <summary>A side room east of the Square's leg [1]→[2] (east 40, north 0..40): its west wall at east 44 with an
+    /// opening from north 18 to 22, its other walls at north 10, north 30 and east 60.</summary>
+    private static readonly (double, double, double, double)[] SideRoom =
+        { (10, 44, 18, 44), (22, 44, 30, 44), (30, 44, 30, 60), (10, 44, 10, 60), (10, 60, 30, 60) };
+
+    private static void InSightSideRoom()
+    {
+        FakeHost.Reset(); At(14, 40);                   // on the leg [1]->[2], heading for [2]
+        var p = new FakePlanner { InSight = Walls(SideRoom) };
+        var nav = new Nav(Square(), idx: 2, planner: p);
+        nav.E.KeepWaypointAfterPause = () => true;      // the dungeon patrol
+        nav.Tick();
+        nav.E.Stop();                                   // a rock thrower in the side room
+        At(14, 52);                                     // the fight ends in there: [2] is behind its north wall
+        nav.Run(1.0);
+        Check.Eq(LogCount("walking to the route in sight first"), 1, "one walk to the route in sight, said once");
+        Check.True(nav.Recovery.Contains("via the route in sight") && nav.Recovery.Contains("-> [2]"), $"walking it, then [2] ({nav.Recovery})");
+        Check.Eq(nav.Idx, 2, "the patrol's waypoint is kept meanwhile");
+        Check.False(nav.S.NavIsStuck, "not shown as stuck");
+        var spot = p.SightAsks.Last(a => a.Answer == true).Target;
+        var (sn, se) = NE(spot);
+        Check.True(Math.Abs(se - 40) < 0.01 && sn > 20 && sn < 26, $"the spot is on the leg into [2], seen through the opening ({sn:F1}, {se:F1})");
+        Check.True(p.SightAsks.Count <= 41, $"at most 40 spots tried after the waypoint ({p.SightAsks.Count - 1})");
+
+        At(sn, se);                                     // walked out through the opening
+        nav.Tick();
+        Check.Eq(LogCount("rejoined the route at [2]"), 1, "back on the route, going on to [2]");
+        Check.Eq(nav.Idx, 2, "on to [2]");
+        Check.Eq(nav.Recovery, "none", "no recovery counted against [2]");
+    }
+
+    private static void InSightClearOrUnknown()
+    {
+        foreach (bool? answer in new bool?[] { true, null })
+        {
+            FakeHost.Reset(); At(14, 40);
+            var p = new FakePlanner { InSight = _ => answer };
+            var nav = new Nav(Square(), idx: 2, planner: p);
+            nav.E.KeepWaypointAfterPause = () => true;
+            nav.Tick();
+            nav.E.Stop();
+            At(14, 52);
+            nav.Run(1.0);
+            string what = answer == true ? "a clear walk" : "the map can't say";
+            Check.Eq(p.SightAsks.Count, 1, $"{what}: only the waypoint asked about");
+            Check.Eq(LogCount("back from a pause"), 0, $"{what}: nothing said");
+            Check.Eq(nav.Recovery, "none", $"{what}: no walk");
+            Check.Eq(nav.Idx, 2, $"{what}: on to [2] as before");
+        }
+
+        // A pause that hardly moved the character (half a yard): nothing between, nothing asked.
+        FakeHost.Reset(); At(14, 40);
+        var q = new FakePlanner { InSight = _ => false };
+        var still = new Nav(Square(), idx: 2, planner: q);
+        still.Tick();
+        still.E.Stop();
+        At(14.5, 40);
+        still.Run(1.0);
+        Check.Eq(q.SightAsks.Count, 0, "a pause that moved under 1 yd: not asked");
+    }
+
+    private static void InSightAhead()
+    {
+        // The chase went on past [2] to the north-west: only the leg [2]->[3] (north 40, east 40 down to 0) is in sight.
+        FakeHost.Reset(); At(30, 40);
+        var p = new FakePlanner { InSight = t => { var (n, e) = NE(t); return Math.Abs(n - 40) < 0.01 && e < 39.99; } };
+        var nav = new Nav(Square(), idx: 2, planner: p);
+        nav.E.KeepWaypointAfterPause = () => true;
+        nav.Tick();
+        nav.E.Stop();
+        At(46, 20);
+        nav.Run(1.0);
+        Check.Eq(LogCount("passing over [2]"), 1, "said: it passes over [2]");
+        Check.True(nav.Recovery.Contains("-> [3]"), $"then [3] ({nav.Recovery})");
+        var (sn, se) = NE(p.SightAsks.Last(a => a.Answer == true).Target);
+        // Nearest is (40, 20), 6 yd; (40, 25) is 7.8 yd but passes over 5 yd less of the route (half of it counts).
+        Check.True(Math.Abs(sn - 40) < 0.01 && se >= 20 && se <= 30, $"a spot on that leg near the character, passing over little ({sn:F1}, {se:F1})");
+        At(sn, se);
+        nav.Tick();
+        Check.Eq(nav.Idx, 3, "goes on from [3]");
+    }
+
+    private static void InSightNoneFallsBack()
+    {
+        FakeHost.Reset(); At(14, 40);
+        var p = new FakePlanner { InSight = _ => false, GivePlan = true };
+        var nav = new Nav(Square(), idx: 2, planner: p);
+        nav.E.KeepWaypointAfterPause = () => true;
+        nav.Tick();
+        nav.E.Stop();
+        At(14, 52);
+        nav.Run(1.0);
+        Check.Eq(LogCount("no spot of the route near it in sight"), 1, "said: nothing in sight");
+        Check.Eq(LogCount("started (back from a pause, [2] is behind a wall"), 1, "the map's way to [2] instead");
+        Check.True(nav.Recovery.Contains("via fake planner"), $"walking it ({nav.Recovery})");
+
+        // And no way on the map either: as before (straight on, the stuck escapes if it sticks).
+        FakeHost.Reset(); At(14, 40);
+        var q = new FakePlanner { InSight = _ => false };
+        var nav2 = new Nav(Square(), idx: 2, planner: q);
+        nav2.E.KeepWaypointAfterPause = () => true;
+        nav2.Tick();
+        nav2.E.Stop();
+        At(14, 52);
+        nav2.Run(1.0);
+        Check.Eq(LogCount("result: no plan"), 1, "no plan: said so");
+        Check.Eq(nav2.Idx, 2, "still on to [2]");
+    }
+
+    private static void InSightInterrupted()
+    {
+        FakeHost.Reset(); At(14, 40);
+        var p = new FakePlanner { InSight = Walls(SideRoom) };
+        var nav = new Nav(Square(), idx: 2, planner: p);
+        nav.E.KeepWaypointAfterPause = () => true;
+        nav.Tick();
+        nav.E.Stop();
+        At(14, 52);
+        nav.Run(1.0);
+        Check.Eq(LogCount("walking to the route in sight first"), 1, "the walk started");
+
+        // Another rock thrower before it gets out, fought where it stands: looked at again (still in the side room).
+        nav.E.Stop();
+        nav.Run(1.0);
+        Check.Eq(LogCount("cancelled, another pause"), 1, "the walk was dropped for the fight");
+        Check.Eq(LogCount("walking to the route in sight first"), 2, "and laid again from where the fight ended");
+
+        // A third fight that ends out on the leg: [2] is in sight from there, so no walk at all.
+        nav.E.Stop();
+        At(30, 40);
+        nav.Run(1.0);
+        Check.Eq(LogCount("cancelled, another pause"), 2, "dropped again");
+        Check.Eq(LogCount("walking to the route in sight first"), 2, "nothing new laid: [2] is in sight");
+        Check.Eq(nav.Recovery, "none", "straight on to [2]");
+        Check.Eq(nav.Idx, 2, "on to [2]");
+    }
+
+    // ── The same on the real map: Lugian Excavations (0x02E7) ───────────────
+
+    /// <summary>The dungeon patrol laid 2026-11-28 18:50:47 from cell 02E70285 (71 points; world x, y, z).</summary>
+    private static readonly (double X, double Y, double Z)[] LugianPatrol =
+    {
+        (401.5, 43802.0, 18.0), (404.0, 43804.5, 18.0), (404.0, 43849.5, 18.0), (406.5, 43852.0, 18.0), (513.0, 43852.0, 18.0), (524.0, 43863.0, 18.0),
+        (524.0, 43899.5, 18.0), (526.5, 43902.0, 18.0), (631.5, 43902.0, 12.0), (634.0, 43904.5, 12.0), (634.0, 43922.0, 12.0), (634.0, 43904.5, 12.0),
+        (636.5, 43902.0, 12.0), (703.0, 43902.0, 0.0), (724.0, 43907.0, 0.0), (744.0, 43927.0, 0.0), (734.0, 43957.0, 0.0), (739.0, 44012.0, 0.0),
+        (754.0, 44017.0, 0.0), (774.0, 44047.0, 0.0), (784.0, 44057.0, 0.0), (774.0, 44087.0, 0.0), (784.0, 44117.0, 0.0), (774.0, 44147.0, 0.0),
+        (784.0, 44177.0, 0.0), (814.0, 44187.0, 0.0), (824.0, 44197.0, 0.0), (824.0, 44217.0, 0.0), (844.0, 44237.0, 0.0), (834.0, 44267.0, 0.0),
+        (845.0, 44312.0, 0.0), (854.0, 44312.0, 0.0), (845.0, 44312.0, 0.0), (834.0, 44267.0, 0.0), (844.0, 44237.0, 0.0), (824.0, 44217.0, 0.0),
+        (824.0, 44197.0, 0.0), (784.0, 44167.0, 0.0), (774.0, 44157.0, 0.0), (774.0, 44137.0, 0.0), (784.0, 44127.0, 0.0), (784.0, 44107.0, 0.0),
+        (774.0, 44097.0, 0.0), (774.0, 44077.0, 0.0), (784.0, 44067.0, 0.0), (779.0, 44052.0, 0.0), (749.0, 44012.0, 0.0), (734.0, 43997.0, 0.0),
+        (734.0, 43947.0, 0.0), (744.0, 43937.0, 0.0), (739.0, 43922.0, 0.0), (719.0, 43902.0, 0.0), (656.5, 43902.0, 12.0), (654.0, 43899.5, 12.0),
+        (654.0, 43872.0, 12.0), (654.0, 43899.5, 12.0), (651.5, 43902.0, 12.0), (616.5, 43902.0, 12.0), (614.0, 43899.5, 12.0), (614.0, 43872.0, 12.0),
+        (614.0, 43899.5, 12.0), (611.5, 43902.0, 12.0), (526.5, 43902.0, 18.0), (524.0, 43899.5, 18.0), (524.0, 43863.0, 18.0), (513.0, 43852.0, 18.0),
+        (406.5, 43852.0, 18.0), (404.0, 43849.5, 18.0), (404.0, 43804.5, 18.0), (401.5, 43802.0, 18.0), (394.0, 43802.0, 18.0),
+    };
+
+    private static NavPoint World(double x, double y, double z)
+        => new() { Type = T.Point, NS = DungeonGeometry.WorldToNav(y), EW = DungeonGeometry.WorldToNav(x), Z = z / 240.0 };
+
+    /// <summary>Puts the fake character at a route point's nav coordinates.</summary>
+    private static void AtNav(NavPoint p)
+    {
+        _n = (p.NS - NS0) * 240.0; _e = (p.EW - EW0) * 240.0;
+        FakeHost.SetNavPosition(p.NS, p.EW);
+    }
+
+    /// <summary>The real planner's straight-walk answer (NavRecoveryPlanner.WalkInSightOn) on a real dungeon map, from the
+    /// fake character at height Z. No plans: a fallback shows as "no plan".</summary>
+    private sealed class GeoPlanner : INavRecoveryPlanner
+    {
+        public DungeonGeometry Geo = null!;
+        public double Z;
+        public NavPoint? LastClear;
+        public NavRecoveryPlan? TryPlan(NavPoint target, out string why) { why = "test planner: no plans"; return null; }
+        public NavAreaCheck CheckArea(uint playerCell, double tNs, double tEw, out string routeArea, out string playerArea)
+        { routeArea = playerArea = string.Empty; return NavAreaCheck.Match; }
+        public bool? StraightWalkInSight(NavPoint target)
+        {
+            bool? a = NavRecoveryPlanner.WalkInSightOn(Geo, NS0 + _n / 240.0, EW0 + _e / 240.0, Z, target);
+            if (a == true) LastClear = target;
+            return a;
+        }
+    }
+
+    private static void InSightLugianRealDats()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        try
+        {
+            const uint lb = 0x02E7;
+            var graph = DungeonPathfinder.GetGraph(lb, loader.CellDat);
+            var geo = DungeonPathfinder.GetGeometry(lb, loader.CellDat, loader.DungeonLOS);
+            Check.True(geo != null && graph.Count > 250, $"Lugian Excavations loaded ({graph.Count} cells)");
+            if (geo == null) return;
+            var pts = LugianPatrol.Select(p => World(p.X, p.Y, p.Z)).ToList();
+            int n = pts.Count;
+
+            // The patrol's own legs: walked straight, so the map should call (nearly) all of them clear.
+            int clear = 0;
+            var notClear = new List<string>();
+            for (int i = 0; i < n; i++)
+            {
+                var a = pts[i];
+                bool? w = NavRecoveryPlanner.WalkInSightOn(geo, a.NS, a.EW, a.Z * 240.0, pts[(i + 1) % n]);
+                if (w == true) clear++; else notClear.Add($"[{i}]->[{(i + 1) % n}]={(w == null ? "?" : "no")}");
+            }
+            Console.WriteLine($"    patrol legs: {clear}/{n} clear walks{(notClear.Count > 0 ? "; not: " + string.Join(" ", notClear) : "")}");
+            Check.True(clear >= n - 3, $"the patrol's legs are clear walks on the map ({clear}/{n})");
+
+            // The 18:56:31 stuck: cell 02E70125 at local (332.13, -397.02, 0), heading for [15] 39.5 m off, standing at a wall.
+            var stuck = World(2 * 192 + 332.13, 0xE7 * 192 - 397.02, 0);
+            Check.Eq(NavRecoveryPlanner.WalkInSightOn(geo, stuck.NS, stuck.EW, 0, pts[15]), (bool?)false, "from where it stuck, no clear walk to [15]");
+
+            var route = new NavRouteParser { RouteType = RT.Circular };
+            route.Points.AddRange(pts);
+            FakeHost.Reset();
+            AtNav(World(734, 43917, 0));                 // on the leg [14]->[15] when the fight began
+            var gp = new GeoPlanner { Geo = geo, Z = 0 };
+            var nav = new Nav(route, idx: 15, other: gp);
+            nav.E.KeepWaypointAfterPause = () => true;
+            nav.Tick();
+            nav.E.Stop();
+            AtNav(stuck);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            nav.Run(0.3);
+            sw.Stop();
+            string line = FakeHost.Logs.FirstOrDefault(l => l.Contains("walking to the route in sight first")) ?? "(none)";
+            if (line == "(none)") foreach (var l in FakeHost.Logs.Where(l => l.Contains("Nav:"))) Console.WriteLine("      " + l);
+            Check.True(line.Contains("[16]->[17]"), "from there the route is in sight on [16]->[17] (also on the loop's way back, [47]->[48], out of reach)");
+            Console.WriteLine($"    from the 18:56 stuck: {line.Replace("Nav: ", "")} [{sw.ElapsedMilliseconds} ms for the ticks]");
+            Check.True(line != "(none)" && gp.LastClear != null, "from there it walks to the route in sight");
+            if (gp.LastClear is { } spot)
+                Check.Eq(NavRecoveryPlanner.WalkInSightOn(geo, stuck.NS, stuck.EW, 0, spot), (bool?)true, "a spot it can walk to straight");
+
+            // Every room off the route on the patrol's levels: the patrol heading for the waypoint nearest it, but no clear walk
+            // there. How often is a route spot in sight found (the rest go to the map's way, through the doorways)?
+            int rooms = 0, blocked = 0, found = 0, none = 0;
+            long worstMs = 0;
+            foreach (uint cell in graph.Keys)
+            {
+                if (!geo.TryCellFloorCentre(cell, out double cx, out double cy, out double cz)) continue;
+                var c = World(cx, cy, cz);
+                int best = -1;
+                double bestD = double.MaxValue, onRoute = double.MaxValue;
+                for (int i = 0; i < n; i++)
+                {
+                    var p = pts[i];
+                    if (Math.Abs(p.Z * 240.0 - cz) > 3.0) continue;
+                    double d = Math.Sqrt(Math.Pow(DungeonGeometry.NavToWorld(p.EW) - cx, 2) + Math.Pow(DungeonGeometry.NavToWorld(p.NS) - cy, 2));
+                    if (d < bestD) { bestD = d; best = i; }
+                    var q = pts[(i + 1) % n];
+                    onRoute = Math.Min(onRoute, SegmentDistance(DungeonGeometry.NavToWorld(p.EW), DungeonGeometry.NavToWorld(p.NS),
+                                                                DungeonGeometry.NavToWorld(q.EW), DungeonGeometry.NavToWorld(q.NS), cx, cy));
+                }
+                if (best < 0 || bestD > 50 || onRoute < 3.0) continue;
+                rooms++;
+                if (NavRecoveryPlanner.WalkInSightOn(geo, c.NS, c.EW, cz, pts[best]) != false) continue;
+                blocked++;
+
+                FakeHost.Reset();
+                AtNav(World(cx + 2, cy, cz));
+                var g = new GeoPlanner { Geo = geo, Z = cz };
+                var nv = new Nav(route, idx: best, other: g);
+                nv.E.KeepWaypointAfterPause = () => true;
+                nv.Tick();
+                nv.E.Stop();
+                AtNav(c);
+                var t0 = System.Diagnostics.Stopwatch.StartNew();
+                nv.Tick();
+                worstMs = Math.Max(worstMs, t0.ElapsedMilliseconds);
+                if (FakeHost.Logs.Any(l => l.Contains("walking to the route in sight first"))) found++;
+                else if (FakeHost.Logs.Any(l => l.Contains("no spot of the route near it in sight"))) none++;
+            }
+            Console.WriteLine($"    rooms off the route: {rooms}; no clear walk to the nearest waypoint from {blocked}; the route in sight found from {found}, "
+                              + $"nothing in sight (the map's way) from {none}; slowest resume {worstMs} ms");
+            Check.Eq(found + none, blocked, "every blocked case ends in a walk to the route in sight or the map's way");
+            Check.True(blocked == 0 || found * 2 >= blocked, $"the route in sight is found from most of them ({found}/{blocked})");
+            Check.True(worstMs < 100, $"a resume's search takes under 100 ms ({worstMs} ms)");
+        }
+        finally { DungeonPathfinder.InvalidateCache(); }
+    }
+
+    private static double SegmentDistance(double ax, double ay, double bx, double by, double x, double y)
+    {
+        double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+        double t = l2 < 1e-12 ? 0 : Math.Clamp(((x - ax) * dx + (y - ay) * dy) / l2, 0, 1);
+        return Math.Sqrt(Math.Pow(ax + dx * t - x, 2) + Math.Pow(ay + dy * t - y, 2));
     }
 
     private static void ResumeNearestOff()

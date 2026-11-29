@@ -34,10 +34,36 @@ internal static class LootRuleMatchTests
         r.Add("loot rule match: double keys compare as floats (1.20 + 0.09 >= 1.29)", FloatCompare);
         r.Add("loot rule match: tinked damage and tinked target melee (VTank's worked examples)", TinkedNodes);
         r.Add("loot rule match: which conditions need the ID", ConditionsNeedingId);
+        r.Add("loot rule match: ImbuedEffect tests see ImbuedEffect2-5 (303-306) too", ImbuesInLaterSlots);
         r.Add("loot rule match: Decide passes over a rule a known condition fails, in any order", DecideOrder);
         r.Add("loot rule match (R-20261101-133624-7eeb): a name rule 'Trade Note' first keeps none of a corpse's plain items, ID or not", TradeNoteRuleFirst);
         r.Add("loot rule match: /ra loot why lists the rules above that came close, with the value read", LootWhyExplains);
         r.Add("loot rule match: /ra loot why's words, in chat and in the 'Why this loot rule?' window", LootWhyReportWords);
+        r.Add("loot rule match: Slayer damage bonus (float 138) reads the weapon's text when the server sent none; a sent value wins", SlayerBonusFromText);
+    }
+
+    // 2026-11-27 (spotted by SilentKelpie, Forgejo rynth PR #12): ACE never sends float 138; servers built on
+    // ACECustom write "- Shadow Slayer: 1.5x Damage" in the weapon's text.
+    private static void SlayerBonusFromText()
+    {
+        FakeHost.Reset();
+        var rule = new VTankLootRule { Name = "Slayer weapons", Action = VTankLootAction.Keep, CustomExpression = string.Empty };
+        rule.Conditions.Add(new VTankLootCondition(N.ObjectClass, "0", new[] { ((int)AcObjectClass.MeleeWeapon).ToString() }));
+        rule.Conditions.Add(new VTankLootCondition(N.DoubleValKeyGE, "0", new[] { "1.01", "138" }));
+        var profile = new VTankLootProfile { FileVersion = 1, Rules = { rule } };
+        var ctx = Ctx();
+        bool Keeps(Item i) => VTankLootEvaluator.FirstMatch(profile, i, ctx, out _) != null;
+
+        var desc = new Item("Shadow Slayer Sword", AcObjectClass.MeleeWeapon).Int(166, 22).Str(16, "Property Details:\n- Shadow Slayer: 1.5x Damage");
+        Check.True(Keeps(desc), "the bonus from the description: kept");
+        Check.Near(desc.Wo.Values((DoubleValueKey)138, 0.0), 1.5, 1e-9, "the item reader gives 1.5");
+        var use = new Item("Olthoi Slayer Axe", AcObjectClass.MeleeWeapon).Int(166, 1).Str(14, "Olthoi Slayer: 2x Damage");
+        Check.True(Keeps(use), "the bonus from the use text: kept");
+        var sent = new Item("Sent Bonus Mace", AcObjectClass.MeleeWeapon).Dbl(138, 1.0).Str(16, "- Shadow Slayer: 1.5x Damage");
+        Check.False(Keeps(sent), "a sent 1.0 wins over the text's 1.5: left");
+        var none = new Item("Plain Sword", AcObjectClass.MeleeWeapon).Str(16, "A fine blade.");
+        Check.False(Keeps(none), "no bonus anywhere: left");
+        Check.Near(none.Wo.Values((DoubleValueKey)138, -1.0), -1.0, 1e-9, "no bonus: the caller's default");
     }
 
     private static VTankLootProfile Excerpt()
@@ -202,6 +228,23 @@ internal static class LootRuleMatchTests
         // LootSnob's "(H) 430 Insane": 109 at 1.17 / 1.17.
         var mace = new Item("Mace", AcObjectClass.MeleeWeapon).Int(44, 80).Dbl(22, 0.25).Dbl(29, 1.17).Dbl(62, 1.17).Int(131, 57);
         Check.True(VTankLootEvaluator.Match(new VTankLootRule { Conditions = { C(N.CalcedBuffedTinkedTargetMeleeGE, "109", "1.17", "1.17") } }, mace), "an 80 mace at 1.17/1.17 reaches 109");
+    }
+
+    // ACE keeps an item's second and later imbues in 303-306; a rule on 179 reads them all, ORed.
+    private static void ImbuesInLaterSlots()
+    {
+        FakeHost.Reset();
+        static VTankLootCondition C(int node, params string[] data) => new(node, "0", data);
+        static VTankLootRule R(VTankLootCondition c) => new() { Conditions = { c } };
+        var knife = new Item("Knife", AcObjectClass.MeleeWeapon).Int(179, 4).Int(303, 128);
+        Check.True(VTankLootEvaluator.Match(R(C(N.LongValKeyFlagExists, "128", "179")), knife), "has Cold Rending: the rend in ImbuedEffect2 counts");
+        Check.True(VTankLootEvaluator.Match(R(C(N.LongValKeyFlagExists, "4", "179")), knife), "has Armor Rending: the first slot still counts");
+        Check.False(VTankLootEvaluator.Match(R(C(N.LongValKeyFlagExists, "512", "179")), knife), "no Fire Rending on it");
+        Check.True(VTankLootEvaluator.Match(R(C(N.LongValKeyE, "132", "179")), knife), "179 = both imbues ORed");
+        Check.True(VTankLootEvaluator.Match(R(C(N.LongValKeyE, "128", "303")), knife), "303 on its own reads as itself");
+        var plain = new Item("Knife", AcObjectClass.MeleeWeapon).Int(353, 6);
+        Check.False(VTankLootEvaluator.Match(R(C(N.LongValKeyGE, "1", "179")), plain), "an unimbued dagger has no imbue");
+        Check.True(VTankLootEvaluator.Match(R(C(N.LongValKeyE, "6", "353")), plain), "353 is the weapon type (dagger)");
     }
 
     private static void ConditionsNeedingId()

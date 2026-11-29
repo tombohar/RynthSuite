@@ -219,10 +219,8 @@ public sealed partial class RynthAiPlugin
         public IReadOnlyList<ChestTool> Keys()
         {
             var keys = new List<ChestTool>();
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var wo in _p.NearbyCarried())
-                if (wo.ObjectClass == AcObjectClass.Key && names.Add(wo.Name))
-                    keys.Add(new ChestTool(wo.Id, wo.Name));
+            foreach (var wo in _p.CarriedKeys())
+                keys.Add(new ChestTool(wo.Id, wo.Name));
             return keys;
         }
 
@@ -232,7 +230,7 @@ public sealed partial class RynthAiPlugin
             if (_p.FindLockpickInConsumables() is WorldObject listed && _p.IsCarriedByPlayer(listed.Id))
                 return new ChestTool(listed.Id, listed.Name);
             foreach (var wo in _p.NearbyCarried())
-                if (wo.ObjectClass == AcObjectClass.Lockpick)
+                if (wo.ObjectClass == AcObjectClass.Lockpick || (wo.ObjectClass == AcObjectClass.Key && _p.IsLockpickObject(wo)))
                     return new ChestTool(wo.Id, wo.Name);
             return null;
         }
@@ -285,6 +283,30 @@ public sealed partial class RynthAiPlugin
         bool ownKnown = Host.HasGetObjectOwnershipInfo && Host.TryGetObjectOwnershipInfo(uid, out container, out wielder, out _);
         AcObjectClass cls = IsCorpseLikeObject(id) ? AcObjectClass.Corpse : wo.ObjectClass;
         return NearbyChestLooter.ChestRefusal(cls, bfKnown, bf, houseOwner, name, ownKnown, container, wielder);
+    }
+
+    /// <summary>
+    /// The carried keys, one per name, for a locked chest (Loot Nearby Chests) or door (Auto-Unlock Doors).
+    /// AC gives lockpicks the key item type too, so those are left out (<see cref="IsLockpickObject"/>).
+    /// </summary>
+    private List<WorldObject> CarriedKeys()
+    {
+        var keys = new List<WorldObject>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var wo in NearbyCarried())
+            if (wo.ObjectClass == AcObjectClass.Key && !IsLockpickObject(wo) && names.Add(wo.Name))
+                keys.Add(wo);
+        return keys;
+    }
+
+    private const uint BitfieldLockpick = 0x20000;   // PublicWeenieDesc BF_LOCKPICK
+
+    /// <summary>A lockpick: BF_LOCKPICK when the bitfield reads, else "lockpick" in its name.</summary>
+    private bool IsLockpickObject(WorldObject wo)
+    {
+        if (Host.HasGetObjectBitfield && Host.TryGetObjectBitfield(unchecked((uint)wo.Id), out uint bf) && (bf & BitfieldLockpick) != 0)
+            return true;
+        return (wo.Name ?? string.Empty).IndexOf("lockpick", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     /// <summary>What the character carries (the pack walk, else the cache's inventory).</summary>

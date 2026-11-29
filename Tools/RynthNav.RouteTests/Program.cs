@@ -64,11 +64,15 @@ internal static partial class Program
         RunAutoRunGate();
         RunRouteMaker();
         RunSteering();
+        RunStuckWatch();
         RunWays();
         RunArrival();
         RunRealWalks();
         RunTripTimes();
         RunTargetSwitch();
+        RunInside();            // someone inside a dungeon (InsideTests.cs)
+        RunFollow();            // walks keep to the trip's path (FollowTests.cs)
+        RunCustomPortals();     // a custom server's own portals (CustomPortalTests.cs)
 
         Console.WriteLine();
         Console.WriteLine(_fails == 0 && _asserts > 0

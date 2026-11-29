@@ -1890,12 +1890,15 @@ internal sealed unsafe class InstrumentDashboard
     private Vector2 _filesAnchor;
     private string _filesName = string.Empty;
 
-    private enum FilesAsk { None, Replace, Delete }
+    private enum FilesAsk { None, Replace, Delete, ClearMonsters }
     private FilesAsk _filesAsk;
     private string _filesAskName = string.Empty;          // the name Replace was asked for
     private string _filesStatus = string.Empty;
     private bool _filesStatusOk = true;
     private bool _filesBusy;                              // a button's action is queued
+    // A new settings profile starts from a copy of the one in use (Save As) or fresh (New): Copy
+    // each time the menu opens (2026-11-27, R-20261127-124531-b5d3).
+    private bool _filesFresh;
 
     /// <summary>The last result from the tick (a new object each time), applied on the next frame.</summary>
     private sealed record FilesOutcome(int Kind, ProfileVerb Verb, string Name, ProfileResult Result);
@@ -1903,7 +1906,7 @@ internal sealed unsafe class InstrumentDashboard
 
     private static string FilesMenuTip(int kind) => kind switch
     {
-        3 => "Settings profile: Save, Save As, Rename, Move to Deleted, Open folder.",
+        3 => "Settings profile: Save, a new profile (a copy of this one, or fresh), Rename, Move to Deleted, Open folder, Clear the Monsters list.",
         0 => "Nav: Save, Save As, New, Rename, Move to Deleted, Open folder.",
         2 => "Meta: Save, Save As, New, Rename, Move to Deleted, Open folder.",
         1 => "Loot profile: Loot Editor, Save As (a copy), New, Rename, Move to Deleted, Open folder.",
@@ -1927,6 +1930,7 @@ internal sealed unsafe class InstrumentDashboard
         _filesAnchor = anchor;
         _filesAsk = FilesAsk.None;
         _filesBusy = false;   // an action whose answer never came (a full queue) doesn't hold the buttons
+        _filesFresh = false;
         ImGui.OpenPopup(FilesMenuId);
     }
 
@@ -2064,11 +2068,40 @@ internal sealed unsafe class InstrumentDashboard
                 string name = _filesName.Trim();
                 bool named = idle && name.Length > 0;
                 x = p.X;
+                if (settings)
+                {
+                    // What a new profile starts from (2026-11-27): a copy of this one, Monsters list
+                    // and all, or fresh. Copy unless Fresh is picked.
+                    ImFontPtr sf = Font(RynthUiFont.Narrow11);
+                    const string startLabel = "Start from:";
+                    dl.AddText(sf, sf.FontSize, new Vector2(x + Px(2), MathF.Round(p.Y + (h - sf.FontSize) * 0.5f)), _dim, startLabel);
+                    x += sf.CalcTextSizeA(sf.FontSize, float.MaxValue, 0f, startLabel).X + Px(8);
+                    string shortName = info.Name.Length > 16 ? info.Name[..15] + "..." : info.Name;   // the row stays in the menu's width
+                    if (FilesKey(dl, ref x, p.Y, h, "a copy of " + shortName, "##f_copy", true,
+                            $"The new profile is a copy of '{info.Name}': every setting, its Monsters list, weapons and consumables.", on: !_filesFresh))
+                        _filesFresh = false;
+                    if (FilesKey(dl, ref x, p.Y, h, "Fresh", "##f_fresh", true,
+                            $"The new profile keeps '{info.Name}''s settings, but its Monsters list has only the Default row and it has no\n" +
+                            "weapons, items or consumables: the weapons and consumables in your pack are added once it has loaded.\n" +
+                            "Your buffs stay as they are (the buff profile isn't part of a settings profile).", on: _filesFresh))
+                        _filesFresh = true;
+                    p.Y += h + gap;
+                    x = p.X;
+                }
                 string asTip = loot ? "Copy the loot profile in use to this name; RynthAi loots with the copy."
-                    : settings ? "Save these settings as a profile with this name; it becomes the one in use."
+                    : settings ? $"Save these settings as a new profile with this name, a copy of '{info.Name}' (its Monsters list too); it becomes the one in use."
                     : $"Save the {(nav ? "route" : "meta")} under this name; it becomes the one in use.";
-                bool saveAs = FilesKey(dl, ref x, p.Y, h, "Save As", "##f_saveas", named && (!loot || info.HasFile), asTip);
-                if (saveAs || (enter && named && (!loot || info.HasFile))) RunFiles(ProfileVerb.SaveAs, name);
+                if (settings && _filesFresh)
+                {
+                    bool fresh = FilesKey(dl, ref x, p.Y, h, "New", "##f_new", named,
+                        "A fresh profile with this name (these settings, no monsters or items; weapons fill from your pack); it becomes the one in use.");
+                    if (fresh || (enter && named)) RunFiles(ProfileVerb.New, name);
+                }
+                else
+                {
+                    bool saveAs = FilesKey(dl, ref x, p.Y, h, "Save As", "##f_saveas", named && (!loot || info.HasFile), asTip);
+                    if (saveAs || (enter && named && (!loot || info.HasFile))) RunFiles(ProfileVerb.SaveAs, name);
+                }
                 if (!settings)
                 {
                     string newTip = loot ? "A new, empty loot profile with this name, opened in the Loot Editor (its Save creates the file)."
@@ -2079,6 +2112,21 @@ internal sealed unsafe class InstrumentDashboard
                         isDefault ? "The Default profile keeps its name." : "Rename the file in use to this name."))
                     RunFiles(ProfileVerb.Rename, name);
                 p.Y += h + gap;
+
+                if (settings && info.MonsterRules >= 0)
+                {
+                    // The profile's Monsters list, and a Clear list that keeps the Default row (2026-11-27,
+                    // R-20261127-124531-b5d3: a list copied into a new profile went one rule at a time).
+                    ImFontPtr mf = Font(RynthUiFont.Narrow11);
+                    string ml = info.MonsterRules == 1 ? "Monsters list: 1 rule" : $"Monsters list: {info.MonsterRules} rules";
+                    x = p.X;
+                    dl.AddText(mf, mf.FontSize, new Vector2(x + Px(2), MathF.Round(p.Y + (h - mf.FontSize) * 0.5f)), _dim, ml);
+                    x += mf.CalcTextSizeA(mf.FontSize, float.MaxValue, 0f, ml).X + Px(8);
+                    if (FilesKey(dl, ref x, p.Y, h, "Clear list...", "##f_clearmon", idle && info.MonsterRules > 0,
+                            info.MonsterRules > 0 ? $"Remove every Monsters rule of '{info.Name}' but the Default row (asks first)." : "Only the Default row is left."))
+                        _filesAsk = FilesAsk.ClearMonsters;
+                    p.Y += h + gap;
+                }
             }
 
             // A question, when one is open.
@@ -2097,6 +2145,15 @@ internal sealed unsafe class InstrumentDashboard
                 x = p.X;
                 if (FilesKey(dl, ref x, p.Y, h, "Move", "##f_yes", idle, "Move it to Deleted (nothing is deleted).")) RunFiles(ProfileVerb.Delete, string.Empty);
                 if (FilesKey(dl, ref x, p.Y, h, "Cancel", "##f_no", true, "Keep it.")) _filesAsk = FilesAsk.None;
+                p.Y += h + gap;
+            }
+            else if (_filesAsk == FilesAsk.ClearMonsters)
+            {
+                string rules = info.MonsterRules == 1 ? "1 rule" : $"{info.MonsterRules} rules";
+                p = FilesText(p, w, $"Clear the Monsters list of '{info.Name}'? Its {rules} go; the Default row stays.", _accent);
+                x = p.X;
+                if (FilesKey(dl, ref x, p.Y, h, "Clear list", "##f_yes", idle, "Remove them (the profile and the Monsters file are saved at once).")) RunFiles(ProfileVerb.ClearMonsters, string.Empty);
+                if (FilesKey(dl, ref x, p.Y, h, "Cancel", "##f_no", true, "Keep the list.")) _filesAsk = FilesAsk.None;
                 p.Y += h + gap;
             }
 
@@ -2141,7 +2198,7 @@ internal sealed unsafe class InstrumentDashboard
     }
 
     /// <summary>A text key in the file menu at (<paramref name="x"/>, <paramref name="y"/>), x moved past it. True when clicked (and enabled).</summary>
-    private bool FilesKey(ImDrawListPtr dl, ref float x, float y, float h, string label, string id, bool enabled, string tip)
+    private bool FilesKey(ImDrawListPtr dl, ref float x, float y, float h, string label, string id, bool enabled, string tip, bool on = false)
     {
         ImFontPtr f = Font(RynthUiFont.Narrow11);
         float tw = f.CalcTextSizeA(f.FontSize, float.MaxValue, 0f, label).X;
@@ -2151,10 +2208,11 @@ internal sealed unsafe class InstrumentDashboard
         bool hot = ImGui.IsItemHovered();
         SafeImGui.SetItemTooltip(tip);
         float r = Px(3);
-        dl.AddRectFilled(pos, pos + size, hot && enabled ? Mix(_key, _accent, 0.12f) : _key, r);
-        dl.AddRect(pos, pos + size, hot && enabled ? Mix(_line, _accent, 0.45f) : _line, r);
+        // on: the picked one of a choice (Start from: a copy / Fresh).
+        dl.AddRectFilled(pos, pos + size, on ? Mix(_key, _accent, 0.28f) : hot && enabled ? Mix(_key, _accent, 0.12f) : _key, r);
+        dl.AddRect(pos, pos + size, on ? _accent : hot && enabled ? Mix(_line, _accent, 0.45f) : _line, r);
         dl.AddText(f, f.FontSize, new Vector2(MathF.Round(pos.X + Px(7)), MathF.Round(pos.Y + (h - f.FontSize) * 0.5f)),
-            enabled ? _text : _faint, label);
+            on ? _accent : enabled ? _text : _faint, label);
         x += size.X + Px(4);
         return clicked && enabled;
     }

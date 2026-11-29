@@ -25,6 +25,10 @@ namespace RynthOracle.Tests
                 ("progress", OracleVerb.Tab, OracleView.TabProgress), ("progression", OracleVerb.Tab, OracleView.TabProgress),
                 ("status", OracleVerb.Status, ""), ("about", OracleVerb.About, OracleView.TabAbout), ("help", OracleVerb.Help, ""), ("?", OracleVerb.Help, ""),
                 ("STATUS", OracleVerb.Status, ""), ("questz", OracleVerb.Unknown, ""), ("dynamic", OracleVerb.Unknown, ""),
+                ("wiki", OracleVerb.Wiki, ""), ("wiki on", OracleVerb.Wiki, ""), ("wiki off", OracleVerb.Wiki, ""), ("wiki read", OracleVerb.Wiki, ""),
+                ("wiki status", OracleVerb.Wiki, ""), ("wiki delete", OracleVerb.Unknown, ""),
+                ("guide", OracleVerb.Tab, OracleView.TabGuide), ("killtasks", OracleVerb.Tab, OracleView.TabGuide), ("kill tasks", OracleVerb.Tab, OracleView.TabGuide),
+                ("guide society", OracleVerb.Tab, OracleView.TabGuide), ("contracts", OracleVerb.Tab, OracleView.TabGuide),
             };
             var seen = new HashSet<OracleVerb>();
             foreach (var (typed, verb, tab) in words)

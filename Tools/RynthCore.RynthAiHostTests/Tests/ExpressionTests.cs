@@ -710,10 +710,10 @@ internal static class ExpressionTests
         Is(e, "vtgetsetting[ChestRelockWaitSec]", "125");
         Is(e, "vtsetsetting[ChestRelockWaitSec, 30]", "1");
         Check.Eq(s.ChestRelockWaitSec, 30, "ChestRelockWaitSec (Item Tool's re-lock wait) set");
-        Is(e, "vtsetsetting[ChestRelockWaitSec, 2]", "1");
-        Check.Eq(s.ChestRelockWaitSec, 5, "ChestRelockWaitSec clamps to at least 5");
+        Is(e, "vtsetsetting[ChestRelockWaitSec, 0]", "1");
+        Check.Eq(s.ChestRelockWaitSec, 1, "ChestRelockWaitSec clamps to at least 1 (MinRelockWaitSec since the fast re-lock)");
         Is(e, "vtsetsetting[ChestRelockWaitSec, soon]", "1");
-        Check.Eq(s.ChestRelockWaitSec, 5, "unparsable leaves the value");
+        Check.Eq(s.ChestRelockWaitSec, 1, "unparsable leaves the value");
         Is(e, "vtsetsetting[BowArcVelocity, NaN]", "1");
         Check.True(float.IsFinite(s.BowArcVelocity), "NaN is refused");
         Is(e, "vtsetsetting[NotASetting, 7]", "1");
@@ -920,7 +920,13 @@ internal static class ExpressionTests
         qt.OnChatLine("blankaug - 1 solves (1609459200)\"Blank Aug\" 1 0");
         qt.OnChatLine($"killtask - 12 solves ({recent})\"Kill task\" 50 3600");
         qt.OnChatLine("oldtimer - 3 solves (1609459200)\"Old timer\" 10 3600");
+        // A space after the timestamp and -1 max solves (unlimited): still read, timer and all.
+        qt.OnChatLine($"spacedwait - 42 solves ({recent}) \"Spaced wait\" -1 3600");
         qt.OnChatLine("You say, \"hello\"");
+        Check.True(qt.TryGetFlag("spacedwait", out var spaced) && spaced.Description == "Spaced wait"
+                   && spaced.MaxSolves == -1 && spaced.RepeatTime == TimeSpan.FromSeconds(3600),
+            "a line with a space after the timestamp keeps its description, max solves and repeat time");
+        Is(e, "getqueststatus[spacedwait]", "0");      // its timer is still running
         Is(e, "testquestflag[BlankAug]", "1");
         Is(e, "testquestflag[nothere]", "0");
         Is(e, "getqueststatus[blankaug]", "0");        // once-only, done: never ready again

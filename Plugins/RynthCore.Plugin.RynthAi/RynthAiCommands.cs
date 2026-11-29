@@ -127,7 +127,7 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra petelement [status|any|fire|cold|acid|lightning|nether|slash|pierce|bludgeon] — the element combat pets are summoned for (Mini Remote > Pets)");
         ChatLine("[RynthAi] /ra offhand [auto|shield|weapon|none] [rule] — the off hand (shield / dual wield), global or for a Monsters rule; dual on|off");
         ChatLine("[RynthAi] /ra dunnav <NS> <EW>  — navigate to NS/EW coords through dungeon (no nav file needed)");
-        ChatLine("[RynthAi] /ra dunnav-to <object id>  — walk to an object in this dungeon, any floor (a monster, say)");
+        ChatLine("[RynthAi] /ra dunnav-to <object id> | cell <XXXXXXXX>  — walk to an object (or a cell) in this dungeon, any floor (a monster, say)");
         ChatLine("[RynthAi] /ra dunnav-patrol      — circular hunt patrol through the whole dungeon (no nav file needed)");
         ChatLine("[RynthAi] /ra dunnav-explore [stop|status|resume|done] — walk through every room of this dungeon once, then stop (fights, loots, buffs as set)");
         ChatLine("[RynthAi] /ra dunnav-explore lever <id> [door <id>] [at <x> <y> <z>] [plate] — pull a lever (or step on a plate) for a shut door, then carry on");
@@ -1431,7 +1431,7 @@ public sealed partial class RynthAiPlugin
     private const string MetaUsage =
         "/ra meta load <name> | new <name> | save | saveas <name> | rename <name> | delete | folder | list | repair";
     private const string SettingsUsage =
-        "/ra settings loadchar <name> | savechar <name> | save | saveas <name> | rename <name> | delete | folder | list";
+        "/ra settings loadchar <name> | savechar <name> | save | saveas <name> (a copy) | new <name> (fresh: no monsters or items) | rename <name> | delete | folder | list";
     private const string LootFileUsage =
         "/ra loot new <name> | saveas <name> | rename <name> | delete | folder | edit";
 
@@ -1884,10 +1884,13 @@ public sealed partial class RynthAiPlugin
             ObjectClass = (int)wo.ObjectClass,
             StackSize = Math.Max(1, wo.Values(LongValueKey.StackCount, 1)),
             MaxStackSize = Math.Max(1, wo.Values(LongValueKey.MaxStackSize, 1)),
+            // Values only the text carries (the slayer bonus, RynthCore.Loot.SlayerText).
+            ItemText = wo.Values(StringValueKey.LongDesc, string.Empty) + "\n" + wo.Values(StringValueKey.Use, string.Empty),
         };
         foreach (int key in RynthCore.Loot.Editing.LootItemRules.IntKeys)
         {
-            int v = wo.Values(key, 0);
+            // ImbuedEffect as the loot rules read it: 179 with ImbuedEffect2-5 folded in.
+            int v = key == 179 ? VTankLootEvaluator.LongOf(wo, key) : wo.Values(key, 0);
             if (v != 0) f.Ints[key] = v;
         }
         foreach (int key in RynthCore.Loot.Editing.LootItemRules.DoubleKeys)
@@ -2313,7 +2316,7 @@ public sealed partial class RynthAiPlugin
             {
                 if (!canRemove) { ReplyFail("[RynthAi] This engine can't remove objects from the client (needs plugin API v83)."); return; }
                 int sent = 0, refused = 0;
-                foreach (var g in ghosts.All.ToList())
+                foreach (var g in ghosts.All.Where(g => !g.Suspect).ToList())   // suspects are only skipped, never removed
                 {
                     int r = Host.RemoveClientObject((uint)g.Id);
                     if (r == 1 || r == 2) sent++; else refused++;
@@ -2648,7 +2651,7 @@ public sealed partial class RynthAiPlugin
     {
         string sub = parts.Length > 2 ? parts[2].ToLowerInvariant() : string.Empty;
         string rest = parts.Length > 3 ? string.Join(" ", parts, 3, parts.Length - 3).Trim() : string.Empty;
-        if (sub is "save" or "saveas" or "rename" or "delete" or "folder")
+        if (sub is "save" or "saveas" or "new" or "rename" or "delete" or "folder")
         {
             // The Loaded files drawer's PROFILE buttons (RynthAiPlugin.ProfileFiles.cs).
             TryProfileVerb(ProfileKind.Settings, sub, rest, SettingsUsage);
@@ -3276,7 +3279,21 @@ public sealed partial class RynthAiPlugin
             : $"[RynthAi] No items in inventory matched profile '{System.IO.Path.GetFileName(profilePath)}'");
     }
 
-    internal const string DunNavToUsage = "[RynthAi] Usage: /ra dunnav-to <object id> [jump]  — walk to an object in this dungeon (any floor), e.g. a monster: /ra dunnav-to 0x80123456; with jump, a jump down a ledge may be taken when there's no walk (one way: no climbing back)";
+    internal const string DunNavToUsage = "[RynthAi] Usage: /ra dunnav-to <object id> [jump] | cell <XXXXXXXX> [name] [jump] [walkonly]  — walk to an object (or a cell) in this dungeon (any floor), e.g. a monster: /ra dunnav-to 0x80123456; with jump, a jump down a ledge may be taken when there's no walk (one way: no climbing back); with walkonly, no fighting, looting, buffing or meta on the way (put back after)";
+
+    /// <summary>"/ra dunnav-to cell 009C0270 [a name] [jump]": the cell (8 hex digits, a dungeon cell) and the words after it as its label.</summary>
+    internal static bool TryParseDunNavCell(string[] parts, out uint cell, out string label)
+    {
+        cell = 0; label = "";
+        if (parts.Length < 4) return false;
+        string c = parts[3].Trim();
+        if (c.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) c = c[2..];
+        if (c.Length != 8 || !uint.TryParse(c, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out cell)
+            || (cell & 0xFFFF) < 0x0100) { cell = 0; return false; }
+        label = string.Join(" ", parts.Skip(4).Where(p => !p.Trim().Equals("jump", StringComparison.OrdinalIgnoreCase)
+                                                    && !p.Trim().Equals(WalkOnlyWord, StringComparison.OrdinalIgnoreCase))).Trim();
+        return true;
+    }
 
     /// <summary>
     /// /ra dunnav-to &lt;object id&gt; [jump] (2026-11-15): walks to an object in the dungeon the character is
@@ -3294,28 +3311,54 @@ public sealed partial class RynthAiPlugin
         // Off in a Thread on DreamWeave, as the patrol and the explore are (its owners asked for that: ServerPolicy).
         if (ServerPolicy.PatrolOff(Host)) { ReplyFail(ServerPolicy.DunNavToOffMessage); return; }
         string arg = parts.Length > 2 ? parts[2].Trim() : "";
-        bool hex = arg.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
-        if (!uint.TryParse(hex ? arg[2..] : arg, hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.Integer,
-                           System.Globalization.CultureInfo.InvariantCulture, out uint target) || target == 0)
+        // "cell <XXXXXXXX> [name]" (2026-11-27): a cell of this dungeon rather than an object, for someone
+        // the client hasn't been sent yet (RynthNav's go to a person inside a dungeon hands over this walk).
+        bool byCell = arg.Equals("cell", StringComparison.OrdinalIgnoreCase);
+        uint target = 0, cellTarget = 0;
+        string cellLabel = "";
+        if (byCell)
         {
-            ReplyFail(DunNavToUsage);
-            return;
+            if (!TryParseDunNavCell(parts, out cellTarget, out cellLabel)) { ReplyFail(DunNavToUsage); return; }
+        }
+        else
+        {
+            bool hex = arg.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+            if (!uint.TryParse(hex ? arg[2..] : arg, hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.Integer,
+                               System.Globalization.CultureInfo.InvariantCulture, out target) || target == 0)
+            {
+                ReplyFail(DunNavToUsage);
+                return;
+            }
         }
         if (!Host.TryGetPlayerPose(out uint playerCell, out float plx, out float ply, out float playerZ, out _, out _, out _, out _) || (playerCell & 0xFFFF) < 0x0100)
         {
             ReplyFail("[RynthAi] DunNav-To: you're not in a dungeon.");
             return;
         }
-        if (!Host.HasGetObjectPosition || !Host.TryGetObjectPosition(target, out uint objCell, out float ox, out float oy, out float oz) || objCell == 0)
-        {
-            ReplyFail($"[RynthAi] DunNav-To: 0x{target:X8} has no position the client knows.");
-            return;
-        }
         uint landblockKey = playerCell >> 16;
-        if ((objCell >> 16) != landblockKey || (objCell & 0xFFFF) < 0x0100)
+        uint objCell = 0;
+        float ox = 0, oy = 0, oz = 0;
+        if (byCell)
         {
-            ReplyFail($"[RynthAi] DunNav-To: 0x{target:X8} isn't in this dungeon (cell {objCell:X8}).");
-            return;
+            objCell = cellTarget;
+            if ((objCell >> 16) != landblockKey)
+            {
+                ReplyFail($"[RynthAi] DunNav-To: cell {objCell:X8} isn't in this dungeon (you're in landblock {landblockKey:X4}).");
+                return;
+            }
+        }
+        else
+        {
+            if (!Host.HasGetObjectPosition || !Host.TryGetObjectPosition(target, out objCell, out ox, out oy, out oz) || objCell == 0)
+            {
+                ReplyFail($"[RynthAi] DunNav-To: 0x{target:X8} has no position the client knows.");
+                return;
+            }
+            if ((objCell >> 16) != landblockKey || (objCell & 0xFFFF) < 0x0100)
+            {
+                ReplyFail($"[RynthAi] DunNav-To: 0x{target:X8} isn't in this dungeon (cell {objCell:X8}).");
+                return;
+            }
         }
         var map = DungeonMapOverride?.Invoke(landblockKey);
         var cellDat = _raycast?.GeometryLoader.CellDat;
@@ -3325,13 +3368,37 @@ public sealed partial class RynthAiPlugin
         var geo = map != null ? map.Value.Geo : DungeonPathfinder.GetGeometry(landblockKey, cellDat!, _raycast?.GeometryLoader?.DungeonLOS);   // closes the ledges first
         double lbX = ((playerCell >> 24) & 0xFF) * 192.0, lbY = ((playerCell >> 16) & 0xFF) * 192.0;
         double playerEW = DungeonGeometry.WorldToNav(lbX + plx), playerNS = DungeonGeometry.WorldToNav(lbY + ply);
-        double destEW = DungeonGeometry.WorldToNav(lbX + ox), destNS = DungeonGeometry.WorldToNav(lbY + oy);
+        double destEW, destNS;
+        if (byCell)
+        {
+            // The cell's own spot on the map: where the dats place it.
+            if (!graph.TryGetValue(objCell, out DungeonNavNode? node))
+            {
+                ReplyFail($"[RynthAi] DunNav-To: cell {objCell:X8} isn't on this dungeon's map.");
+                return;
+            }
+            destNS = node.NS; destEW = node.EW; oz = node.Z;
+        }
+        else
+        {
+            destEW = DungeonGeometry.WorldToNav(lbX + ox); destNS = DungeonGeometry.WorldToNav(lbY + oy);
+        }
         uint startCell = graph.ContainsKey(playerCell) ? playerCell : DungeonPathfinder.NearestCell(graph, playerNS, playerEW, playerZ);
         uint goalCell = graph.ContainsKey(objCell) ? objCell : DungeonPathfinder.NearestCell(graph, destNS, destEW, oz);
         var hazards = _objectCache?.GetHazardCells();
         var path = startCell != 0 && goalCell != 0 ? DungeonPathfinder.FindPath(startCell, goalCell, graph, hazards) : new List<uint>();
-        Host.TryGetObjectName(target, out string name);
+        string name = "";
+        if (byCell) name = cellLabel.Length > 0 ? cellLabel : $"cell {objCell:X8}";
+        else Host.TryGetObjectName(target, out name);
         bool mayJump = parts.Skip(3).Any(p => p.Trim().Equals("jump", StringComparison.OrdinalIgnoreCase));
+        // "walkonly" (2026-11-27): walk there without fighting, looting, buffing or the meta (RynthAiPlugin.WalkTrip.cs).
+        bool walkOnly = parts.Skip(3).Any(p => p.Trim().Equals(WalkOnlyWord, StringComparison.OrdinalIgnoreCase));
+        if (byCell && goalCell == startCell && path.Count <= 1)
+        {
+            ReplyOk($"[RynthAi] DunNav-To: already in {objCell:X8} ({name}).");
+            return;
+        }
+        string what = byCell ? $"'{name}'" : $"'{name}' 0x{target:X8}";
         NavRouteParser route;
         string how;
         if (path.Count == 0)
@@ -3342,7 +3409,7 @@ public sealed partial class RynthAiPlugin
                 : new List<(uint Cell, DungeonJump? Jump)>();
             if (jumpPath.Count == 0)
             {
-                ReplyFail($"[RynthAi] DunNav-To: no walk from {startCell:X8} to '{name}' 0x{target:X8} in {goalCell:X8} on the dungeon map (behind a ledge or a hazard?)"
+                ReplyFail($"[RynthAi] DunNav-To: no walk from {startCell:X8} to {what} in {goalCell:X8} on the dungeon map (behind a ledge or a hazard?)"
                           + (mayJump ? ", and no jump down gets there either." : "."));
                 return;
             }
@@ -3351,21 +3418,23 @@ public sealed partial class RynthAiPlugin
             route.Points.Add(new NavPoint { Type = NavPointType.Point, NS = destNS, EW = destEW, Z = oz / 240.0 });
             var first = jumpPath.First(p => p.Jump != null).Jump!.Value;
             how = $"{jumpPath.Count} cells, {jumps} jump{(jumps == 1 ? "" : "s")} down (the first {first.Drop:F1} m off {first.From:X8} into {first.Land:X8})";
-            Host.Log($"[RynthAi] DunNav-To: no walk to 0x{target:X8}; jumping down: {how}.");
+            Host.Log($"[RynthAi] DunNav-To: no walk to {what}; jumping down: {how}.");
         }
         else
         {
             route = DungeonPathfinder.BuildNavRoute(path, graph, destNS, destEW, geo, hazards, playerNS, playerEW, playerZ, oz);
             how = $"{path.Count} cells";
         }
-        if (route.Points.Count == 0) { ReplyFail($"[RynthAi] DunNav-To: no walk laid to '{name}' 0x{target:X8}."); return; }
+        if (route.Points.Count == 0) { ReplyFail($"[RynthAi] DunNav-To: no walk laid to {what}."); return; }
 
         if (!settings.IsMacroRunning && RefuseMacroStartForVTank()) return;   // one bot per client (Decal bridge)
+        if (walkOnly) BeginWalkTrip(settings, route, landblockKey, byCell ? $"'{name}'" : what);   // before the macro start: its state is the player's
         settings.SetMacroRunning(true, "/ra dunnav-to");
         settings.CurrentRoute     = route;
         settings.ActiveNavIndex   = 0;
         settings.EnableNavigation = true;
-        ReplyOk($"[RynthAi] DunNav-To: '{name}' 0x{target:X8} in {goalCell:X8}: {how}, {route.Points.Count} points → walking there");
+        ReplyOk($"[RynthAi] DunNav-To: {what} in {goalCell:X8}: {how}, {route.Points.Count} points → walking there"
+                + (walkOnly ? " (walk only: fighting, looting, buffing and the meta off until it ends, then put back)" : ""));
     }
 
     /// <summary>

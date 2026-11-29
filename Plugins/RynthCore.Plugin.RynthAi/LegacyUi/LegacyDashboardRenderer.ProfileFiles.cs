@@ -10,7 +10,7 @@ namespace RynthCore.Plugin.RynthAi.LegacyUi;
 internal enum ProfileKind { Nav = 0, Loot = 1, Meta = 2, Settings = 3, Buffs = 4 }
 
 /// <summary>What a profile button or its /ra verb does.</summary>
-internal enum ProfileVerb { Save, SaveAs, New, Rename, Delete, Folder, Edit }
+internal enum ProfileVerb { Save, SaveAs, New, Rename, Delete, Folder, Edit, ClearMonsters }
 
 /// <summary>
 /// The result of a profile button or verb: the chat line ("[RynthAi] ..."), whether it worked, and
@@ -22,8 +22,11 @@ internal readonly record struct ProfileResult(bool Ok, string Text, bool NeedsRe
     public static ProfileResult Failed(string text) => new(false, "[RynthAi] " + text);
 }
 
-/// <summary>What the profile row shows: the name in use, its file, unsaved changes, the folder.</summary>
-internal sealed record ProfileFileInfo(string Name, string Path, bool HasFile, bool Unsaved, string Folder);
+/// <summary>
+/// What the profile row shows: the name in use, its file, unsaved changes, the folder; for the
+/// settings profile, its Monsters rules other than Default (-1 for the other kinds).
+/// </summary>
+internal sealed record ProfileFileInfo(string Name, string Path, bool HasFile, bool Unsaved, string Folder, int MonsterRules = -1);
 
 // The Loaded files drawer's profile buttons (2026-11-11): Save, Save As, New, Rename, Move to
 // Deleted and Open folder for the settings profile, the nav, the meta and the loot profile, and
@@ -102,10 +105,13 @@ internal sealed partial class LegacyDashboardRenderer
         bool hasFile = path.Length > 0;   // no disk look: the menu reads this every frame (a missing file is said by the button)
         string name = path.Length > 0 ? Path.GetFileNameWithoutExtension(path) : "None";
         bool unsaved = false;
+        int monsterRules = -1;
         switch (k)
         {
             case ProfileKind.Settings:
                 name = _settings.SelectedProfile ?? DefaultProfileName;
+                // The count only (any thread: the list isn't walked); EnsureDefaultRule keeps one Default row.
+                monsterRules = Math.Max(0, (_settings.MonsterRules?.Count ?? 1) - 1);
                 break;
             case ProfileKind.Nav:
             {
@@ -128,7 +134,7 @@ internal sealed partial class LegacyDashboardRenderer
                 if (path.Length == 0) name = BuiltInBuffProfileLabel;
                 break;
         }
-        return new ProfileFileInfo(name, path, hasFile, unsaved, ProfileFolder(k));
+        return new ProfileFileInfo(name, path, hasFile, unsaved, ProfileFolder(k), monsterRules);
     }
 
     // ── Save ─────────────────────────────────────────────────────────────
@@ -219,10 +225,16 @@ internal sealed partial class LegacyDashboardRenderer
         {
             case ProfileKind.Settings:
             {
+                // Says what the copy carries over: the Monsters rules come with it (2026-11-27,
+                // R-20261127-124531-b5d3: a T11 profile made this way fought with the T10 rules).
+                string from = _settings.SelectedProfile ?? DefaultProfileName;
+                bool replacing = File.Exists(target) && !ProfileFileOps.SamePath(target, current);
                 string r = SaveAsProfile(name);
-                return r.StartsWith("Saved profile", StringComparison.Ordinal)
-                    ? ProfileResult.Done($"Saved these settings as profile '{name}'; it is the profile in use now.")
-                    : ProfileResult.Failed(r);
+                if (!r.StartsWith("Saved profile", StringComparison.Ordinal)) return ProfileResult.Failed(r);
+                string copy = $"a copy of '{from}' ({MonsterRuleCount(NamedMonsterRules(_settings.MonsterRules))})";
+                return ProfileResult.Done(replacing
+                    ? $"Profile '{name}' replaced with {copy}."
+                    : $"New profile '{name}': {copy}.");
             }
             case ProfileKind.Nav:
             {
@@ -259,8 +271,9 @@ internal sealed partial class LegacyDashboardRenderer
     // ── New ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The New button and /ra nav|meta new &lt;name&gt;: a blank nav (Circular, no points) or meta (one
-    /// state "Default", no rules), loaded. Never over an existing one (that is picked in the list).
+    /// The New button and /ra nav|meta|settings new &lt;name&gt;: a blank nav (Circular, no points) or meta
+    /// (one state "Default", no rules), loaded; a fresh settings profile (<see cref="NewFreshSettingsProfile"/>).
+    /// Never over an existing one (that is picked in the list).
     /// Loot profiles: <see cref="NewLootProfilePath"/>, opened in the Loot Editor by the plugin.
     /// </summary>
     internal ProfileResult NewProfile(ProfileKind k, string? raw)
@@ -282,7 +295,7 @@ internal sealed partial class LegacyDashboardRenderer
                 return new ProfileResult(msg.Contains("Created new meta", StringComparison.Ordinal), msg);
             }
             case ProfileKind.Settings:
-                return ProfileResult.Failed("Save As makes a new settings profile (a copy of these settings).");
+                return NewFreshSettingsProfile(raw);
             case ProfileKind.Buffs:
                 return ProfileResult.Failed("New buff profiles are made in the Spells window (its New button).");
             default:
@@ -304,6 +317,130 @@ internal sealed partial class LegacyDashboardRenderer
             return $"Loot profile '{name}' already exists. Pick it in the LOOT list, or use another name.";
         path = utl;
         return null;
+    }
+
+    // ── A new settings profile: a copy, or fresh ─────────────────────────
+    //
+    // 2026-11-27 (R-20261127-124531-b5d3): a new settings profile was always a copy of the one in
+    // use, and since 2026-11-18 the Monsters rules belong to the profile, so a T11 profile made from
+    // the T10 one had every T10 monster rule in it. The PROFILE menu now asks what a new profile
+    // starts from: a copy of the one in use (Save As, as before), or fresh (New): the Monsters list
+    // down to its Default row, no weapons or consumables (they fill from the pack, as a character's
+    // first profile does), every other setting as it is. The buffs aren't touched: the buff profile
+    // is a shared file the settings only name, not a list the profile owns.
+
+    /// <summary>The Monsters rules other than the catch-all Default row.</summary>
+    internal static int NamedMonsterRules(List<MonsterRule>? rules)
+    {
+        int n = 0;
+        if (rules != null)
+            foreach (MonsterRule r in rules)
+                if (!r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)) n++;
+        return n;
+    }
+
+    private static string MonsterRuleCount(int n) => n == 1 ? "1 monster rule" : $"{n} monster rules";
+
+    /// <summary>
+    /// A new list holding only <paramref name="rules"/>' Default row, as it is (a new one, as
+    /// <see cref="LegacyUiSettings.EnsureDefaultRule"/> makes it, when there is none). A new list,
+    /// not the old one emptied, so combat or a panel reading the old one is never cut short.
+    /// </summary>
+    internal static List<MonsterRule> DefaultRuleOnly(List<MonsterRule>? rules)
+    {
+        MonsterRule? keep = null;
+        if (rules != null)
+            foreach (MonsterRule r in rules)
+                if (r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)) { keep = r; break; }
+        return new List<MonsterRule> { keep ?? new MonsterRule { Name = "Default", Priority = 1, DamageType = "Auto", WeaponId = 0 } };
+    }
+
+    /// <summary>
+    /// What a fresh profile leaves out, on <paramref name="s"/> (nothing is saved): the Monsters
+    /// rules but Default, the weapons and other items, the consumables, and the old per-profile buff
+    /// list (BuffRules, which nothing reads any more). Weapons and consumables are filled from the
+    /// pack afterwards (ProfileItemsChecked off, see TickPackSetup).
+    /// </summary>
+    internal static void ResetForFreshProfile(LegacyUiSettings s)
+    {
+        s.MonsterRules = DefaultRuleOnly(s.MonsterRules);
+        s.ItemRules = new List<ItemRule>();
+        s.ConsumableRules = new List<ConsumableRule>();
+        s.BuffRules = new List<BuffRule>();
+        s.ProfileItemsChecked = false;
+    }
+
+    /// <summary>
+    /// The PROFILE menu's New (Start from: Fresh) and /ra settings new &lt;name&gt;: a new settings
+    /// profile with the settings in use but none of their monsters or items (<see cref="ResetForFreshProfile"/>),
+    /// which is then the one in use; its weapons fill from the pack once the inventory has loaded.
+    /// The profile left keeps everything: its last changes are saved first. Never over an existing one.
+    /// </summary>
+    internal ProfileResult NewFreshSettingsProfile(string? raw)
+    {
+        string? why = ProfileFileOps.CleanName(raw, SettingsExtensions, out string name);
+        if (why != null) return ProfileResult.Failed($"Can't use '{name}' as a settings profile name: {why}.");
+        if (IsReservedSettingsName(name))
+            return ProfileResult.Failed($"Can't use '{name}' as a settings profile name: RynthAi keeps its own {name}.json there.");
+        if (string.IsNullOrEmpty(_charFolder) || string.IsNullOrEmpty(_settingsFilePath))
+            return ProfileResult.Failed("Not logged in: settings profiles are per character.");
+        if (File.Exists(GetProfileFilePath(name)))
+            return ProfileResult.Failed($"Settings profile '{name}' already exists. Pick it under PROFILE, or use another name.");
+
+        CheckAndSave();   // the profile left keeps its last changes (and nothing of the reset below)
+        var monsters = _settings.MonsterRules;
+        var items = _settings.ItemRules;
+        var consumables = _settings.ConsumableRules;
+        var buffs = _settings.BuffRules;
+        bool itemsChecked = _settings.ProfileItemsChecked;
+        ResetForFreshProfile(_settings);
+
+        string r = SaveAsProfile(name);
+        if (!r.StartsWith("Saved profile", StringComparison.Ordinal))
+        {
+            // Not written: the profile in use gets its lists back (autosave would save the reset into it).
+            _settings.MonsterRules = monsters;
+            _settings.ItemRules = items;
+            _settings.ConsumableRules = consumables;
+            _settings.BuffRules = buffs;
+            _settings.ProfileItemsChecked = itemsChecked;
+            return ProfileResult.Failed(r);
+        }
+
+        SaveMonstersFile();   // the Monsters file (and the Monster Editor) hold the new profile's Default row
+        _packSetup = PackSetup.FillNew;
+        _packSetupStart = 0;
+        _packLastCount = -1;
+        _packNextPoll = 0;
+        return ProfileResult.Done($"New profile '{name}': fresh (no monsters or items; weapons fill from your pack).");
+    }
+
+    // ── The Monsters list's Clear list ───────────────────────────────────
+
+    /// <summary>
+    /// The Monsters list's Clear list (the PROFILE menu's Clear list, after its yes, and the plugin
+    /// export for the engine's Damage panel): every rule but the
+    /// Default row removed from the profile in use, saved to the profile and the Monsters file
+    /// (2026-11-27, R-20261127-124531-b5d3: a list copied into a new profile was cleared one rule at a time).
+    /// </summary>
+    internal ProfileResult ClearMonsterRules()
+    {
+        if (string.IsNullOrEmpty(_settingsFilePath)) return ProfileResult.Failed("Not logged in: no Monsters list to clear.");
+        int removed = NamedMonsterRules(_settings.MonsterRules);
+        _settings.MonsterRules = DefaultRuleOnly(_settings.MonsterRules);
+        SaveSettings();
+        SaveMonstersFile();
+        string profile = _settings.SelectedProfile ?? DefaultProfileName;
+        return ProfileResult.Done(removed == 0
+            ? $"The Monsters list of profile '{profile}' has only its Default row; nothing to clear."
+            : $"Cleared the Monsters list of profile '{profile}': removed {MonsterRuleCount(removed)}; the Default row stays.");
+    }
+
+    /// <summary><see cref="ClearMonsterRules"/>, said in chat (the plugin export the engine's button calls).</summary>
+    public void ClearMonsterRulesAndSay()
+    {
+        ProfileResult r = ClearMonsterRules();
+        _host.WriteToChat(r.Text, r.Ok ? 1 : 2);
     }
 
     // ── Rename ───────────────────────────────────────────────────────────

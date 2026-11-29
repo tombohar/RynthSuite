@@ -1359,6 +1359,7 @@ internal sealed partial class LegacyDashboardRenderer
                 DeathRecallSpellId         = s.DeathRecallSpellId,
                 DeathRecallItem            = s.DeathRecallItem,
                 StopMacroOnNoComponents    = s.StopMacroOnNoComponents,
+                ShowNoComponentsWarning    = s.ShowNoComponentsWarning,
                 LowCompsRecall             = s.LowCompsRecall,
                 LowCompsTaperMin           = s.LowCompsTaperMin,
                 LowCompsScarabMin          = s.LowCompsScarabMin,
@@ -1484,6 +1485,7 @@ internal sealed partial class LegacyDashboardRenderer
                 RebuffIdleMarginMinutes    = s.RebuffIdleMarginMinutes,
                 CastBuffsOverItemBuffs     = s.CastBuffsOverItemBuffs,
                 SkipUnusableBuffs          = s.SkipUnusableBuffs,
+                UseFellowshipBuffs         = s.UseFellowshipBuffs,
                 DisabledBuffs              = new List<string>(s.DisabledBuffs),
                 BlockedBuffItems           = new List<string>(s.BlockedBuffItems),
                 CustomBuffItems            = s.CustomBuffItems.ConvertAll(c => c.Copy()),
@@ -1653,6 +1655,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.DeathRecallSpellId is int recallSpell && recallSpell > 0) s.DeathRecallSpellId = recallSpell;
             if (p.DeathRecallItem is string recallItem) s.DeathRecallItem = recallItem.Trim();
             s.StopMacroOnNoComponents    = p.StopMacroOnNoComponents;
+            if (p.ShowNoComponentsWarning is bool noCompsWarn) s.ShowNoComponentsWarning = noCompsWarn;   // absent = unchanged
             if (p.LowCompsRecall is bool lowComps) s.LowCompsRecall = lowComps;
             if (p.LowCompsTaperMin is int taperMin) s.LowCompsTaperMin = Math.Clamp(taperMin, 0, 1000);
             if (p.LowCompsScarabMin is int scarabMin) s.LowCompsScarabMin = Math.Clamp(scarabMin, 0, 100);
@@ -1783,6 +1786,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.RebuffIdleMarginMinutes is int idleMargin) s.RebuffIdleMarginMinutes = Math.Max(0, idleMargin);   // absent = unchanged
             if (p.CastBuffsOverItemBuffs is bool castOverItems) s.CastBuffsOverItemBuffs = castOverItems;   // absent = unchanged
             if (p.SkipUnusableBuffs is bool skipUnusable) s.SkipUnusableBuffs = skipUnusable;   // absent = unchanged
+            if (p.UseFellowshipBuffs is bool fellowBuffs) s.UseFellowshipBuffs = fellowBuffs;   // absent = unchanged
             if (p.DisabledBuffs is { } disabledBuffs) s.DisabledBuffs = new List<string>(disabledBuffs);  // absent = unchanged
             if (p.BlockedBuffItems is { } blockedItems) s.BlockedBuffItems = new List<string>(blockedItems);   // absent = unchanged
             if (p.CustomBuffItems is { } customItems) s.CustomBuffItems = customItems.FindAll(c => c != null);   // absent = unchanged
@@ -2257,6 +2261,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.DeathRecallSpellId       = tmp.DeathRecallSpellId > 0 ? tmp.DeathRecallSpellId : 48;
         dst.DeathRecallItem          = tmp.DeathRecallItem ?? string.Empty;
         dst.StopMacroOnNoComponents  = tmp.StopMacroOnNoComponents;
+        dst.ShowNoComponentsWarning  = tmp.ShowNoComponentsWarning;
         dst.LowCompsRecall           = tmp.LowCompsRecall;
         dst.LowCompsTaperMin         = Math.Clamp(tmp.LowCompsTaperMin, 0, 1000);
         dst.LowCompsScarabMin        = Math.Clamp(tmp.LowCompsScarabMin, 0, 100);
@@ -2328,6 +2333,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.CastBuffsOverItemBuffs   = tmp.CastBuffsOverItemBuffs;
         dst.FastBuffChain            = tmp.FastBuffChain;
         dst.SkipUnusableBuffs        = tmp.SkipUnusableBuffs;
+        dst.UseFellowshipBuffs       = tmp.UseFellowshipBuffs;
         dst.DisabledBuffs            = tmp.DisabledBuffs;
         dst.BlockedBuffItems         = tmp.BlockedBuffItems;
         dst.CustomBuffItems          = tmp.CustomBuffItems.FindAll(c => c != null && !string.IsNullOrWhiteSpace(c.Name));

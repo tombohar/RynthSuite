@@ -26,10 +26,29 @@
 //      on a later cycle means the timer has not run yet (nothing is spent): it waits ProbeEveryMs
 //      (the wait, 5..30 s) and asks again, for at most MaxProbes * ProbeMs (4 min) of asking. So
 //      a wait shorter than the chest's own timer costs one unspent key use per probe, never a key.
+//    * The re-lock seen (2026-11-28: the 5 s between chests was far too long; a
+//      DreamWeave Legendary Chest re-locked and refilled as it closed, and every cycle sat out the
+//      5 s floor): the server says Locked=false when the key unlocks the chest (LockHelper.Unlock)
+//      and Locked=true when it resets (Chest.Reset, which a ChestRegenOnClose chest runs inside its
+//      close). A chest the client read unlocked after this cycle's key and now reads locked has
+//      reset, whatever the wait: the next key goes once the client shows it closed (CloseSettleMs).
+//      A Locked=true never seen after an unlocked read may be stale, so it still counts only past
+//      MinRelockMs, as before. The after-loot floor is the close seen + CloseSettleMs (AfterLootMaxMs
+//      where the client can't tell), and the wait itself goes down to 1 s.
 //
 //  Out of keys: the key item is gone (used up: "Your key is used up."; no other carried item has
 //  its name) after a cycle, or before one. A key with unlimited uses never runs out: MaxCycles
-//  ends the run.
+//  ends the run. Until 2026-11-28 MaxCycles (300) counted every chest, so a long run on keys that
+//  do run out stopped at 300 ("after 300 keys it stops"); it now counts chests in a row where no
+//  key use was seen spent ("Your key has N uses left" / "is used up", the key changing or going).
+//  ACE sends the unlock and the uses-left text as ONE two-line message, which the old parser read
+//  only to the first line, so OnChat now reads every line.
+//
+//  Nothing taken (2026-11-28, "after a certain amount of time it stops picking up items, chest
+//  opens, but items don't get picked up"): the corpse looter's tally says, per chest, how many
+//  items the loot profile wanted and how many pickups landed. MaxStarvedChests chests in a row
+//  that had wanted loot and gave none end the run with the item and the reason in chat (too heavy,
+//  packs full, the server refusing), so no more keys go on loot that is left behind.
 //
 //  Never spams the server: one request at a time, each waits for its UseDone (AnswerMaxMs), the
 //  client must be free (HoldReason) and a failed step is retried a few times at most.
@@ -72,8 +91,15 @@ internal interface IChestKeyEnv
     bool Looting(int chestId);
     /// <summary>Ends the loot session and closes the chest.</summary>
     void AbortLooting(int chestId);
+    /// <summary>
+    /// The last loot session on this chest: items the loot profile wanted (left at a keep count not
+    /// counted), pickups that landed, and the first wanted item's name. False = not known.
+    /// </summary>
+    bool LastLootTally(int chestId, out int wanted, out int taken, out string firstWanted);
     /// <summary>The client reads the chest as locked (true), unlocked (false) or doesn't know (null).</summary>
     bool? ChestLockedHint(int chestId);
+    /// <summary>The client shows the chest open (its ViewContents, until the server's close): true, false, or null = can't tell.</summary>
+    bool? ChestShownOpen(int chestId);
     void Say(string text);
     void Log(string text);
 }
@@ -95,22 +121,28 @@ internal sealed class ChestKeyLooter
     /// <summary>After the chest's answer, it gets this long to read open before the open counts as failed.</summary>
     public const long OpenSettleMs = 1500;
     /// <summary>
-    /// "Chest re-lock wait (s)": the next cycle starts this long after the chest was opened. The
-    /// default covers ACE's default chest reset (120 s). The least, 5 s, still sends nothing faster
-    /// than one key use per 5 s: each waits for its answer, a too-early one answers "already
-    /// unlocked" and spends nothing, and the asking is bounded (MaxProbes * ProbeMs). Under 15 s
-    /// only a chest that resets as it closes (ChestRegenOnClose) can be ready; ACE floors every
-    /// timed reset at 15 s.
+    /// "Chest re-lock wait (s)": the next cycle starts this long after the chest was opened (sooner
+    /// when the client sees it re-lock). The default covers ACE's default chest reset (120 s). The
+    /// least, 1 s (5 s until 2026-11-28), is for a chest that resets as it closes
+    /// (ChestRegenOnClose): ACE floors every timed reset at 15 s. A too-early key use answers
+    /// "already unlocked" and spends nothing, and those asks stay MinProbeMs apart and bounded
+    /// (MaxProbes * ProbeMs).
     /// </summary>
-    public const int DefaultRelockWaitSec = 125, MinRelockWaitSec = 5, MaxRelockWaitSec = 600;
+    public const int DefaultRelockWaitSec = 125, MinRelockWaitSec = 1, MaxRelockWaitSec = 600;
     /// <summary>The default wait in ms (DefaultRelockWaitSec).</summary>
     public const long RegenWaitMs = DefaultRelockWaitSec * 1000L;
-    /// <summary>A chest the client reads as locked is tried again this soon after it was opened.</summary>
+    /// <summary>A chest the client reads as locked, never read unlocked this cycle (the value may be stale), is tried again this soon after it was opened.</summary>
     public const long MinRelockMs = 15_000;
     /// <summary>Asking a chest that was still unlocked again: at most this long apart (ProbeEveryMs follows a shorter wait).</summary>
     public const long ProbeMs = 30_000;
-    /// <summary>... and at least this long apart.</summary>
-    public const long MinProbeMs = MinRelockWaitSec * 1000L;
+    /// <summary>... and at least this long apart, however short the wait.</summary>
+    public const long MinProbeMs = 5_000;
+    /// <summary>After the loot, the next key goes no sooner than this after the client shows the chest closed (the server's close answered).</summary>
+    public const long CloseSettleMs = 300;
+    /// <summary>... or this long after the loot ended, where the client can't tell (or still shows it open).</summary>
+    public const long AfterLootMaxMs = 2000;
+    /// <summary>The chest is opened this long after the key's answer (the unlock's Locked=false reaches the client first).</summary>
+    public const long UnlockSettleMs = 400;
     /// <summary>The asking lasts MaxProbes * ProbeMs (MaxProbes asks at the default wait).</summary>
     public const int MaxProbes = 8;
 
@@ -123,7 +155,10 @@ internal sealed class ChestKeyLooter
     public const long LootStartMs = 8_000;
     /// <summary>The chest is out of the object cache this long: it is gone.</summary>
     public const long GoneMs = 5_000;
+    /// <summary>Chests in a row with no key use seen spent (a key that never runs out) before the run ends.</summary>
     public const int MaxCycles = 300;
+    /// <summary>Chests in a row whose wanted loot could not be picked up before the run ends.</summary>
+    public const int MaxStarvedChests = 3;
     public const int MaxTimeouts = 3, MaxBusy = 8, MaxOpenFails = 3, MaxSendFails = 5, MaxRefusals = 3, MaxOpenElsewhere = 3;
     private const long ThinkMs = 100, RetryMs = 1500, SendRetryMs = 1000, BusyBackoffMs = 2000;
     private const long NoUseDoneFallbackMs = 3000;
@@ -147,6 +182,12 @@ internal sealed class ChestKeyLooter
     public int UsesLeft { get; private set; } = -1;
     /// <summary>What the run did last, for the status line when it is not running.</summary>
     public string LastResult { get; private set; } = "";
+    /// <summary>
+    /// This run saw the chest re-lock (unlocked after the key, locked again once closed), so the
+    /// re-lock wait isn't what times it: the panel hides the wait's control and the status shows no
+    /// countdown (2026-11-28: the wait's timer bar showed although the looter no longer went by it).
+    /// </summary>
+    public bool RelockSeen { get; private set; }
 
     /// <summary>"Chest re-lock wait (s)" (the host sets it from the settings each tick; clamped). A change applies to a wait already running.</summary>
     public int RelockWaitSec
@@ -169,6 +210,15 @@ internal sealed class ChestKeyLooter
     private bool _answerSeen, _sawUnlocked, _keyUsedUp, _lootSeen, _relockExpected, _regenWait;
     private int _timeouts, _busy, _openFails, _sendFails, _probes, _refusals, _openElsewhere, _cycles, _keyUsesThisCycle;
     private string _holdWhy = "";
+    // A key use seen spent this cycle; chests in a row without one (MaxCycles).
+    private bool _spentThisCycle;
+    private int _unspentCycles;
+    // The client read the chest unlocked after this cycle's key (a later Locked=true is the re-lock).
+    private bool _hintSawUnlocked;
+    // When the client was first seen with the chest closed after the loot (0 = not yet).
+    private long _closedSeenAt;
+    // Chests in a row with wanted loot and nothing taken (MaxStarvedChests).
+    private int _starved;
 
     public void SetChest(int id, string name) { if (!Running) { ChestId = id; ChestName = name; } }
     public void SetKey(int id, string name) { if (!Running) { KeyId = id; KeyName = name; UsesLeft = -1; } }
@@ -189,6 +239,8 @@ internal sealed class ChestKeyLooter
 
         Looted = 0; _cycles = 0; _probes = 0; _relockExpected = false; _goneSince = 0; _holdSince = 0;
         _timeouts = _busy = _openFails = _sendFails = _refusals = _openElsewhere = 0;
+        _unspentCycles = 0; _starved = 0; _spentThisCycle = false; _hintSawUnlocked = false; _closedSeenAt = 0;
+        RelockSeen = false;
         _lastThink = 0; _nextTryAt = 0; LastResult = "";
         State = Phase.Ready;
         _env.Say($"[RynthAi] Chest looter: starting on {ChestName} with {KeyName}. It uses the key, opens the chest, loots it with the current loot profile and repeats until the key is used up. Stop: /ra itemtool chest stop.");
@@ -225,13 +277,19 @@ internal sealed class ChestKeyLooter
     /// <summary>A chat line from the server (the key's answers).</summary>
     public void OnChat(string? text)
     {
-        if (!Running || string.IsNullOrEmpty(text) || text.Length > 160) return;
+        if (!Running || string.IsNullOrEmpty(text) || text.Length > 320) return;
         if (State is not (Phase.KeyOut or Phase.KeyPending)) return;
-        if (UnlockedText.IsMatch(text)) { _sawUnlocked = true; return; }
-        Match m = KeyUsedUpText.Match(text);
-        if (!m.Success) return;
-        if (m.Groups["n"].Success && int.TryParse(m.Groups["n"].Value, out int n)) UsesLeft = n;
-        else { _keyUsedUp = true; UsesLeft = 0; }
+        // ACE: "The X has been unlocked.\nYour key has N uses left." comes as one message.
+        foreach (string line in text.Split('\n'))
+        {
+            if (line.Length == 0 || line.Length > 160) continue;
+            if (UnlockedText.IsMatch(line)) { _sawUnlocked = true; continue; }
+            Match m = KeyUsedUpText.Match(line);
+            if (!m.Success) continue;
+            _spentThisCycle = true;
+            if (m.Groups["n"].Success && int.TryParse(m.Groups["n"].Value, out int n)) UsesLeft = n;
+            else { _keyUsedUp = true; UsesLeft = 0; }
+        }
     }
 
     /// <summary>One line for the panel.</summary>
@@ -248,7 +306,9 @@ internal sealed class ChestKeyLooter
             {
                 case Phase.Idle: return LastResult.Length > 0 ? $"Chest looter {LastResult}." : "Idle.";
                 case Phase.Waiting:
-                    return $"Waiting for {ChestName} to re-lock ({Math.Max(0, (_waitUntil - now + 999) / 1000)} s) - {key}, {tail}.";
+                    return RelockSeen && _probes == 0
+                        ? $"Waiting for {ChestName} to re-lock (it re-locks as it closes) - {key}, {tail}."
+                        : $"Waiting for {ChestName} to re-lock ({Math.Max(0, (_waitUntil - now + 999) / 1000)} s) - {key}, {tail}.";
                 case Phase.Looting: return $"Looting {ChestName} - {key}, {tail}.";
                 case Phase.KeyPending or Phase.KeyOut: return $"Using {KeyName} on {ChestName} - {tail}.";
                 case Phase.OpenPending or Phase.OpenOut: return $"Opening {ChestName} - {key}, {tail}.";
@@ -273,6 +333,12 @@ internal sealed class ChestKeyLooter
         }
         _goneSince = 0;
 
+        // From the open on, an unlocked read is this cycle's unlock (the server's Locked=false), so a
+        // locked read after it is the re-lock (TickWaiting).
+        if (State is Phase.OpenPending or Phase.OpenOut or Phase.Looting or Phase.Waiting
+            && _env.ChestLockedHint(ChestId) == false)
+            _hintSawUnlocked = true;
+
         switch (State)
         {
             case Phase.Ready: TickReady(now, meters); break;
@@ -289,7 +355,7 @@ internal sealed class ChestKeyLooter
 
     private void TickReady(long now, double meters)
     {
-        if (_cycles >= MaxCycles) { Finish($"reached {MaxCycles} cycles (a key with unlimited uses never runs out)"); return; }
+        if (_unspentCycles >= MaxCycles) { Finish($"{MaxCycles} chests in a row without a key use spent (a key with unlimited uses never runs out)"); return; }
         int key = _env.FindKey(KeyId, KeyName, 0);
         if (key == 0) { Finish($"out of keys - no '{KeyName}' left"); return; }
         if (key != KeyId)
@@ -297,12 +363,15 @@ internal sealed class ChestKeyLooter
             _env.Log($"[RynthAi] Chest looter: key 0x{(uint)KeyId:X8} is gone; using 0x{(uint)key:X8} '{KeyName}'");
             KeyId = key;
             UsesLeft = -1;
+            _unspentCycles = 0;   // the last key was used up: keys are being spent
         }
         if (meters > MaxStartMeters) { Finish($"{ChestName} is {meters:0} m away (more than {MaxStartMeters:0} m)"); return; }
         _keyUsesThisCycle = 0;
         _openFails = 0;
         _sawUnlocked = false;
         _keyUsedUp = false;
+        _spentThisCycle = false;
+        _hintSawUnlocked = false;
         State = Phase.KeyPending;
     }
 
@@ -402,7 +471,8 @@ internal sealed class ChestKeyLooter
                 if (!_sawUnlocked)
                     _env.Log("[RynthAi] Chest looter: the key use was answered with no 'has been unlocked' line; trying the chest anyway");
                 State = Phase.OpenPending;
-                _nextTryAt = now + 400;
+                // Counted from the answer (the chat settle is part of it), not from now.
+                _nextTryAt = Math.Max(now, _answeredAt + UnlockSettleMs);
                 return;
 
             case ErrLockAlreadyUnlocked:
@@ -411,7 +481,7 @@ internal sealed class ChestKeyLooter
                 if (!_relockExpected)
                 {
                     State = Phase.OpenPending;
-                    _nextTryAt = now + 400;
+                    _nextTryAt = Math.Max(now, _answeredAt + UnlockSettleMs);
                     return;
                 }
                 int limit = ProbeLimit;
@@ -438,6 +508,7 @@ internal sealed class ChestKeyLooter
             case ErrCannotUseThatItem:
                 // A key with no uses left: ACE deletes it.
                 _keyUsedUp = true;
+                _spentThisCycle = true;
                 _env.Log("[RynthAi] Chest looter: the server says the key can't be used (spent); looking for another");
                 State = Phase.KeyPending;
                 _nextTryAt = now + SendRetryMs;
@@ -525,20 +596,61 @@ internal sealed class ChestKeyLooter
         Looted++;
         _cycles++;
         _probes = 0;
+        _openElsewhere = 0;   // "stays open" means that many in a row, not in the whole run
         _relockExpected = true;
-        _env.Say($"[RynthAi] Chest looter: looted {ChestName} ({Looted} so far).");
+        if (_spentThisCycle || _keyUsedUp) _unspentCycles = 0;
+        else _unspentCycles++;
+
+        // What the loot profile wanted from this chest, and what landed.
+        string tally = "";
+        if (_env.LastLootTally(ChestId, out int wanted, out int taken, out string firstWanted))
+        {
+            tally = wanted > 0 ? $" - took {taken} of {wanted} wanted" : " - nothing the profile wants";
+            if (wanted > 0 && taken == 0)
+            {
+                _starved++;
+                _env.Log($"[RynthAi] Chest looter: {ChestName}: the profile wanted {wanted} item(s) (first '{firstWanted}') and none was picked up ({_starved} of {MaxStarvedChests} in a row)");
+                if (_starved >= MaxStarvedChests)
+                {
+                    _env.Say($"[RynthAi] Chest looter: looted {ChestName} ({Looted} so far){tally}.");
+                    Finish($"{MaxStarvedChests} chests in a row had loot your profile wants (e.g. '{firstWanted}') and none of it could be picked up - too heavy, no pack room, or the server refused it (see the loot lines in chat); no more keys spent");
+                    return;
+                }
+            }
+            else _starved = 0;
+        }
+        _env.Say($"[RynthAi] Chest looter: looted {ChestName} ({Looted} so far){tally}.");
         int key = _env.FindKey(KeyId, KeyName, _keyUsedUp ? KeyId : 0);
         if (key == 0) { Finish($"out of keys after {Looted} chest(s)"); return; }
-        if (_cycles >= MaxCycles) { Finish($"reached {MaxCycles} cycles (a key with unlimited uses never runs out)"); return; }
+        if (key != KeyId) _unspentCycles = 0;   // the key went: it was used up
+        if (_unspentCycles >= MaxCycles) { Finish($"{MaxCycles} chests in a row without a key use spent (a key with unlimited uses never runs out)"); return; }
         KeyId = key;
         _keyUsedUp = false;   // that was the old key; the one chosen now has not been used
         _lootDoneAt = now;
+        _closedSeenAt = _env.ChestShownOpen(ChestId) == false ? now : 0;
         EnterWaiting(RegenWaitUntil());
         _regenWait = true;
     }
 
-    /// <summary>The re-lock wait's end: RelockWaitSec after the open, and never sooner than 2 s after the loot ended.</summary>
-    private long RegenWaitUntil() => Math.Max(_lootDoneAt + 2000, _openedAt + RelockWaitMs);
+    /// <summary>
+    /// The re-lock wait's end: RelockWaitSec after the open, and never before the chest is closed:
+    /// CloseSettleMs after the client showed it closed, or AfterLootMaxMs after the loot ended when
+    /// that isn't seen (an engine that can't tell, or a close that isn't answered).
+    /// </summary>
+    private long RegenWaitUntil()
+    {
+        long closed = _closedSeenAt != 0
+            ? Math.Min(_closedSeenAt + CloseSettleMs, _lootDoneAt + AfterLootMaxMs)
+            : _lootDoneAt + AfterLootMaxMs;
+        return Math.Max(closed, _openedAt + RelockWaitMs);
+    }
+
+    /// <summary>The loot is over and the client shows the chest closed (or can't tell, AfterLootMaxMs on): a key may go on it.</summary>
+    private bool ClosedAfterLoot(long now)
+    {
+        if (_closedSeenAt != 0) return now >= _closedSeenAt + CloseSettleMs;
+        return now >= _lootDoneAt + AfterLootMaxMs;
+    }
 
     private void EnterWaiting(long until)
     {
@@ -551,9 +663,23 @@ internal sealed class ChestKeyLooter
     {
         // The key may leave the pack meanwhile (traded, dropped): nothing to wait for then.
         if (_env.FindKey(KeyId, KeyName, _keyUsedUp ? KeyId : 0) == 0) { Finish($"out of keys - no '{KeyName}' left"); return; }
-        if (_regenWait) _waitUntil = RegenWaitUntil();   // the setting may have changed meanwhile
+        if (_closedSeenAt == 0 && _env.ChestShownOpen(ChestId) == false) _closedSeenAt = now;
+        if (_regenWait) _waitUntil = RegenWaitUntil();   // the setting (or the close) may have changed meanwhile
         if (now >= _waitUntil) { State = Phase.Ready; return; }
-        if (_probes == 0 && now >= _openedAt + MinRelockMs && _env.ChestLockedHint(ChestId) == true)
+
+        bool? locked = _env.ChestLockedHint(ChestId);
+        if (locked != true) return;
+        // Read unlocked after this cycle's key, now locked: the server re-locked (reset) it.
+        if (_hintSawUnlocked && ClosedAfterLoot(now))
+        {
+            if (!RelockSeen) _env.Say($"[RynthAi] Chest looter: {ChestName} re-locks as it closes; the next key goes on it as soon as it does (the re-lock wait isn't needed for it).");
+            RelockSeen = true;
+            _env.Log($"[RynthAi] Chest looter: {ChestName} re-locked {Math.Max(0, now - _openedAt) / 1000.0:0.0} s after the open; next cycle");
+            State = Phase.Ready;
+            return;
+        }
+        // A locked read never preceded by an unlocked one may be stale: only past ACE's timer floor.
+        if (_probes == 0 && now >= _openedAt + MinRelockMs)
         {
             _env.Log($"[RynthAi] Chest looter: {ChestName} reads locked again; next cycle");
             State = Phase.Ready;

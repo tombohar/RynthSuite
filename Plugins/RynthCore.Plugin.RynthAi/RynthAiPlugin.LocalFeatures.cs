@@ -23,6 +23,8 @@ public sealed partial class RynthAiPlugin
     // The server plugin's side of the Mini Remote (its tabs, sections, feature bits, verbs; RynthILT on ILT); lives for the plugin.
     private MiniRemote.ServerHubClient? _serverHub;
     private Huds.HudController? _huds;
+    // The "Out of components" warning (Settings > General > Show No Components Warning).
+    private Huds.CastWarningHud? _castWarning;
     private Huds.HudIconCache? _hudIcons;
     private Translate.ChatTranslator? _translator;
     private Translate.TranslateUi? _translateUi;
@@ -285,6 +287,7 @@ public sealed partial class RynthAiPlugin
             _spellsUi?.Render();
             _miniRemote?.Render();
             _huds?.Render();
+            _castWarning?.Render();
             RenderTranslateWindow();
             RenderLootWhyWindow();
             RenderHuntPanel();
@@ -333,6 +336,7 @@ public sealed partial class RynthAiPlugin
             try { _miniRemote?.Render(); }
             finally { ImGui.PopStyleColor(pushedColors); }
             _huds?.Render();
+            _castWarning?.Render();
             RenderTranslateWindow();
             _navOverlay?.Render();
             _itemInfoUi?.Render();

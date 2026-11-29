@@ -101,6 +101,13 @@ internal static class BuffTests
         r.Add("buff upgrade: a confirmed upgrade resets the no-show count", UpgradeConfirmedResetsNoShows);
         r.Add("buff upgrade: Cancel Buffing ends the pending upgrade", UpgradeCancelEndsPending);
         r.Add("buff upgrade: an upgrade that would leave mana under the reserve waits for Stamina to Mana, then goes", UpgradeWaitsForManaReserve);
+
+        // Spotted by SilentKelpie (rynth PR #12); re-implemented here.
+        r.Add("no components: a buff refused for components drops a level, not the buff; none left leaves it out", NoComponentsBuffDropsALevel);
+        r.Add("no components: more scarabs or tapers lift the list; the first reading only sets the base", NoComponentsLiftedByRestock);
+        r.Add("no components: a refusal after a later cast (combat's) leaves the pending buff alone", NoComponentsRefusalForTheLastCast);
+        r.Add("no components: the warning shows once per spell per 2 min, closes on OK or after 30 s, and not with the setting off", NoComponentsWarningHud);
+        r.Add("no components: Show No Components Warning defaults on, copies with the profile, is in the settings map", NoComponentsWarningSetting);
     }
 
     // ── Rig ───────────────────────────────────────────────────────────────────
@@ -2161,5 +2168,159 @@ internal static class BuffTests
         Check.Eq(entry.Get(), "1", "reads on");
         entry.Set("0");
         Check.False(live.SkipUnusableBuffs, "and sets off");
+    }
+
+    // ── Missing components (Spotted by SilentKelpie, rynth PR #12; re-implemented here) ──
+
+    private const string NoComps = "You don't have all the components for this spell.";
+
+    /// <summary>Tier 6 Creature Enchantment in Magic stance, knowing Strength Self IV to VI and nothing else.</summary>
+    private static BuffRig StrengthRig()
+    {
+        FakeHost.Reset();
+        Know("Strength Self IV", "Strength Self V", "Strength Self VI");
+        FakeHost.Skills[(Player, STypeCreature)] = (300, 2);
+        FakeHost.WeaponCalls = true;
+        FakeHost.CombatModeValue = CombatMode.Magic;
+        var rig = new BuffRig();
+        rig.S.SpellCastIntervalMs = 0;
+        rig.Live(("Fire Protection Self I", 3000));   // a registry read, with none of ours on
+        return rig;
+    }
+
+    /// <summary>One pass of the buff loop (a few tries); the spell it cast, or null.</summary>
+    private static string? CastOnce(BuffRig rig)
+    {
+        for (int i = 0; i < 30; i++)
+        {
+            int before = FakeHost.Casts.Count;
+            CastSelfBuffs.Invoke(rig.B, null);
+            if (FakeHost.Casts.Count > before) return NameOf(FakeHost.Casts[^1].SpellId);
+            System.Threading.Thread.Sleep(20);
+        }
+        return null;
+    }
+
+    private static void NoComponentsBuffDropsALevel()
+    {
+        var rig = StrengthRig();
+        Check.Eq(CastOnce(rig), "Strength Self VI", "the top level the skill allows");
+        rig.B.OnChatWindowText(NoComps, 0);
+        Check.True(rig.Sm.LacksComponents(Id("Strength Self VI")), "that level is passed over");
+        Check.True(FakeHost.Chat.Any(c => c.Contains("No components for Strength Self VI: buffing with a lower level")), "chat says so");
+        Check.False(FakeHost.Chat.Any(c => c.Contains("Skipping Strength Self VI")), "the buff is not parked");
+        Check.Eq(NameOf(rig.B.FindBestSpellId("Strength Self", AcSkillType.CreatureEnchantment)), "Strength Self V", "the picker drops a level");
+        Check.Eq(CastOnce(rig), "Strength Self V", "and the next pass casts it");
+
+        rig.B.OnChatWindowText(NoComps, 0);
+        Check.Eq(NameOf(rig.B.FindBestSpellId("Strength Self", AcSkillType.CreatureEnchantment)), "Strength Self IV", "refused again: one more level down");
+        rig.Sm.MarkNoComponents(Id("Strength Self IV"));
+        Check.Eq(rig.B.FindBestSpellId("Strength Self", AcSkillType.CreatureEnchantment), 0, "no castable level left: the buff is left out");
+
+        // The other refusals still park the buff as before.
+        var other = StrengthRig();
+        Check.Eq(CastOnce(other), "Strength Self VI", "control: cast");
+        other.B.OnChatWindowText("You must specify a target for this spell.", 0);
+        Check.False(other.Sm.LacksComponents(Id("Strength Self VI")), "not a components refusal: no level is passed over");
+        Check.True(FakeHost.Chat.Any(c => c.Contains("Skipping Strength Self VI") && c.Contains("the server refused it")), "it is parked, as before");
+    }
+
+    private static void NoComponentsLiftedByRestock()
+    {
+        var rig = StrengthRig();
+        int vi = Id("Strength Self VI");
+        rig.Sm.NoteComponentCounts(20, 10);   // the base
+        rig.Sm.MarkNoComponents(vi);
+        rig.Sm.NoteComponentCounts(20, 10);
+        Check.True(rig.Sm.LacksComponents(vi), "the same counts: still passed over");
+        rig.Sm.NoteComponentCounts(19, 9);
+        Check.True(rig.Sm.LacksComponents(vi), "fewer (spent): still passed over");
+        rig.Sm.NoteComponentCounts(19, 10);
+        Check.False(rig.Sm.LacksComponents(vi), "a taper more: lifted");
+        rig.Sm.MarkNoComponents(vi);
+        rig.Sm.NoteComponentCounts(25, 10);
+        Check.False(rig.Sm.LacksComponents(vi), "scarabs more: lifted");
+        Check.Eq(NameOf(rig.B.FindBestSpellId("Strength Self", AcSkillType.CreatureEnchantment)), "Strength Self VI", "the top level again");
+
+        var fresh = StrengthRig();
+        fresh.Sm.MarkNoComponents(vi);
+        fresh.Sm.NoteComponentCounts(50, 50);
+        Check.True(fresh.Sm.LacksComponents(vi), "the first reading is only the base");
+        Check.Eq(SpellManager.NoComponentsSec, 600.0, "ten minutes");
+    }
+
+    private static void NoComponentsRefusalForTheLastCast()
+    {
+        var rig = StrengthRig();
+        Check.Eq(CastOnce(rig), "Strength Self VI", "the buff goes out");
+        int vi = Id("Strength Self VI");
+        Check.Eq(rig.B.PendingSpellId, vi, "and is pending");
+        // Combat sends an attack after it; the refusal that follows answers the attack.
+        Check.True(RynthCore.Plugin.Shared.ActionPacer.CastSpellFor(rig.Host, 0x50000F00, Id("Flame Bolt VI"), "Combat", "Flame Bolt VI"), "an attack goes out after it");
+        rig.B.OnChatWindowText(NoComps, 0);
+        Check.Eq(rig.B.PendingSpellId, vi, "the buff is still pending");
+        Check.False(rig.Sm.LacksComponents(vi), "the buff's level is not passed over");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("refusal is for the last cast sent (Flame Bolt VI)")), "logged whose it is");
+    }
+
+    private static void NoComponentsWarningHud()
+    {
+        long now = 1_000_000;
+        bool on = true;
+        var hud = new RynthCore.Plugin.RynthAi.Huds.CastWarningHud(() => on, () => now);
+        Check.True(hud.Current() == null, "nothing up at first");
+        hud.Post("Strength Self VI", "RynthAi buffs with a lower level of it instead.");
+        Check.Eq(hud.Current()?.Spell, "Strength Self VI", "up, naming the spell");
+        now += 10_000;
+        hud.Post("Strength Self VI", "again");
+        Check.Eq(hud.Current()?.Body, "RynthAi buffs with a lower level of it instead.", "the same spell within 2 min changes nothing");
+        hud.Dismiss();
+        Check.True(hud.Current() == null, "OK closes it");
+        hud.Post("Strength Self VI", "again");
+        Check.True(hud.Current() == null, "and the same spell doesn't bring it back within 2 min");
+        hud.Post("Flame Bolt VI", "RynthAi attacks with a lower level of it instead.");
+        Check.Eq(hud.Current()?.Spell, "Flame Bolt VI", "another spell shows");
+        now += RynthCore.Plugin.RynthAi.Huds.CastWarningHud.ShownForMs + 1;
+        Check.True(hud.Current() == null, "it closes by itself after 30 s");
+        now += RynthCore.Plugin.RynthAi.Huds.CastWarningHud.RepeatSameMs;
+        hud.Post("Strength Self VI", "later");
+        Check.Eq(hud.Current()?.Body, "later", "after 2 min the same spell shows again");
+        on = false;
+        Check.True(hud.Current() == null, "turning the setting off closes it");
+        hud.Post("Focus Self VI", "x");
+        Check.True(hud.Current() == null, "and nothing shows while off");
+    }
+
+    private static void NoComponentsWarningSetting()
+    {
+        Check.True(new LegacyUiSettings().ShowNoComponentsWarning, "a new profile: on");
+        var old = JsonSerializer.Deserialize("{\"EnableBuffing\":true}", RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(old != null && old.ShowNoComponentsWarning, "a profile saved before the setting: on");
+        var copy = typeof(LegacyDashboardRenderer).GetMethod("CopySettings", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var dst = new LegacyUiSettings();
+        copy.Invoke(null, new object[] { new LegacyUiSettings { ShowNoComponentsWarning = false }, dst });
+        Check.False(dst.ShowNoComponentsWarning, "a profile with it off loads off");
+
+        var payload = JsonSerializer.Deserialize("{\"PatrolOnLogin\":false}", RynthAiJsonContext.Default.SettingsBridgePayload);
+        Check.True(payload != null && payload.ShowNoComponentsWarning == null, "an older engine's payload has no value");
+        var s = new LegacyUiSettings { ShowNoComponentsWarning = false };
+        var dash = (LegacyDashboardRenderer)RuntimeHelpers.GetUninitializedObject(typeof(LegacyDashboardRenderer));
+        typeof(LegacyDashboardRenderer).GetField("_profileLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(dash, true);
+        typeof(LegacyDashboardRenderer).GetField("_settings", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(dash, s);
+        typeof(LegacyDashboardRenderer).GetField("_advancedSettingsUi", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(dash, new LegacyAdvancedSettingsUi(s));
+        var sent = JsonSerializer.Deserialize(dash.BuildSettingsJson(), RynthAiJsonContext.Default.SettingsBridgePayload);
+        Check.True(sent != null && sent.ShowNoComponentsWarning == false, "sent to the engine face");
+        dash.ApplySettingsJson("{\"PatrolOnLogin\":false}");
+        Check.False(s.ShowNoComponentsWarning, "a save without the field leaves it off");
+        dash.ApplySettingsJson("{\"ShowNoComponentsWarning\":true}");
+        Check.True(s.ShowNoComponentsWarning, "a save with it on turns it on");
+
+        var live = new LegacyUiSettings();
+        var map = ExpressionTests.Engine(settings: live).BuildSettingsMapPublic();
+        Check.True(map.TryGetValue("ShowNoComponentsWarning", out var entry), "in the settings map");
+        Check.Eq(entry.Get(), "1", "reads on");
+        entry.Set("0");
+        Check.False(live.ShowNoComponentsWarning, "and sets off");
     }
 }

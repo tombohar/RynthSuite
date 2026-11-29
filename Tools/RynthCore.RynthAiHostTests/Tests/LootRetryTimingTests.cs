@@ -44,6 +44,7 @@ internal static class LootRetryTimingTests
         r.Add("loot retry (R-20261029-122319-321f): a full main pack's refusals after the pickup count as tries (no free resends); a second item refused there keeps it marked full; nothing goes to a side pack", FullMainPackRefusals);
         r.Add("loot retry (R-20261029-122319-321f): unanswered moves are retried only after the answer wait, three tries, then given up (no side-pack round); their pack marks end with the item, the next item starts fresh", UnansweredMovesDontPoison);
         r.Add("loot pickup, main pack full (2026-11-12 'You must first pick up the Silver Pea'): a pea joins the stack you carry, a gem is left at once with one chat line, nothing is aimed at a side pack, the corpse completes", FullMainPackPeaJoinsGemLeft);
+        r.Add("loot pickup, main pack full, a side pack with room (2026-11-28): one main-pack item moves to the side pack per pickup (loot it brought in first), the pickup waits for that move's answer, every gem lands in the main pack, nothing is left", FullMainPackMakesRoom);
         r.Add("loot retry (R-20261029-122319-321f): an item that lands late, after its pack was given up on, un-marks that pack", LateLandingUnmarks);
         r.Add("loot retry (R-20261029-122319-321f): a refusal on arrival is 'too busy' (free resend), one after the pickup is the pack's answer", RefusalTiming);
         r.Add("loot retry (R-20261029-122319-321f): the answer wait grows with the server's measured answers, within 4-8 s", AnswerWaitAdapts);
@@ -114,6 +115,7 @@ internal static class LootRetryTimingTests
             LootContentSettleMs = 0, LootEmptyCorpseMs = 0, StopLootingWhenPackFull = false,
         };
         public readonly WorldObjectCache Cache;
+        public readonly RynthCoreHost Host;
         public SlowAce? Sim;
         public BotActivity Activity = BotActivity.Looting;   // what the arbiter gave the tick
 
@@ -124,6 +126,7 @@ internal static class LootRetryTimingTests
             typeof(LegacyDashboardRenderer).GetField("_profileLoaded", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(dash, true);   // a stand-in with its profile in memory
             typeof(LegacyDashboardRenderer).GetField("_settings", Any)!.SetValue(dash, S);
             Set("_dashboard", dash);
+            Host = host;
             Cache = new WorldObjectCache(host);
             Cache.SetPlayerId(Player);
             Set("_objectCache", Cache);
@@ -200,6 +203,9 @@ internal static class LootRetryTimingTests
         public long ClientPendingTimeoutMs = 10_000;
         public int TooBusy, LocalRefused, Queued, RoomRefusals;
         public readonly List<(uint Id, uint Pack, long At)> Landed = new();
+        /// <summary>Pack-to-pack moves (MoveItemInternal) the server carried out: they take the client's one pending request too.</summary>
+        public readonly List<(uint Id, uint Pack, long At)> PackMoves = new();
+        private int _seenPackMoves;
 
         private enum St { Idle, Pickup, Return }
         private St _st;
@@ -230,6 +236,24 @@ internal static class LootRetryTimingTests
                 long arrive = now - TickMs + Rtt / 2;
                 if (Lag.Remove(m.Id, out long lag)) arrive += lag;
                 At(arrive, () => Receive(m.Id, m.Target, arrive));
+            }
+            while (_seenPackMoves < FakeHost.Moves.Count)
+            {
+                var m = FakeHost.Moves[_seenPackMoves++];
+                if (_clientPending != 0 && now - _clientPendingAt >= ClientPendingTimeoutMs) _clientPending = 0;
+                if (_clientPending != 0) { LocalRefused++; continue; }
+                _clientPending = m.Id;
+                _clientPendingAt = now;
+                long done = now - TickMs + Rtt;
+                At(done, () =>
+                {
+                    uint from = FakeHost.Containers.TryGetValue(m.Id, out uint c) ? c : 0;
+                    FakeHost.Containers[m.Id] = m.Pack;
+                    if (Room.TryGetValue(from, out int freeFrom)) Room[from] = freeFrom + 1;
+                    if (Room.TryGetValue(m.Pack, out int freeTo)) Room[m.Pack] = freeTo - 1;
+                    PackMoves.Add((m.Id, m.Pack, done));
+                    Answered(m.Id);
+                });
             }
             while (true)
             {
@@ -481,6 +505,59 @@ internal static class LootRetryTimingTests
         Check.False(Logged("no pack has a free slot"), "and looting doesn't stop: the side pack has room");
         Check.True(bot.Completed, "the corpse completes");
         Check.True(_now - started < 10_000, $"quickly ({_now - started} ms), not after 3 + 3 tries per item");
+    });
+
+    // ── 3c. A full main pack, room in a side pack (2026-11-28) ────────────────
+    // "Why does Rynth stop looting when the main pack is full? It should continue looting and fill the
+    // side packs." Since 3b every item that joined no stack was left once the main pack was full, side
+    // packs empty or not. Now the looter first moves one loose item from the main pack to the side pack
+    // (a pack-to-pack move, which the client sends), waits for its answer (the client refuses a pickup
+    // while it is out), then picks the item up into the freed slot. 3b runs with no inventory manager,
+    // so it still shows what happens when no room move can be made.
+
+    private static void FullMainPackMakesRoom() => Clocked(() =>
+    {
+        const uint G1 = 0x80263181, G2 = 0x80263182, G3 = 0x80263183, JunkBase = 0x80264100;
+        World(sidePack: true, G1, G2, G3);
+        var ids = new List<uint> { G1, G2, G3 };
+        for (uint i = 0; i < 102; i++)          // a full main pack
+        {
+            uint j = JunkBase + i;
+            FakeHost.Names[j] = $"Junk {i}";
+            FakeHost.ItemTypes[j] = 0x80;
+            FakeHost.Containers[j] = Player;
+            ids.Add(j);
+        }
+        var oldClock = RynthClock.TestNow;
+        var t0 = new DateTime(2026, 11, 28, 12, 0, 0);
+        RynthClock.TestNow = () => t0.AddMilliseconds(_now);
+        try
+        {
+            var sim = new SlowAce();
+            sim.Room[Player] = 0;                // the server's main pack is full too
+            var bot = Open(sim, sidePack: true, ids.ToArray());
+            bot.Set("_inventoryManager", new RynthCore.Plugin.RynthAi.Loot.InventoryManager(bot.Host, bot.S, bot.Cache));
+
+            long started = _now;
+            Run(bot, () => bot.Completed, 60_000);
+
+            foreach (uint g in new[] { G1, G2, G3 })
+                Check.True(sim.Landed.Any(l => l.Id == g && l.Pack == Player), $"0x{g:X8} is looted into the main pack");
+            Check.True(FakeHost.ExternalMoves.All(m => m.Target == Player), "every pickup is aimed at the main pack");
+            Check.Eq(FakeHost.Moves.Count, 3, "one room move per gem");
+            Check.True(FakeHost.Moves.All(m => m.Pack == SidePack), "each into the side pack");
+            Check.Eq(sim.PackMoves.Count, 3, "and the server carries each out");
+            Check.Eq(FakeHost.Moves[0].Id, JunkBase + 101, "the first room move takes the newest loose item (nothing looted yet)");
+            Check.Eq(FakeHost.Moves[1].Id, sim.Landed[0].Id, "the next takes the loot just brought in");
+            Check.Eq(sim.LocalRefused, 0, "no pickup goes out while a room move has no answer");
+            Check.Eq(sim.RoomRefusals, 0, "and the server refuses none for room");
+            Check.False(Logged("leaving 'Gem"), "nothing is left on the corpse");
+            Check.Eq(FakeHost.Chat.Count(c => c.Contains("Main pack full")), 0, "no main-pack-full chat line");
+            Check.True(Logged("the main pack is full: moving"), "the log says why each room move went");
+            Check.True(bot.Completed, "the corpse completes");
+            Check.True(_now - started < 20_000, $"in good time ({_now - started} ms)");
+        }
+        finally { RynthClock.TestNow = oldClock; }
     });
 
     // ── 4. A late landing ─────────────────────────────────────────────────────

@@ -715,6 +715,16 @@ public static unsafe class PluginExports
         catch { }
     }
 
+    /// <summary>
+    /// The Monsters list's Clear list (the engine's Damage panel, after its yes): every rule but
+    /// Default removed from the profile in use and saved, said in chat (2026-11-27).
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "RynthPluginClearMonsterRules", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void ClearMonsterRules()
+    {
+        try { Runtime.Plugin?.DashboardRenderer?.ClearMonsterRulesAndSay(); } catch { }
+    }
+
     // ── Settings bridge (engine-side Avalonia SettingsPanel) ────────────────
 
     private static IntPtr _settingsPtr = IntPtr.Zero;

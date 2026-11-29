@@ -222,6 +222,7 @@ internal static class ActionPacer
             _jumpAt = 0;
             _lootJumpAt = 0;
             _cycleBySpell.Clear();
+            LastCastSpellId = 0;
             _lastSeenSeq = int.MinValue;
             _lastFrameMs = 0;
             _gapEnd = 0;
@@ -1539,6 +1540,7 @@ internal static class ActionPacer
         if (ok)
         {
             CastsSent++;
+            LastCastSpellId = spellId;
             LastCastSeqAtSend = host.HasUseDoneSeq ? seq : -1;
             Begin(host, PacedKind.Cast, unchecked((uint)spellId), label, who, seq);
             lock (Gate) { if (_cur is { Kind: PacedKind.Cast } c && c.Id == unchecked((uint)spellId)) c.Target = targetId; }
@@ -1564,6 +1566,14 @@ internal static class ActionPacer
     /// another cast went out since (a refusal then may be that one's).
     /// </summary>
     public static long CastsSent { get; private set; }
+
+    /// <summary>
+    /// The spell of the last cast <see cref="CastSpellFor"/> sent (0 before the first, and after
+    /// <see cref="Reset"/>). A server refusal ("You don't have all the components for this spell.")
+    /// names no spell: it answers this one, so the buff and combat paths each take a refusal only
+    /// when it is their own cast. Spotted by SilentKelpie (rynth PR #12).
+    /// </summary>
+    public static int LastCastSpellId { get; private set; }
 
     /// <summary>
     /// ChangeCombatMode with the pacing rules: nothing is sent when the client already reads that

@@ -509,6 +509,10 @@ public partial class CombatManager : IDisposable
     // the scanner would re-lock the dead-but-not-yet-corpse mob and burn another
     // cast on it. Self-prunes at the top of ScanNearbyTargets.
     private readonly Dictionary<int, DateTime> _recentlyKilled = new();
+    /// <summary>Attack spells already said in chat to lack components (once per spell per session).</summary>
+    private readonly HashSet<int> _noComponentsAnnounced = new();
+    /// <summary>An attack spell the server refused for components: (spell name, what RynthAi does instead). The plugin shows it (Huds/CastWarningHud).</summary>
+    internal Action<string, string>? NoComponentsWarning { get; set; }
     private readonly List<int> _killPruneScratch = new();
     private const double RECENTLY_KILLED_SUPPRESS_MS = 4000.0;  // confirmed kill
     private const double PREDICTED_SWAP_SUPPRESS_MS  = 2000.0;  // predicted kill (re-acquirable if it survived)
@@ -649,6 +653,20 @@ public partial class CombatManager : IDisposable
     // same way (SuppressGuessedDeath): the name can match the wrong one of a same-named pack.
     private readonly Dictionary<int, DateTime> _predictedDeathPending = new();
     private readonly List<int> _predictedDeathScratch = new();
+
+    // A predicted kill that lived, and the bot not going back to it (R-20261127-144058-8cb2): the
+    // third Force Bolt at a Guardian Armoredillo was the predicted kill (hp~1800, dealt~1393), the
+    // swap locked a fresh Tamed Armoredillo, the bolt was resisted, and with Target Lock on the
+    // bot fought the fresh one to its death (13 s) before it finished the Guardian, at 23%. Now
+    // the predicted kill takes the lock back from the monster the swap locked once it is known to
+    // be alive (a damage, resist or evade line on it after the swap, or still alive when the swap's
+    // window ends), for ReclaimWindowMs after the swap. Fought again, it is never predicted again
+    // (PredictionFailed), so the two can't trade the lock.
+    private int _reclaimSurvivorId;          // swapped off as a predicted kill (0: none)
+    private int _reclaimFromId;              // the monster locked after that swap (0: none yet)
+    private DateTime _reclaimSwapAt = DateTime.MinValue;
+    private bool _reclaimReady;              // the survivor is known to be alive
+    internal const double ReclaimWindowMs = 10_000;
 
     internal void SetDamageStores(CreatureProfileStore? creatures, MonsterDamageStore? damage)
     {
@@ -853,6 +871,7 @@ public partial class CombatManager : IDisposable
             // says (TargetClock is that clock outside tests). A confirmed kill took the id out of
             // this map in OnKillNotification, so its longer suppression is never lifted here.
             _recentlyKilled.Remove(kv.Key);
+            NoteReclaimAlive(kv.Key);
             _host.Log(guessed
                 ? $"[RynthAi] Kill notice matched by name to 0x{(uint)kv.Key:X8} '{_worldFilter[kv.Key]?.Name}' not confirmed " +
                   $"{(now - kv.Value).TotalSeconds:0.0} s later and it is still alive: it is a target again."
@@ -873,11 +892,94 @@ public partial class CombatManager : IDisposable
         if (id == 0 || !_predictedDeathPending.Remove(id)) return;
         _recentlyKilled.Remove(id);
         bool guessed = _guessedDeaths.Remove(id);
+        NoteReclaimAlive(id);
         _host.Log(guessed
             ? $"[RynthAi] Kill notice matched by name to 0x{(uint)id:X8} '{_worldFilter[id]?.Name}', but it took a {amount}-point hit: " +
               "it is alive, a target again."
             : $"[RynthAi] Predicted kill of 0x{(uint)id:X8} '{_worldFilter[id]?.Name}' took a {amount}-point hit after the swap: " +
               "it is alive, a target again.");
+    }
+
+    /// <summary>
+    /// "X resists your spell" or "X evaded your attack" (<paramref name="missed"/>: "resisted" or
+    /// "evaded"): the attack reached X and didn't kill it (R-20261127-144058-8cb2: the predicted
+    /// kill's bolt was resisted 640 ms after the swap). The armed swap whose own cast it is is
+    /// called off, as its hit does (NoteFightHit); a predicted kill already swapped off is alive.
+    /// Matched by name, so nothing is done when another monster of that name could be the one.
+    /// </summary>
+    private void NoteMissOnPredicted(string who, string missed)
+    {
+        if (_predictKillSwapArmed && _fightTargetId != 0 && _predictArmTargetId == _fightTargetId && NameIs(_fightTargetId, who))
+        {
+            double sinceCast = (RynthClock.Now - _predictArmCastAt).TotalMilliseconds;
+            if (sinceCast >= ArmedHitMinMs)
+            {
+                _predictKillSwapArmed = false;
+                _host.Log($"[RynthAi] Predicted kill shot 0x{(uint)_fightTargetId:X8} '{_worldFilter[_fightTargetId]?.Name}' called off: " +
+                          $"it {missed} the cast {sinceCast:0} ms after it went out and is still alive " +
+                          $"(cast#{_fightCastCount} hp~{_fightTargetMaxHp:0} dealt~{_fightDamage:0}).");
+            }
+            return;
+        }
+        if (_predictedDeathPending.Count == 0) return;
+        // The target's own miss (or can't tell): its name is the line's. The fight starts at the first
+        // cast, so the target just locked is checked too.
+        if (NameIs(_fightTargetId, who) || NameIs(activeTargetId, who) || NameIs(_lockedTargetId, who)) return;
+        int match = 0;
+        foreach (var kv in _predictedDeathPending)
+        {
+            if (!NameIs(kv.Key, who)) continue;
+            if (match != 0) return;   // two of that name pending: can't tell which
+            match = kv.Key;
+        }
+        if (match == 0) return;
+        _predictedDeathPending.Remove(match);
+        _recentlyKilled.Remove(match);
+        bool guessed = _guessedDeaths.Remove(match);
+        NoteReclaimAlive(match);
+        _host.Log(guessed
+            ? $"[RynthAi] Kill notice matched by name to 0x{(uint)match:X8} '{_worldFilter[match]?.Name}', but it {missed} an attack: " +
+              "it is alive, a target again."
+            : $"[RynthAi] Predicted kill of 0x{(uint)match:X8} '{_worldFilter[match]?.Name}' {missed} an attack after the swap: " +
+              "it is alive, a target again.");
+    }
+
+    /// <summary>The predicted kill swapped off last is alive: the selection may take the lock back to it.</summary>
+    private void NoteReclaimAlive(int id)
+    {
+        if (id == 0 || id != _reclaimSurvivorId) return;
+        if ((TargetClock() - _reclaimSwapAt).TotalMilliseconds > ReclaimWindowMs) { ClearReclaim(); return; }
+        _reclaimReady = true;
+    }
+
+    private void ClearReclaim()
+    {
+        _reclaimSurvivorId = 0;
+        _reclaimFromId = 0;
+        _reclaimReady = false;
+        _reclaimSwapAt = DateTime.MinValue;
+    }
+
+    /// <summary>
+    /// Target selection: the predicted kill swapped off last turned out alive, and the target is
+    /// still the monster that swap locked: the survivor, in the scan, inside Monster Range and of
+    /// at least the target's Priority, takes the lock back (Target Lock or not; not over a target
+    /// the player picked, and not while an attack at the target is on its way). Null: no switch.
+    /// </summary>
+    private string? ReclaimSurvivor(DateTime now, double acquireRange, out ScannedTarget back)
+    {
+        back = default;
+        if (_reclaimSurvivorId == 0) return null;
+        if ((now - _reclaimSwapAt).TotalMilliseconds > ReclaimWindowMs) { ClearReclaim(); return null; }
+        if (!_reclaimReady || _lockByPlayer || _lockedTargetId == 0 || _lockedTargetId != _reclaimFromId) return null;
+        bool found = false;
+        foreach (var c in _scannedTargets)
+            if (c.Id == _reclaimSurvivorId) { back = c; found = true; break; }
+        if (!found || back.Distance > acquireRange || PriorityOf(back.Id) < _lockedPriority) return null;
+        if (_blacklistManager.IsBlacklisted(back.Id) || _recentlyKilled.ContainsKey(back.Id)) return null;
+        if (AttackInFlightAtLocked(now)) return null;
+        return $"the predicted kill 0x{(uint)back.Id:X8} '{_worldFilter[back.Id]?.Name}' survived: back to it, " +
+               $"{(now - _reclaimSwapAt).TotalSeconds:0.0} s after the swap";
     }
 
     /// <summary>True only when actively attacking a specific target. Unlike HasTargets, this is false between kills even when more monsters are scanned nearby.</summary>
@@ -1229,6 +1331,7 @@ public partial class CombatManager : IDisposable
         {
             if (hasPlayerPos) Ghosts.OnPlayerLandblock(meCell >> 16);
             Ghosts.CheckMoved(TargetSpot);
+            Ghosts.ExpireSuspects(RynthClock.Now);
         }
 
         foreach (var wo in _worldFilter.GetLandscape())
@@ -2145,16 +2248,36 @@ public partial class CombatManager : IDisposable
                 _predictKillSwapArmed = false;
             }
             // Hard reject: no components / unknown / no target. Same phrases the
-            // buff path treats as a hard rejection. Mark unresolvable so the
-            // tier loop drops down (faster than waiting out the no-chat valve).
+            // buff path treats as a hard rejection. The refusal names no spell: it
+            // answers the LAST cast sent, so a heal or buff sent after this attack is
+            // the one refused (BuffManager takes it) and ours stays pending.
+            else if ((lo.Contains("missing some required") ||
+                lo.Contains("you do not have the") ||
+                lo.Contains("have all the components for this spell"))
+                && ActionPacer.LastCastSpellId != 0 && ActionPacer.LastCastSpellId != _pendingOffensiveSpellId)
+            {
+                _host.Log($"[CombatCast] refusal '{text.Trim()}' is for the last cast sent " +
+                          $"({SpellTableStub.GetById(ActionPacer.LastCastSpellId)?.Name ?? ActionPacer.LastCastSpellId.ToString()}), " +
+                          $"not attack {_pendingOffensiveSpellId}: pending kept.");
+            }
             else if (lo.Contains("missing some required") ||
                 lo.Contains("you do not have the") ||
                 lo.Contains("have all the components for this spell"))
             {
-                _spellManager?.MarkSpellUnresolvable(_pendingOffensiveSpellId);
-                _host.Log($"[CombatCast] NO-COMPONENTS id={_pendingOffensiveSpellId} " +
-                          $"'{SpellTableStub.GetById(_pendingOffensiveSpellId)?.Name}' — '{text.Trim()}'. " +
-                          $"Marked unresolvable → tiering down to an alternative.");
+                // A known spell refused for components goes on SpellManager's no-components list,
+                // which TrySpellByName passes over, so the tier loop drops a level. The unresolvable
+                // set is purged of known spells and not read with a warm spellbook, so the same
+                // refused attack was cast again and again. Anything else stays unresolvable.
+                bool noComps = lo.Contains("components") || lo.Contains("missing some required");
+                if (noComps) _spellManager?.MarkNoComponents(_pendingOffensiveSpellId);
+                else _spellManager?.MarkSpellUnresolvable(_pendingOffensiveSpellId);
+                string name = SpellTableStub.GetById(_pendingOffensiveSpellId)?.Name ?? _pendingOffensiveSpellId.ToString();
+                _host.Log($"[CombatCast] NO-COMPONENTS id={_pendingOffensiveSpellId} '{name}' — '{text.Trim()}'. " +
+                          $"{(noComps ? $"Passed over for {SpellManager.NoComponentsSec / 60:0} min" : "Marked unresolvable")} → tiering down to an alternative.");
+                if (noComps && _noComponentsAnnounced.Add(_pendingOffensiveSpellId))
+                    _host.WriteToChat($"[RynthAi] No components for {name}: attacking with a lower level for {SpellManager.NoComponentsSec / 60:0} min.", 2);
+                if (noComps)
+                    NoComponentsWarning?.Invoke(name, "RynthAi attacks with a lower level of it instead.");
                 _pendingOffensiveSpellId = 0;
                 _predictKillSwapArmed = false; // the cast never went out — don't swap off a live mob
             }
@@ -2353,24 +2476,45 @@ public partial class CombatManager : IDisposable
 
     // ── Back away from a danger point (RynthAi.Hub BackAwayFrom) ──────────────
     // A generic "get out of this radius now", asked for by a server plugin that knows its server's
-    // dangers: face the object, run-back jump away from it (Jumper "xs"; facing away and jumping back
-    // would leap into it), hold attacks until the jump settles, then re-engage the same target.
-    // RynthILT asks for it when Infinite Leaftide's Empyrean Handler channels its lethal ring (the
-    // detection and its setting moved there 2026-10-20; Silentkelpie's PR 12). Only while the macro is
-    // running with combat on: an idle character, or one driven by hand or by a meta, never has the
-    // keyboard taken.
+    // dangers (RynthILT: Infinite Leaftide's Empyrean Handler ring; the detection and its setting moved
+    // there 2026-10-20). Only while the macro is running with combat on: an idle character, or one
+    // driven by hand or by a meta, never has the keyboard taken.
+    //
+    // It runs away (2026-11-27): stop attacking, face directly away from the danger point and autorun
+    // (forward is the fastest motion), re-aiming away from it as it goes, until outside the radius plus
+    // BackAwayMarginYards (or BackAwayRunMaxMs, or the object is gone); attacks are held until then, and
+    // the same target is re-engaged. It was a single run-back jump, which covers a yard or two: never
+    // out of a 12-yard ring. The jump (face the object, Jumper "xs") stays only for an engine without
+    // heading snap or autorun. Spotted by SilentKelpie (Forgejo rynth PR #12); re-implemented here.
 
     /// <summary>BackAwayFrom results (RynthAi.Hub BackAwayFrom passes them on as they are).</summary>
     internal const int BackAwayStarted = 1, BackAwayNotNow = 0, BackAwayOutside = 2, BackAwayUnknownObject = 3, BackAwayJumpRefused = -1;
 
-    /// <summary>The jump charge range a caller may ask for (ms).</summary>
+    /// <summary>The jump charge range a caller may ask for (ms; the jump fallback only).</summary>
     internal const int BackAwayMinHoldMs = 100, BackAwayMaxHoldMs = 3000;
 
     /// <summary>After the jump: turn, land and one re-engage tick before attacks resume (ms).</summary>
     private const int BackAwaySettleMs = 2_200;
 
+    /// <summary>Yards past the radius the run goes before it stops.</summary>
+    internal const double BackAwayMarginYards = 4.0;
+    /// <summary>The longest a run lasts (blocked, or the danger keeps up).</summary>
+    internal const double BackAwayRunMaxMs = 6_000;
+    private const double BackAwayTurnRefreshMs = 250, BackAwayRunRefreshMs = 1_000;
+    /// <summary>Think last drove the run this long ago (another activity has the tick): the combat poll drives it.</summary>
+    private const double BackAwayOrphanMs = 150;
+    private const string BackAwaySource = "Combat/BackAway";
+
     private DateTime _backAwayUntil = DateTime.MinValue;
     private bool _backAwayJumpStarted;
+
+    // The run.
+    private bool _backAwayRunning;
+    private int _backAwayId;
+    private string _backAwayName = "";
+    private double _backAwaySafeYards;
+    private DateTime _backAwayRunStart = DateTime.MinValue, _backAwayTurnAt = DateTime.MinValue,
+        _backAwayAutoRunAt = DateTime.MinValue, _backAwayTickAt = DateTime.MinValue;
 
     /// <summary>
     /// Plugin wires this to <c>Jumper.Start("xs", faceHeading, ms)</c> — face the danger, then
@@ -2381,17 +2525,18 @@ public partial class CombatManager : IDisposable
     /// <summary>True while the wired jumper is mid-turn / charge / settle.</summary>
     public Func<bool>? JumpBusy { get; set; }
 
-    /// <summary>True while a back-away is holding combat (jump or settle).</summary>
+    /// <summary>True while a back-away is holding combat (the run, or the jump and its settle).</summary>
     public bool BackAwayActive =>
-        _backAwayUntil != DateTime.MinValue && RynthClock.Now < _backAwayUntil;
+        _backAwayRunning || (_backAwayUntil != DateTime.MinValue && RynthClock.Now < _backAwayUntil);
 
     /// <summary>
     /// Backs the character away from <paramref name="objectId"/> when it is within the danger radius:
     /// <paramref name="radiusYards"/>, or Ring Range when that is larger (anything a ring reaches).
-    /// <paramref name="holdMs"/> is the jump's charge (clamped to 100-3000 ms). Cancels the swing or
-    /// cast in progress, keeps the target. <paramref name="reason"/> is only for the log. Returns a
-    /// BackAway* result: started, not now (macro stopped, combat off, already backing away), outside
-    /// the radius, unknown object (no position), or the jump didn't start. Pump thread.
+    /// Runs away (see the section header); <paramref name="holdMs"/> is only the fallback jump's charge
+    /// (clamped to 100-3000 ms). Cancels the swing or cast in progress, keeps the target.
+    /// <paramref name="reason"/> is only for the log. Returns a BackAway* result: started, not now (macro
+    /// stopped, combat off, already backing away), outside the radius, unknown object (no position), or
+    /// the fallback jump didn't start. Pump thread.
     /// </summary>
     public int BackAwayFrom(int objectId, double radiusYards, int holdMs, string reason)
     {
@@ -2414,9 +2559,27 @@ public partial class CombatManager : IDisposable
             return BackAwayOutside;
         }
 
-        // Face the danger, then Jumper "xs" (back + run) moves the body away from it.
+        bool haveHeading = TryGetHeadingTo(objectId, out double toIt, out _);
+
+        // Stop the bound melee/missile attack (and a kite or an approach run, which steer too).
+        try
+        {
+            if (_host.HasCancelAttack) _host.CancelAttack();
+            ReleaseHeldTurn();
+            EndKite("back away");
+            EndEnvironmentApproach("back away");
+        }
+        catch { }
+
+        if (haveHeading && _host.HasTurnToHeading && _host.HasSetAutoRun)
+        {
+            StartBackAwayRun(objectId, name, dist, danger, toIt, why);
+            return BackAwayStarted;
+        }
+
+        // No heading snap or autorun on this engine: face the danger, then Jumper "xs" (back + run).
         float face = 0f;
-        if (TryGetHeadingTo(objectId, out double toIt, out _))
+        if (haveHeading)
             face = (float)(toIt % 360.0);
         else if (PlayerCompass.TryGet(_host, out float curr))
             face = curr;
@@ -2426,19 +2589,11 @@ public partial class CombatManager : IDisposable
         // Hold combat long enough for turn + charge + land + one re-engage tick.
         _backAwayUntil = RynthClock.Now.AddMilliseconds(hold + BackAwaySettleMs);
 
-        // Stop the bound melee/missile attack so the jump isn't eaten by the swing servo.
-        try
-        {
-            if (_host.HasCancelAttack) _host.CancelAttack();
-            ReleaseHeldTurn();
-        }
-        catch { }
-
         if (RequestBackJump?.Invoke(face, hold) == true)
         {
             _backAwayJumpStarted = true;
             _host.Log($"[CombatEvade] Back away ({why}): back-jump away from '{name}' " +
-                      $"at {dist:0.0} m (danger {danger:0.#} m), face {face:0} then xs.");
+                      $"at {dist:0.0} m (danger {danger:0.#} m), face {face:0} then xs (no heading snap / autorun on this engine).");
             return BackAwayStarted;
         }
         _backAwayUntil = DateTime.MinValue;
@@ -2446,12 +2601,99 @@ public partial class CombatManager : IDisposable
         return BackAwayJumpRefused;
     }
 
+    /// <summary>The run: face directly away from the danger and autorun; <see cref="StepBackAwayRun"/> keeps it going.</summary>
+    private void StartBackAwayRun(int objectId, string name, double dist, double danger, double toIt, string why)
+    {
+        DateTime now = RynthClock.Now;
+        float away = (float)((toIt + 180.0) % 360.0);
+        _host.TurnToHeadingBy(BackAwaySource, away);
+        bool running = _host.SetAutoRunBy(BackAwaySource, true);
+        _backAwayRunning = true;
+        _backAwayId = objectId;
+        _backAwayName = name;
+        _backAwaySafeYards = danger + BackAwayMarginYards;
+        _backAwayRunStart = _backAwayTurnAt = _backAwayTickAt = now;
+        _backAwayAutoRunAt = running ? now : DateTime.MinValue;
+        _backAwayUntil = DateTime.MinValue;
+        _backAwayJumpStarted = false;
+        _host.Log($"[CombatEvade] Back away ({why}): running away from '{name}' at {dist:0.0} m " +
+                  $"(danger {danger:0.#} m, stops at {_backAwaySafeYards:0.#} m), heading {away:0}" +
+                  (running ? "." : " (autorun held; trying again)."));
+    }
+
     /// <summary>
-    /// Holds Think from attacking while a back-away jump runs. Keeps the target so combat
-    /// re-engages as soon as the jumper settles.
+    /// One step of the run: stop when outside the radius plus the margin, when the danger is gone or
+    /// after <see cref="BackAwayRunMaxMs"/>; else re-aim away from it and keep autorun on. True while it
+    /// holds attacks.
+    /// </summary>
+    private bool StepBackAwayRun(DateTime now)
+    {
+        _backAwayTickAt = now;
+        double elapsed = (now - _backAwayRunStart).TotalMilliseconds;
+        uint me = _host.GetPlayerId();
+        double d = me != 0 && _backAwayId != 0 ? _worldFilter.Distance(unchecked((int)me), _backAwayId) : -1;
+        bool gone = d < 0 || d == double.MaxValue || double.IsNaN(d);
+        string? done = gone ? "the danger is gone"
+            : d >= _backAwaySafeYards ? $"clear at {d:0.0} m"
+            : elapsed >= BackAwayRunMaxMs ? $"run timed out at {d:0.0} m"
+            : null;
+        if (done != null)
+        {
+            EndBackAwayRun();
+            _host.Log($"[CombatEvade] Back away done after {elapsed:0} ms ({done}) - re-engaging.");
+            return false;
+        }
+        if ((now - _backAwayTurnAt).TotalMilliseconds >= BackAwayTurnRefreshMs && TryGetHeadingTo(_backAwayId, out double toward, out _))
+        {
+            if (_host.TurnToHeadingBy(BackAwaySource, (float)((toward + 180.0) % 360.0))) _backAwayTurnAt = now;
+        }
+        if ((now - _backAwayAutoRunAt).TotalMilliseconds >= BackAwayRunRefreshMs && _host.SetAutoRunBy(BackAwaySource, true))
+            _backAwayAutoRunAt = now;
+        return true;
+    }
+
+    /// <summary>Ends the run: autorun off.</summary>
+    private void EndBackAwayRun()
+    {
+        if (!_backAwayRunning) return;
+        _backAwayRunning = false;
+        _backAwayId = 0;
+        _backAwayRunStart = _backAwayTurnAt = _backAwayAutoRunAt = _backAwayTickAt = DateTime.MinValue;
+        try { _host.SetAutoRunBy(BackAwaySource, false); } catch { }
+    }
+
+    /// <summary>
+    /// Pump-thread watch (each combat poll): combat or the macro off ends the run (autorun must not be
+    /// left on); Think not driving it (another activity has the tick) doesn't: the run steps from here,
+    /// bounded by its own limits.
+    /// </summary>
+    internal void PollBackAway()
+    {
+        if (!_backAwayRunning) return;
+        if (!_settings.EnableCombat || !_settings.IsMacroRunning)
+        {
+            EndBackAwayRun();
+            _host.Log("[CombatEvade] Back away stopped: combat or the macro is off.");
+            return;
+        }
+        DateTime now = RynthClock.Now;
+        if ((now - _backAwayTickAt).TotalMilliseconds >= BackAwayOrphanMs) StepBackAwayRun(now);
+    }
+
+    /// <summary>
+    /// Holds Think from attacking while a back-away runs (the run, or the jump and its settle). Keeps the
+    /// target so combat re-engages as soon as it is over.
     /// </summary>
     private bool TickBackAway()
     {
+        if (_backAwayRunning)
+        {
+            if (!StepBackAwayRun(RynthClock.Now)) return false;
+            LastCombatSkipReason = "back-away-run";
+            _tickWait = CombatLatencyTracker.Wait.Other;
+            _stallWatch.Hold(RynthClock.Now);
+            return true;
+        }
         if (_backAwayUntil == DateTime.MinValue) return false;
         DateTime now = RynthClock.Now;
         bool jumperBusy = JumpBusy?.Invoke() == true;
@@ -2503,12 +2745,14 @@ public partial class CombatManager : IDisposable
     private void NoteAttackReachedFromChat(string text)
     {
         int i = text.IndexOf(" evaded your attack", StringComparison.OrdinalIgnoreCase);
-        if (i < 0) i = text.IndexOf(" resists your spell", StringComparison.OrdinalIgnoreCase);
+        bool resisted = false;
+        if (i < 0) { i = text.IndexOf(" resists your spell", StringComparison.OrdinalIgnoreCase); resisted = true; }
         if (i <= 0) return;
         NoteEnvironmentEvidence();   // the spell or swing reached a monster
         string who = text.Substring(0, i).Trim();
         if (who.StartsWith("The ", StringComparison.Ordinal)) who = who.Substring(4);
         if (who.Length == 0) return;
+        NoteMissOnPredicted(who, resisted ? "resisted" : "evaded");   // a predicted kill that lives (R-20261127-144058-8cb2)
 
         if (_pendingJudgeCastAt != DateTime.MinValue && NameIs(_pendingJudgeTargetId, who))
             _damageSincePendingCast = true;
@@ -2936,6 +3180,10 @@ public partial class CombatManager : IDisposable
         ForgetScanned(swapId);
         _predictedSwapAt[swapId] = TargetClock();   // fought again later = it didn't die (PredictionFailed)
         _predictedDeathPending[swapId] = TargetClock();   // still a monster in range until its death is confirmed
+        _reclaimSurvivorId = swapId;   // goes back to it if it turns out alive (R-20261127-144058-8cb2)
+        _reclaimFromId = 0;
+        _reclaimSwapAt = TargetClock();
+        _reclaimReady = false;
         _guessedDeaths.Remove(swapId);
         // Queue this predicted one-shot so it's CREDITED when its death confirms —
         // we may swap away before its KillerNotification. Capture the name LIVE
@@ -4657,6 +4905,7 @@ public partial class CombatManager : IDisposable
                   $"Skipped until the server sends anything about it or the landblock changes (ghosts now: {Ghosts.Count}).");
         if (id == activeTargetId || id == _lockedTargetId)
             DropTarget("ghost (the server doesn't have it)");
+        MarkGhostPack(id, spot, lb);
         if (_host.HasRemoveClientObject)
         {
             int r = _host.RemoveClientObject((uint)id);
@@ -4668,6 +4917,39 @@ public partial class CombatManager : IDisposable
                 _ => "not removed: the engine refused (see the engine log)",
             });
         }
+    }
+
+    // Ghosts come in packs (R-20261127-183401-bc02): a missile character shot at five Butcherous
+    // Eaters 11 m down behind a hill, one after another, each found to be a ghost only after 10-30 s
+    // of arrows into the hillside (the server silent about all of them for 65-115 s, none moving).
+    // A ghost's neighbours that the server has been as quiet about are skipped with it as suspects:
+    // never removed from the client, real again on any word from the server or a move (as a ghost
+    // is), and tried again after GhostTracker.SuspectMs.
+    internal const double GhostPackM = 10.0;
+    internal const double GhostPackSilentMs = 30_000;
+
+    private void MarkGhostPack(int ghostId, GhostSpot spot, uint lb)
+    {
+        if (double.IsNaN(spot.X)) return;
+        DateTime now = RynthClock.Now;
+        int me = unchecked((int)(_playerId != 0 ? _playerId : _host.GetPlayerId()));
+        List<string>? names = null;
+        foreach (var wo in _worldFilter.GetLandscape())
+        {
+            if (wo.Id == ghostId || wo.Id == me || (int)wo.ObjectClass != (int)AcObjectClass.Monster) continue;
+            if (Ghosts.IsGhost(wo.Id) || TargetSpot(wo.Id) is not GhostSpot at) continue;
+            double dx = at.X - spot.X, dy = at.Y - spot.Y, dz = at.Z - spot.Z;
+            if (dx * dx + dy * dy + dz * dz > GhostPackM * GhostPackM) continue;
+            double silent = ServerSilentMs(wo.Id, now);
+            if (silent < GhostPackSilentMs) continue;   // heard from lately, or no record (an idle monster says nothing too)
+            if (!Ghosts.MarkSuspect(wo.Id, wo.Name ?? "", at, lb, now)) continue;
+            (names ??= new()).Add($"0x{(uint)wo.Id:X8} '{wo.Name}' ({silent / 1000:0}s)");
+            if (wo.Id == activeTargetId || wo.Id == _lockedTargetId)
+                DropTarget("likely ghost (silent next to a ghost)");
+        }
+        if (names != null)
+            _host.Log($"[Ghost] {names.Count} more next to it (within {GhostPackM:0} m, nothing from the server for {GhostPackSilentMs / 1000:0}s or more) " +
+                      $"skipped as likely ghosts too, until the server says anything about them or they move (not removed from the client): {string.Join(", ", names)}.");
     }
 
     /// <summary>The server sent an update for <paramref name="objectId"/> (RynthAiPlugin.OnUpdateObject).</summary>
@@ -4929,6 +5211,7 @@ public partial class CombatManager : IDisposable
                 ClearCombatTurnMotions();
                 ResetEnvironmentImpact("macro stopped");
                 ResetKite("macro stopped");
+                EndBackAwayRun();
             }
             return;
         }
@@ -4944,6 +5227,8 @@ public partial class CombatManager : IDisposable
         catch (Exception ex) { _host.Log($"[EnvImpact] poll crashed: {ex.Message}"); }
         try { PollKite(); }
         catch (Exception ex) { _host.Log($"[Kite] poll crashed: {ex.Message}"); }
+        try { PollBackAway(); }
+        catch (Exception ex) { _host.Log($"[CombatEvade] back-away poll crashed: {ex.Message}"); }
 
         // A combat mode change ends the server's attack (HandleActionChangeCombatMode →
         // HandleActionCancelAttack), so out of Melee/Missile there is nothing bound to release.
@@ -5183,6 +5468,16 @@ public partial class CombatManager : IDisposable
                 : null;
         }
 
+        // A predicted kill that lived takes the lock back from the monster its swap locked
+        // (R-20261127-144058-8cb2), Target Lock or not.
+        if (_lockedTargetId != 0 && invalidWhy == null
+            && ReclaimSurvivor(now, acquireRange, out ScannedTarget survivor) is string reclaimWhy)
+        {
+            int sp = PriorityOf(survivor.Id);
+            LockTarget(survivor, sp, $"{SchemeName(scheme)}: {DescribeSchemeValue(scheme, survivor)}, priority {sp}, {DescribeTargetPos(survivor.Id)}", reclaimWhy);
+            return;
+        }
+
         string? switchWhy = null;
         if (_lockedTargetId != 0 && invalidWhy == null)
         {
@@ -5267,6 +5562,13 @@ public partial class CombatManager : IDisposable
         int bestId = best.Id;
         _lockByPlayer = false;   // TryLockForcedTarget sets it after its own LockTarget
         _lockWasSwitch = _lockedTargetId != 0 && _lockedTargetId != bestId;
+        // The monster locked after a predicted-kill swap is the one the survivor may take the lock
+        // back from; the survivor locked again ends that (ReclaimSurvivor).
+        if (_reclaimSurvivorId != 0)
+        {
+            if (bestId == _reclaimSurvivorId) ClearReclaim();
+            else if (_reclaimFromId == 0) _reclaimFromId = bestId;
+        }
         // A higher-priority monster that wasn't a candidate (out of sight, past Monster Range,
         // blacklisted...): named with why, so a report shows whether the priority was ignored.
         string passedOver = PassedOverNoteForLock(bestId, bestPriority);
@@ -8542,6 +8844,10 @@ public partial class CombatManager : IDisposable
         // mis-bound engine oracle — selection is purely predictive so nothing
         // self-poisons.
         if (!_spellManager.TryResolveKnownSpellId(name, out int id)) return 0;
+
+        // Refused by the server for components (SpellManager.MarkNoComponents): the tier loop
+        // drops to the next lower level until it expires or more scarabs or tapers come in.
+        if (_spellManager.LacksComponents(id)) return 0;
 
         // Scarab gate DISABLED (EnablePredictiveComponentGate=false). Field-
         // tested 2026-05-17, pid 15372: it rejected every KNOWN Force Arc

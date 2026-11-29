@@ -401,8 +401,14 @@ internal static class VTankLootTests
         Check.False(MC(robe, ctx, C(N.SlotExactPalette, "0", "22136")), "wrong palette for the slot");
         Check.False(MC(robe, ctx, C(N.SlotExactPalette, "2", "4660")), "slot past the end");
         Check.False(MC(robe, ctx, C(N.SlotExactPalette, "-1", "4660")), "negative slot");
+        // 2026-11-28: with an engine that reads palettes, an item it has none for (the client released
+        // or deleted it) fails: a Legendary Chest's plain 'Helmet' matched "PP Olthoi Helm" that way.
         var plain = new Item("Plain");
-        Check.True(MC(plain, ctx, C(N.SlotExactPalette, "5", "1")), "an item with no palette data passes");
+        Check.False(MC(plain, ctx, C(N.SlotExactPalette, "5", "1")), "an item with no palette data fails where the engine reads palettes");
+        Check.False(MC(plain, ctx, C(N.SlotExactPalette, "0", "3665")), "whatever the slot and palette");
+        // The palettes come back (the object is created again): judged on them.
+        FakeHost.Palettes[unchecked((uint)plain.Wo.Id)] = new uint[] { 0x04000E51 };
+        Check.True(MC(plain, new VTankLootContext(FakeHost.Create(), Player), C(N.SlotExactPalette, "0", "3665")), "palettes read again: 0xE51 = 3665 matches");
     }
 
     private static void MalformedData()

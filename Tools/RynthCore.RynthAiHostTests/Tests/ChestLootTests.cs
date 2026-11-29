@@ -59,6 +59,8 @@ internal static class ChestLootTests
         r.Add("chest loot: no jump-loot from a chest (a hop can take the character out of its use radius)", NoJumpLootFromChest);
         r.Add("chest loot: a chest gets 2 minutes (not the 12 s corpse timeout), restarted by each pickup", ChestTimeoutLongAndRestarted);
         r.Add("chest loot: an item the server would refuse for burden (past 300%) is left unsent, with a chat line; one that fits still goes", OverBurdenLeft);
+        r.Add("chest loot (2026-11-28): a matched item the client no longer has (the cache still lists it in the chest) is skipped, not sent, not counted as wanted; the rest still goes", GoneFromClientSkipped);
+        r.Add("chest loot (2026-11-28): a non-stack item that vanishes from the client after its send without showing in a pack is 'not looted', never 'merged into a stack'", VanishedNonStackNotLooted);
         r.Add("loot burden: ACE's carrying capacity and 300% limit", OverBurdenMath);
     }
 
@@ -262,6 +264,54 @@ internal static class ChestLootTests
             Check.True(FakeHost.Chat.Any(l => l.Contains("Too heavy to loot") && l.Contains("300%")), "one chat line says why");
             Check.Eq(FakeHost.Closes.Count, 1, "the chest is still finished and closed");
         }
+    }
+
+    // 2026-11-28, Item Tool on a DreamWeave Legendary Chest: the server cleared a leftover 'Platemail
+    // Gauntlets' out of the chest; the cache still listed it there, it matched a Keep rule, the pickup
+    // went out for an object that no longer existed and its absence was read as "merged into a stack".
+    private static void GoneFromClientSkipped()
+    {
+        BaseWorld();
+        AddItem(Gem2, "Fire Opal", ItemTypeGem, Chest);
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host);
+        bot.Create(Chest, Gem, Gem2, Spoon);
+        // The client drops the gem (no name, no position); RynthAi's cache still has it in the chest.
+        FakeHost.Names.Remove(Gem);
+        FakeHost.Positions.Remove(Gem);
+        bot.ServerOpens(Chest);
+        LootGemAndFinish(bot, Gem2);
+        bot.TickUntil(() => FakeHost.Closes.Count > 0);
+        Check.False(FakeHost.ExternalMoves.Any(m => m.Item1 == Gem), $"no move for the gone gem (moves: {Moves()})");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("gone from the client") && l.Contains($"{Gem:X8}")), "the skip is logged");
+        Check.False(FakeHost.Logs.Any(l => l.Contains($"pickup confirmed for 0x{Gem:X8}")), "never 'confirmed'");
+        Check.Eq(bot.Get<int>("_chestKeyTallyWanted"), 1, "the chest looter's tally: one wanted (the gone gem is not)");
+        Check.Eq(bot.Get<int>("_chestKeyTallyTaken"), 1, "and one taken");
+        Check.Eq(FakeHost.Closes.Count, 1, "the chest is finished and closed");
+    }
+
+    // 2026-11-28: a Legendary Chest's 'Helmet' the client was letting go of was picked up and the
+    // pickup "confirmed; merged into a stack in the pack" - a helmet is no stack, and it never landed.
+    private static void VanishedNonStackNotLooted()
+    {
+        BaseWorld();
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host);
+        bot.Create(Chest, Gem, Spoon);
+        bot.ServerOpens(Chest);
+        bot.TickUntil(() => bot.Moved(Gem));
+        Check.True(bot.Moved(Gem), $"the gem's pickup is sent (moves: {Moves()})");
+        // The client lets the gem go: no name, no position, and the cache is told it was deleted.
+        FakeHost.Names.Remove(Gem);
+        FakeHost.Positions.Remove(Gem);
+        FakeHost.Containers.Remove(Gem);
+        bot.P.OnDeleteObject(Gem);
+        bot.TickUntil(() => FakeHost.Closes.Count > 0, max: 400);
+        Check.False(FakeHost.Logs.Any(l => l.Contains($"pickup confirmed for 0x{Gem:X8}")), "not 'confirmed' (" + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains($"{Gem:X8}"))) + ")");
+        Check.True(FakeHost.Logs.Any(l => l.Contains($"{Gem:X8}") && l.Contains("not looted")), "logged as not looted");
+        Check.Eq(bot.Get<int>("_chestKeyTallyTaken"), 0, "the chest looter's tally: nothing taken");
+        Check.Eq(bot.Get<int>("_chestKeyTallyWanted"), 1, "and one wanted (the Item Tool's nothing-taken stop counts it)");
+        Check.Eq(FakeHost.Closes.Count, 1, "the chest is finished and closed");
     }
 
     private static void OverBurdenMath()

@@ -40,6 +40,7 @@ internal static class GiveTests
         r.Add("give: busy refusals re-send with no cap", BusyResendsUncapped);
         r.Add("give: a permanent refusal skips the stack at once and moves on", PermanentSkips);
         r.Add("give: item not found after a re-send counts as given", ItemNotFoundAfterResendCounts);
+        r.Add("give: 'You allow X to examine your Y' is an answer: no re-send, the next stack goes, counted apart", ExaminedIsAnAnswer);
         r.Add("give: the summary counts items, not stacks", SummaryCountsItems);
         r.Add("give: no answer at all re-sends once, then skips", NoAnswerSkips);
         r.Add("give: an unreadable stack count is no information, not a shrink", UnreadableStackIsNotAShrink);
@@ -406,6 +407,27 @@ internal static class GiveTests
         FakeHost.Containers[Mote2] = Npc;
         w.Tick();
         Check.True(w.ChatHas("1 item(s) given, 1 stack(s) skipped"), "summary: one given, one skipped with its reason");
+    }
+
+    // ACE's Refuse emote (an NPC that only looks at an item, e.g. to stamp a parchment) leaves the item with
+    // the player and says "You allow X to examine your Y." That was no answer: re-sent, then skipped.
+    private static void ExaminedIsAnAnswer()
+    {
+        var w = new World();
+        FakeHost.GiveLands = false;
+        w.Call("EnqueueGive", Mote1, Npc, 1);
+        w.Call("EnqueueGive", Mote2, Npc, 1);
+        w.Tick();
+        Check.Eq(FakeHost.Gives.Count, 1, "first stack out");
+        w.Chat("You allow Town Crier to examine your Mana Mote.");
+        w.Tick();
+        Check.Eq(FakeHost.Gives.Count, 2, "answered: the next stack goes on that same tick");
+        Check.Eq(FakeHost.Gives[1].Item, Mote2, "the second stack, not a re-send of the first");
+        w.Chat("You allow Town Crier to examine your Mana Mote.");
+        w.Tick();
+        w.Tick(3001);
+        Check.Eq(FakeHost.Gives.Count, 2, "no re-send after the confirm time");
+        Check.True(w.ChatHas("0 item(s) given, 2 examined and handed back, 0 stack(s) skipped"), "summary: examined, not given or skipped");
     }
 
     private static void ItemNotFoundAfterResendCounts()

@@ -170,6 +170,13 @@ public sealed partial class RynthNavPlugin
         sb.Append(",\"markers\":{\"on\":").Append(_markersOn ? 1 : 0).Append(",\"labels\":").Append(_markerLabels ? 1 : 0)
           .Append(",\"guide\":").Append(_markerGuide ? 1 : 0).Append(",\"shown\":").Append(trip != null && _tripShown ? 1 : 0)
           .Append(",\"status\":\"").Append(Esc(_markerStatus)).Append("\"}");
+        // Someone inside a dungeon (RynthNavPlugin.Inside.cs): the walk inside handed to RynthAi, on or off, and
+        // whether it fights on the way (off: a walk only).
+        sb.Append(",\"inside\":{\"walk\":").Append(_insideWalkOn ? 1 : 0).Append(",\"fight\":").Append(_insideFightOn ? 1 : 0).Append('}');
+        // This server's own portals (RynthNavPlugin.CustomPortals.cs).
+        AppendCustomJson(sb);
+        // Walks keep to the trip's path (RynthNavPlugin.Follow.cs).
+        sb.Append(",\"follow\":{\"on\":").Append(_followTrip ? 1 : 0).Append('}');
         string pathJson = PathJson();                       // the walking path, for the engine's World Map
         if (pathJson.Length > 0) sb.Append(",\"path\":").Append(pathJson);
         sb.Append(",\"save\":{\"can\":").Append(trip != null ? 1 : 0).Append(",\"for\":\"").Append(Esc(trip?.Goal ?? ""))

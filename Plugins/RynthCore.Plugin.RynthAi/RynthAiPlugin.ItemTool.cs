@@ -28,6 +28,8 @@ namespace RynthCore.Plugin.RynthAi;
 //   chest set | key | start | stop | status | clear
 //   relock <seconds> (also "chest relock"): "Chest re-lock wait (s)", saved in the profile (2026-11-05)
 //   giveitem | givetarget | give | givestop | givestatus | clear
+//   giveamount <units, 0 = all> | giveevery <seconds, 0 = one round>: how a give goes (2026-11-27; this
+//   session only, like the picks; any source may set them, only a trusted one starts a give)
 //   stop (both)
 //
 // Threads: a chat command arrives on AC's thread and the panel's on the engine pump, but the tick
@@ -53,6 +55,9 @@ public sealed partial class RynthAiPlugin
     private long _chestKeyOpenedAt;
     private long _itemToolBusySince;
     private int _giveTargetClass;          // what the picked target is (for the status line)
+    // FinishChestLoot: the last chest session's tally, for the chest looter (IChestKeyEnv.LastLootTally).
+    private int _chestKeyTallyId, _chestKeyTallyWanted, _chestKeyTallyTaken;
+    private string _chestKeyTallyFirst = "";
 
     private const long ItemToolBusyGraceMs = 2500;
     private const uint ItemToolBfPlayer = 0x00000008, ItemToolBfAttackable = 0x00000010, ItemToolBfVendor = 0x00000200;
@@ -133,7 +138,7 @@ public sealed partial class RynthAiPlugin
             case "":
             case "status":
                 ChatLine("[RynthAi] Item Tool - " + _chestKey!.Status + " | " + _quickGive!.Status);
-                ChatLine("[RynthAi]   /ra itemtool chest set|key|start|stop|status   /ra itemtool relock <seconds>   and   /ra itemtool giveitem|givetarget|give|givestop|givestatus");
+                ChatLine("[RynthAi]   /ra itemtool chest set|key|start|stop|status   /ra itemtool relock <seconds>   and   /ra itemtool giveitem|givetarget|give|givestop|givestatus   /ra itemtool giveamount <units, 0 = all>   /ra itemtool giveevery <seconds, 0 = once>");
                 return;
             case "stop":
                 if (_chestKey!.Running) _chestKey.Stop("stopped by you");
@@ -156,6 +161,8 @@ public sealed partial class RynthAiPlugin
             case "givetarget": PickGiveTarget(); return;
             case "givestatus": ChatLine("[RynthAi] Quick give - " + _quickGive!.Status); return;
             case "givestop": _quickGive!.Stop("stopped by you"); return;
+            case "giveamount": RunGiveNumber(sub, every: false); return;
+            case "giveevery": RunGiveNumber(sub, every: true); return;
             case "give":
                 if (!trusted)
                 {
@@ -168,6 +175,34 @@ public sealed partial class RynthAiPlugin
                 ChatLine($"[RynthAi] Item Tool: unknown '{args}'. Try /ra itemtool status.");
                 return;
         }
+    }
+
+    /// <summary>
+    /// "giveamount N" (units a round, 0 = all) and "giveevery N" (seconds between rounds, 0 = one round). They only
+    /// shape a give, so any source may set them; starting one stays the player's alone. A running give takes a
+    /// new Amount at its next give and a new Every at its next round. This session only, like the picks.
+    /// </summary>
+    private void RunGiveNumber(string arg, bool every)
+    {
+        var qg = _quickGive!;
+        int max = every ? QuickGive.MaxEverySec : QuickGive.MaxAmount;
+        string what = every ? "Every (seconds between rounds; 0 = one round)" : "Amount (units a round; 0 = all of them)";
+        if (arg.Length == 0)
+        {
+            ChatLine($"[RynthAi] Quick give: {what} is {(every ? qg.EverySec : qg.Amount)}. Set it with a number 0-{max}.");
+            return;
+        }
+        if (!int.TryParse(arg, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n) || n < 0)
+        {
+            ChatLine($"[RynthAi] Quick give: '{arg}' isn't a number 0-{max}; {what} stays {(every ? qg.EverySec : qg.Amount)}.");
+            return;
+        }
+        if (every) qg.SetEvery(n); else qg.SetAmount(n);
+        int v = every ? qg.EverySec : qg.Amount;
+        string clamped = v != n ? $" ({n} is past the most, {max})" : "";
+        ChatLine(every
+            ? (v == 0 ? "[RynthAi] Quick give: one round (Every 0)." : $"[RynthAi] Quick give: a round every {v} s, until you stop it{clamped}.")
+            : (v == 0 ? "[RynthAi] Quick give: gives every matching item (Amount 0)." : $"[RynthAi] Quick give: gives {v} a round{clamped}."));
     }
 
     private void RunChestCommand(string sub)
@@ -287,7 +322,9 @@ public sealed partial class RynthAiPlugin
         if (_objectCache?[id] is not WorldObject wo || !IsCarriedByPlayer(id)) { ChatLine("[RynthAi] Quick give: the item must be in your pack; select it there."); return; }
         if (WorldObjectCache.IsWieldedByPlayer(Host, wo)) { ChatLine("[RynthAi] Quick give: that is worn or wielded; take it off first."); return; }
         qg.SetItem(id, new GiveItemKey(ItemToolWcid(id), wo.Name));
-        ChatLine($"[RynthAi] Quick give: item = {wo.Name} (every '{wo.Name}' in your packs will go).");
+        ChatLine(qg.Amount > 0
+            ? $"[RynthAi] Quick give: item = {wo.Name} ({qg.Amount} a round)."
+            : $"[RynthAi] Quick give: item = {wo.Name} (every '{wo.Name}' in your packs will go).");
     }
 
     private void PickGiveTarget()
@@ -365,6 +402,27 @@ public sealed partial class RynthAiPlugin
     }
 
     /// <summary>
+    /// FinishChestLoot, before anything is cleared: what the loot profile wanted from the chest (items
+    /// left at a Keep # / keep count are not wanted) and how many pickups landed, for the chest
+    /// looter's "nothing taken" stop (ChestKeyLooter.MaxStarvedChests).
+    /// </summary>
+    private void NoteChestLootTally(int chestId)
+    {
+        int wanted = 0;
+        string first = "";
+        foreach (int id in _corpseMatchedIds)
+        {
+            if (_corpseCappedIds.Contains(id)) continue;
+            wanted++;
+            if (first.Length == 0) first = ItemToolName(id);
+        }
+        _chestKeyTallyId = chestId;
+        _chestKeyTallyWanted = wanted;
+        _chestKeyTallyTaken = _corpseItemsLooted;
+        _chestKeyTallyFirst = first;
+    }
+
+    /// <summary>
     /// TickCorpseOpening, every tick: the chest looter asked for its open chest to be looted. Like
     /// /ra lootthis: the container is flagged so the loot tick runs for it with the macro or
     /// Looting off, and taken as the loot container with no walk and no open.
@@ -415,7 +473,11 @@ public sealed partial class RynthAiPlugin
         sb.Append("\"running\":").Append(ck?.Running == true ? "true" : "false").Append(',');
         sb.Append("\"looted\":").Append(ck?.Looted ?? 0).Append(',');
         // "Chest re-lock wait (s)": the panel's control (absent from an older RynthAi: the panel hides it).
-        sb.Append("\"relockSec\":").Append(_dashboard?.Settings?.ChestRelockWaitSec ?? ChestKeyLooter.DefaultRelockWaitSec).Append(',');
+        // 0 while a run that saw the chest re-lock as it closes is going: the wait doesn't time it, and
+        // the panel hides the control for a value <= 0 (2026-11-28).
+        bool relockSeen = ck?.Running == true && ck.RelockSeen;
+        sb.Append("\"relockSec\":").Append(relockSeen ? 0 : _dashboard?.Settings?.ChestRelockWaitSec ?? ChestKeyLooter.DefaultRelockWaitSec).Append(',');
+        sb.Append("\"relockSeen\":").Append(relockSeen ? "true" : "false").Append(',');
         sb.Append("\"relockMin\":").Append(ChestKeyLooter.MinRelockWaitSec).Append(',');
         sb.Append("\"relockMax\":").Append(ChestKeyLooter.MaxRelockWaitSec).Append(',');
         sb.Append("\"relockReady\":").Append(_dashboard?.ProfileLoaded == true ? "true" : "false");
@@ -424,7 +486,16 @@ public sealed partial class RynthAiPlugin
         AppendJson(sb, "target", qg == null || qg.TargetId == 0 ? "" : (_giveTargetClass == (int)AcObjectClass.Player ? "PLAYER " : "") + qg.TargetName); sb.Append(',');
         AppendJson(sb, "status", qg?.Status ?? "Idle."); sb.Append(',');
         sb.Append("\"running\":").Append(qg?.Running == true ? "true" : "false").Append(',');
-        sb.Append("\"given\":").Append(qg?.Given ?? 0);
+        sb.Append("\"given\":").Append(qg?.Given ?? 0).Append(',');
+        // Amount and Every (2026-11-27); a face that predates them ignores these, one that knows them
+        // shows its fields only when "amountMax" is here (an older RynthAi has none).
+        sb.Append("\"amount\":").Append(qg?.Amount ?? 0).Append(',');
+        sb.Append("\"everySec\":").Append(qg?.EverySec ?? 0).Append(',');
+        sb.Append("\"amountMax\":").Append(QuickGive.MaxAmount).Append(',');
+        sb.Append("\"everyMax\":").Append(QuickGive.MaxEverySec).Append(',');
+        sb.Append("\"rounds\":").Append(qg?.Rounds ?? 0).Append(',');
+        sb.Append("\"units\":").Append(qg?.Units ?? 0).Append(',');
+        sb.Append("\"nextInSec\":").Append(qg == null ? 0 : (qg.NextRoundInMs + 999) / 1000);
         sb.Append("}}");
         return sb.ToString();
     }
@@ -490,6 +561,14 @@ public sealed partial class RynthAiPlugin
 
         public string? HoldReason() => _p.ItemToolHoldReason(yieldToLooter: true);
 
+        /// <summary>
+        /// No room for the chest's loot anywhere. Since 2026-11-28 the looter makes room itself when
+        /// only the main pack is full (one item goes to a side pack, then the pickup: HoldForLootRoom),
+        /// so a full main pack alone holds no key any more (it stopped with room left in the side
+        /// packs). Held: the main pack full and no side
+        /// pack with a free slot, or fewer free slots in all packs than the looter keeps for weapon
+        /// swaps (it would leave everything).
+        /// </summary>
         public string? NoRoomReason()
         {
             var cache = _p._objectCache;
@@ -497,8 +576,14 @@ public sealed partial class RynthAiPlugin
             if (cache == null || playerId == 0) return null;
             try
             {
-                int free = WorldObjectCache.MainPackFreeSlots(cache.GetDirectInventory(forceRefresh: false), playerId, Host);
-                return free <= 0 ? "the main pack is full (loot goes only into the main pack); Auto Cram or you can make room" : null;
+                var inv = cache.GetDirectInventory(forceRefresh: false);
+                int total = WorldObjectCache.CountFreeItemSlots(Host, cache);
+                if (total >= 0 && total < WorldObjectCache.LootReserveFreeSlots)
+                    return $"{total} free slot(s) left in all your packs (looting keeps {WorldObjectCache.LootReserveFreeSlots} free for weapon swaps); sell, salvage or drop something";
+                int mainFree = WorldObjectCache.MainPackFreeSlots(inv, playerId, Host);
+                if (mainFree > 0) return null;
+                if (Host.HasMoveItemExternal && WorldObjectCache.SidePackHasRoom(inv, playerId, Host)) return null;   // the looter moves one item to a side pack, then picks up
+                return "the main pack is full and no side pack has a free slot; sell, salvage or drop something";
             }
             catch { return null; }
         }
@@ -519,7 +604,22 @@ public sealed partial class RynthAiPlugin
 
         public long ChestOpenedAt(int chestId) => _p._chestKeyOpenedId == chestId ? _p._chestKeyOpenedAt : 0;
 
-        public void StartLooting(int chestId) => _p._chestKeyForceId = chestId;
+        public void StartLooting(int chestId)
+        {
+            _p._chestKeyForceId = chestId;
+            _p._chestKeyTallyId = 0;   // the tally read after this session is this session's
+        }
+
+        public bool LastLootTally(int chestId, out int wanted, out int taken, out string firstWanted)
+        {
+            wanted = _p._chestKeyTallyWanted;
+            taken = _p._chestKeyTallyTaken;
+            firstWanted = _p._chestKeyTallyFirst;
+            return _p._chestKeyTallyId == chestId;
+        }
+
+        public bool? ChestShownOpen(int chestId)
+            => Host.HasGetGroundContainerId ? unchecked((int)Host.GetGroundContainerId()) == chestId : null;
 
         public bool Looting(int chestId)
             => _p._chestKeyForceId == chestId
@@ -643,8 +743,8 @@ public sealed partial class RynthAiPlugin
             return true;
         }
 
-        public bool Send(int itemId, int targetId)
-            => Host.GiveObjectTo(unchecked((uint)itemId), unchecked((uint)targetId), 0);   // amount 0 = the whole object
+        public bool Send(int itemId, int targetId, int amount)
+            => Host.GiveObjectTo(unchecked((uint)itemId), unchecked((uint)targetId), Math.Max(0, amount));   // amount 0 = the whole object
 
         public int RefusalSeq()
             => Host.HasGetLastWeenieError && Host.TryGetLastWeenieError(out int seq, out _, out _, out _) ? seq : 0;

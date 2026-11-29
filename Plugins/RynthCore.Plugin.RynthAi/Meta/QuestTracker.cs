@@ -45,8 +45,10 @@ internal sealed class QuestTracker
     // Matches lines produced by the AC /myquests command.
     // Format: key - N solves (unixTimestamp)"description" maxSolves repeatSeconds
     // Example: blankaug - 1 solves (1609459200)"Blank Aug" 1 0
+    // Some servers put a space after the timestamp: (1609459200) "Blank Aug" -1 571000. Without the
+    // "\s*" there the description, max solves and repeat time went unread, so the flag had no cooldown.
     private static readonly Regex QuestLineRegex = new Regex(
-        @"(?<key>\S+) \- (?<solves>\d+) solves \((?<completedOn>\d{0,11})\)""?((?<description>.*)"" (?<maxSolves>.*) (?<repeatTime>\d{0,11}))?.*$",
+        @"(?<key>\S+) \- (?<solves>\d+) solves \((?<completedOn>\d{0,11})\)\s*""?((?<description>.*)"" (?<maxSolves>-?\d+) (?<repeatTime>\d{0,11}))?.*$",
         RegexOptions.Compiled);
 
     private readonly RynthCoreHost _host;

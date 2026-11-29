@@ -41,6 +41,8 @@ namespace RynthOracle.Tests
         {
             // Tab clicks save the settings: into a scratch file, never the player's %APPDATA% copy.
             OracleSettings.PathOverride = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "RynthOracleTests-" + Guid.NewGuid().ToString("N") + "-settings.json");
+            // The wiki feed's saved guide: a scratch path too (none there, so the feed starts empty).
+            CommunityWikiFeed.PathOverride = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "RynthOracleTests-" + Guid.NewGuid().ToString("N") + "-guide.json");
             Lists();
             QuestLines();
             Catalog();
@@ -68,6 +70,10 @@ namespace RynthOracle.Tests
             ServerMove();
             Replies();
             ReadyEarly();
+            QuestListDaily();
+            QuestGuideInterface();
+            WikiFeed();
+            GuideTab();
             Console.WriteLine($"{_pass} passed, {_fail} failed");
             return _fail == 0 ? 0 : 1;
         }

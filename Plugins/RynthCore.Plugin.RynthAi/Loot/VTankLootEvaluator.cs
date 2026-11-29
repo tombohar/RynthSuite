@@ -95,6 +95,13 @@ public sealed class VTankLootContext
 
     private readonly Dictionary<uint, (uint[] SubIds, uint[] Offsets)> _paletteCache = new();
 
+    /// <summary>
+    /// The engine can read an object's palettes (captured from its CreateObject). When it can, an
+    /// item with none is one the engine has none for (released or deleted by the client, or created
+    /// before this engine loaded): a palette condition fails for it (MatchSlotExactPalette).
+    /// </summary>
+    public bool PalettesReadable => Host.HasGetObjectPalettes;
+
     public (uint[] SubIds, uint[] Offsets) GetItemPalettes(uint itemId)
     {
         if (_paletteCache.TryGetValue(itemId, out var cached)) return cached;
@@ -437,7 +444,7 @@ public static class VTankLootEvaluator
                 if (ctx is null) return "no palettes";
                 var (subIds, _) = ctx.GetItemPalettes(itemId);
                 int slot = ReadInt(d, 0);
-                return subIds.Length == 0 ? "no palette data" : slot >= 0 && slot < subIds.Length ? (subIds[slot] & 0x00FFFFFFu).ToString(CultureInfo.InvariantCulture) : "no slot " + slot;
+                return subIds.Length == 0 ? (ctx.PalettesReadable ? "no palette data (released by the client): no match" : "no palette data (this engine can't read palettes): passes") : slot >= 0 && slot < subIds.Length ? (subIds[slot] & 0x00FFFFFFu).ToString(CultureInfo.InvariantCulture) : "no slot " + slot;
             }
             case VTankNodeTypes.DisabledRule:
                 return d.Count > 0 && string.Equals(d[0].Trim(), "true", StringComparison.OrdinalIgnoreCase) ? "rule disabled" : "enabled";
@@ -455,8 +462,8 @@ public static class VTankLootEvaluator
         {
             VTankNodeTypes.SpellNameMatch                  => MatchSpellNameMatch(itemId, ctx, d),
             VTankNodeTypes.StringValueMatch                => MatchStringValue(item, d),
-            VTankNodeTypes.LongValKeyLE                    => Long(d) is var (val,key) && item.Values((LongValueKey)key, 0) <= val,
-            VTankNodeTypes.LongValKeyGE                    => Long(d) is var (val,key) && item.Values((LongValueKey)key, 0) >= val,
+            VTankNodeTypes.LongValKeyLE                    => Long(d) is var (val,key) && LongOf(item, key) <= val,
+            VTankNodeTypes.LongValKeyGE                    => Long(d) is var (val,key) && LongOf(item, key) >= val,
             // VTank compares double keys as floats: 1.2 + 0.09 must still be >= 1.29.
             VTankNodeTypes.DoubleValKeyLE                  => Double(d) is var (val,key) && (float)item.Values(FloatKey(key), 0.0) <= (float)val,
             VTankNodeTypes.DoubleValKeyGE                  => Double(d) is var (val,key) && (float)item.Values(FloatKey(key), 0.0) >= (float)val,
@@ -465,9 +472,9 @@ public static class VTankLootEvaluator
             VTankNodeTypes.SpellCountGE                    => ctx is null || ctx.GetItemSpellIds(itemId).Length >= ReadInt(d, 0),
             VTankNodeTypes.SpellMatch                      => MatchSpellMatch(itemId, ctx, d),
             VTankNodeTypes.MinDamageGE                     => MatchMinDamageGE(item, d),
-            VTankNodeTypes.LongValKeyFlagExists            => Long(d) is var (flag,fkey) && (item.Values((LongValueKey)fkey, 0) & flag) != 0,
-            VTankNodeTypes.LongValKeyE                     => Long(d) is var (val,key) && item.Values((LongValueKey)key, 0) == val,
-            VTankNodeTypes.LongValKeyNE                    => Long(d) is var (val,key) && item.Values((LongValueKey)key, 0) != val,
+            VTankNodeTypes.LongValKeyFlagExists            => Long(d) is var (flag,fkey) && (LongOf(item, fkey) & flag) != 0,
+            VTankNodeTypes.LongValKeyE                     => Long(d) is var (val,key) && LongOf(item, key) == val,
+            VTankNodeTypes.LongValKeyNE                    => Long(d) is var (val,key) && LongOf(item, key) != val,
             VTankNodeTypes.AnySimilarColor                 => true, // needs portal.dat — optimistic
             VTankNodeTypes.SimilarColorArmorType           => true, // needs portal.dat — optimistic
             VTankNodeTypes.SlotSimilarColor                => true, // needs portal.dat — optimistic
@@ -556,7 +563,13 @@ public static class VTankLootEvaluator
         uint targetPaletteId = (uint)ReadInt(d, 1);
         if (ctx is null) return true;
         var (subIds, _) = ctx.GetItemPalettes(itemId);
-        if (subIds.Length == 0) return true;
+        // No palette data: a match only where the engine can't read palettes at all (as before).
+        // Where it can, "none" means the engine dropped them (the client released or deleted the
+        // object): 2026-11-28, a DreamWeave Legendary Chest's leftover 'Helmet', 'Platemail Gauntlets'
+        // and 'Olthoi Sollerets' were each left for many opens on their real palettes, then matched
+        // "PP Olthoi Helm" / "Galvanic ... Exact" the moment their palettes were gone, and the pickup
+        // went out for an object that was leaving.
+        if (subIds.Length == 0) return !ctx.PalettesReadable;
         if (slot < 0 || slot >= subIds.Length) return false;
         uint actual = subIds[slot];
         return (actual & 0x00FFFFFFu) == (targetPaletteId & 0x00FFFFFFu);
@@ -685,7 +698,7 @@ public static class VTankLootEvaluator
     {
         if (item.Values(MaterialTypeKey, 0) == 0) return 0;
         int left = Math.Max(0, 10 - item.Values(NumTimesTinkeredKey, 0));
-        if (item.Values(ImbuedEffectKey, 0) == 0) left = Math.Max(0, left - 1);
+        if (LongOf(item, ImbuedEffectKey) == 0) left = Math.Max(0, left - 1);
         return left;
     }
 
@@ -762,6 +775,21 @@ public static class VTankLootEvaluator
 
     // (value, key) pair for the LongValKey* family.
     private static (int Val, int Key) Long(IList<string> d) => (ReadInt(d, 0), ReadInt(d, 1));
+
+    /// <summary>ImbuedEffect (179) and ImbuedEffect2..5 (303-306): ACE keeps an item's second and later imbues apart.</summary>
+    internal static readonly int[] ImbueKeys = { ImbuedEffectKey, 303, 304, 305, 306 };
+
+    /// <summary>
+    /// A long key's value for a LongValKey test. ImbuedEffect is every imbue the item has, 179 ORed with
+    /// 303-306 as ACE's GetImbuedEffects reads it, so "has Fire Rending" sees a rend in the second slot.
+    /// </summary>
+    internal static int LongOf(WorldObject item, int key)
+    {
+        if (key != ImbuedEffectKey) return item.Values((LongValueKey)key, 0);
+        int v = 0;
+        foreach (int k in ImbueKeys) v |= item.Values((LongValueKey)k, 0);
+        return v;
+    }
     private static (double Val, int Key) Double(IList<string> d) => (ReadDouble(d, 0), ReadInt(d, 1));
     // Buffed long/double helpers store value as double in slot 0 (matching VTank's "Read" of doubles).
     private static (double Val, int Key) DoubleKey(IList<string> d) => (ReadDouble(d, 0), ReadInt(d, 1));

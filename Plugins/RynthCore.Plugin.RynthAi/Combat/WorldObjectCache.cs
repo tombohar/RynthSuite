@@ -2054,7 +2054,16 @@ public class WorldObjectCache
     /// reported it DELETE-BEFORE-CLASSIFY when the corpse went away).
     /// </summary>
     public List<WorldObject> RescueContainedItems(int containerId, IReadOnlyCollection<WorldObject> known)
+        => RescueContainedItems(containerId, known, out _);
+
+    /// <summary>
+    /// <see cref="RescueContainedItems(int, IReadOnlyCollection{WorldObject})"/>, and
+    /// <paramref name="unread"/>: how many listed items can't be read yet (no name or position),
+    /// so the caller can wait for them instead of finishing the container without them.
+    /// </summary>
+    public List<WorldObject> RescueContainedItems(int containerId, IReadOnlyCollection<WorldObject> known, out int unread)
     {
+        unread = 0;
         var rescued = new List<WorldObject>();
         if (containerId == 0 || !_host.HasGetContainerContents) return rescued;
 
@@ -2072,7 +2081,7 @@ public class WorldObjectCache
             int id = unchecked((int)buf[i]);
             if (id == 0 || have.Contains(id)) continue;
             WorldObject? wo = this[id];
-            if (wo == null) continue;
+            if (wo == null) { unread++; continue; }
             if (wo.ObjectClass == AcObjectClass.Corpse || wo.ObjectClass == AcObjectClass.Monster) continue;
             rescued.Add(wo);
         }

@@ -31,7 +31,7 @@
          pictures) are checked first; so are the UseDone count (v63), wield/refusal info (v70) and
          the chat parser the key binding goes through. Below v71 it still uses items (/rdef use). -->
     <RynthPluginMinEngineApi>66</RynthPluginMinEngineApi>
-    <RynthPluginDescription>Draws the Shortcuts bar (the game's 18 slots and its own), the Game Panels buttons and the Selection window (with a quantity box: split, give or buy that many), and a Day/Night timer: one-touch kits, potions, weapons and spells by slot or key, and a fast weapon picker. Settings: the bar's gear or /rdef settings.</RynthPluginDescription>
+    <RynthPluginDescription>Draws the Shortcuts bar (the game's 18 slots and its own), the Game Panels buttons and the Selection window (with a quantity box: split, give or buy that many), the Appraisal window (what you middle-click or select yourself, never the bot's picks), and a Day/Night timer: one-touch kits, potions, weapons and spells by slot or key, and a fast weapon picker. Settings: the bar's gear or /rdef settings.</RynthPluginDescription>
   </PropertyGroup>
 
   <ItemGroup>
@@ -56,6 +56,12 @@
     <!-- Spell slots (2026-10-28): spell names and whom a spell is cast on, from RynthAi's spell table
          (linked as RynthInventory and RynthOracle link it; Model/Spells.cs reads it). -->
     <EmbeddedResource Include="..\RynthCore.Plugin.RynthAi\Combat\SpellData.txt" LogicalName="RynthDefective.SpellData.txt" Link="Shared\SpellData.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The Appraisal window (2026-11-28): ACE's property names (the "All properties" list) and the skill, material,
+         set and creature names of RynthAi's Mag-style item info, linked in (both pure tables). -->
+    <Compile Include="..\RynthCore.Plugin.RynthAi\Meta\PropertyNames.cs" Link="Shared\PropertyNames.cs" />
+    <Compile Include="..\RynthCore.Plugin.RynthAi\ItemInfo\MagItemInfoTables.cs" Link="Shared\MagItemInfoTables.cs" />
   </ItemGroup>
   <ItemGroup>
     <!-- The shortcut bar (2026-10-22): drawn with ImGui.NET bound to the engine's cimgui, in the
