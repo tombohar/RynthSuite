@@ -43,8 +43,10 @@ internal static class LootRetryTimingTests
         r.Add("loot retry (R-20261029-122319-321f): with 1.7 s answers no move is resent while one is out, no pack is marked full, every item lands", SlowServerNoFalseFull);
         r.Add("loot retry (R-20261029-122319-321f): a full main pack's refusals after the pickup count as tries (no free resends); a second item refused there keeps it marked full; nothing goes to a side pack", FullMainPackRefusals);
         r.Add("loot retry (R-20261029-122319-321f): unanswered moves are retried only after the answer wait, three tries, then given up (no side-pack round); their pack marks end with the item, the next item starts fresh", UnansweredMovesDontPoison);
-        r.Add("loot pickup, main pack full (2026-11-12 'You must first pick up the Silver Pea'): a pea joins the stack you carry, a gem is left at once with one chat line, nothing is aimed at a side pack, the corpse completes", FullMainPackPeaJoinsGemLeft);
-        r.Add("loot pickup, main pack full, a side pack with room (2026-11-28): one main-pack item moves to the side pack per pickup (loot it brought in first), the pickup waits for that move's answer, every gem lands in the main pack, nothing is left", FullMainPackMakesRoom);
+        r.Add("loot pickup, main pack full, an engine with no raw move (2026-11-12 'You must first pick up the Silver Pea'): the gem and a pea with a stack to join are left at once with one chat line, nothing is sent, the corpse completes", FullMainPackPeaJoinsGemLeft);
+        r.Add("loot pickup, main pack full, a side pack with room (2026-11-30: loot into side packs): every gem goes straight into the side pack by the raw packet, no room moves, the client drops nothing, nothing is left", FullMainPackLootsIntoSidePack);
+        r.Add("loot pickup, main pack full (2026-11-30 Heartstones): a stacking item with a carried stack to join goes to the side pack too, not to the full main pack; it lands", FullMainPackStackGoesToSidePack);
+        r.Add("loot pickup, main pack full (2026-11-30 03:22): with no timed re-walk of the inventory, the gem after the one that took the last main-pack slot sees it full and goes to the side pack (a landed pickup marks the list stale)", FullMainPackQuickPickupsSeeTheLastLanding);
         r.Add("loot retry (R-20261029-122319-321f): an item that lands late, after its pack was given up on, un-marks that pack", LateLandingUnmarks);
         r.Add("loot retry (R-20261029-122319-321f): a refusal on arrival is 'too busy' (free resend), one after the pickup is the pack's answer", RefusalTiming);
         r.Add("loot retry (R-20261029-122319-321f): the answer wait grows with the server's measured answers, within 4-8 s", AnswerWaitAdapts);
@@ -202,6 +204,17 @@ internal static class LootRetryTimingTests
         public int QuestRefusals, Unlocks;
         public long ClientPendingTimeoutMs = 10_000;
         public int TooBusy, LocalRefused, Queued, RoomRefusals;
+        /// <summary>
+        /// The client's own checks on its own move (MoveItemExternal), which nothing passes on the wire:
+        /// a corpse item aimed at a side pack ("You must first pick up the X", 2026-11-12;
+        /// <see cref="SidePackDropped"/>), and a pickup aimed at the main pack while 102 loose items are
+        /// in it, a stackable one with a carried stack to join included (2026-11-30, DreamWeave
+        /// 'Obsidian Heartstone's; <see cref="MainPackDropped"/>). No answer comes to either. The raw
+        /// 0x19 packet (PutItemInContainer, <see cref="FakeHost.Puts"/>) skips these checks and the
+        /// client's one-request slot: it goes straight to the server.
+        /// </summary>
+        public bool ClientChecks;
+        public int MainPackDropped, SidePackDropped;
         public readonly List<(uint Id, uint Pack, long At)> Landed = new();
         /// <summary>Pack-to-pack moves (MoveItemInternal) the server carried out: they take the client's one pending request too.</summary>
         public readonly List<(uint Id, uint Pack, long At)> PackMoves = new();
@@ -210,7 +223,9 @@ internal static class LootRetryTimingTests
         private enum St { Idle, Pickup, Return }
         private St _st;
         private (uint Id, uint Pack) _next;
-        private int _seenMoves;
+        private int _seenMoves, _seenPuts;
+        /// <summary>Raw PutItemInContainer packets that reached the server.</summary>
+        public int RawPuts;
         private uint _clientPending;
         private long _clientPendingAt;
         private int _seenCommands;
@@ -228,6 +243,8 @@ internal static class LootRetryTimingTests
                 var m = FakeHost.ExternalMoves[_seenMoves++];
                 if (Attacking) { AttackRefused++; continue; }        // "You cannot move or use an item while attacking"
                 if (LoseFirst.Remove(m.Id)) { Lost++; continue; }   // never left the client
+                if (ClientChecks && m.Target != Player) { SidePackDropped++; continue; }
+                if (ClientChecks && m.Target == Player && ClientMainPackLoose() >= 102) { MainPackDropped++; continue; }
                 if (_clientPending != 0 && now - _clientPendingAt >= ClientPendingTimeoutMs) _clientPending = 0;   // the engine lets it go
                 if (_clientPending != 0) { LocalRefused++; continue; }   // "You can only move or use one item at a time"
                 _clientPending = m.Id;
@@ -236,6 +253,17 @@ internal static class LootRetryTimingTests
                 long arrive = now - TickMs + Rtt / 2;
                 if (Lag.Remove(m.Id, out long lag)) arrive += lag;
                 At(arrive, () => Receive(m.Id, m.Target, arrive));
+            }
+            while (_seenPuts < FakeHost.Puts.Count)
+            {
+                // The raw packet: no client check, no pending slot; the server takes it as any pickup.
+                var p = FakeHost.Puts[_seenPuts++];
+                if (Attacking) { AttackRefused++; continue; }
+                if (NeverAnswer.Contains(p.Id)) continue;
+                long arrive = now - TickMs + Rtt / 2;
+                if (Lag.Remove(p.Id, out long lag)) arrive += lag;
+                RawPuts++;
+                At(arrive, () => Receive(p.Id, p.Container, arrive));
             }
             while (_seenPackMoves < FakeHost.Moves.Count)
             {
@@ -266,6 +294,10 @@ internal static class LootRetryTimingTests
         }
 
         private void Answered(uint id) { if (_clientPending == id) _clientPending = 0; }
+
+        private static int ClientMainPackLoose() =>
+            FakeHost.Containers.Count(kv => kv.Value == Player
+                && !(FakeHost.ItemTypes.TryGetValue(kv.Key, out uint t) && t == ItemTypeContainer));
 
         private void Receive(uint id, uint pack, long ts)
         {
@@ -461,12 +493,33 @@ internal static class LootRetryTimingTests
         Check.False(Logged("no pack has a free slot"), "looting does not stop for want of a pack");
     });
 
-    // ── 3b. The main pack is full by the client's own count ───────────────────
-    // 2026-11-12, Drakkon on DreamWeave (and R-20261112-110130-5d71): the main pack filled at 07:35,
-    // the looter aimed every pickup at a side pack, the client refused each one ("You must first
-    // pick up the Silver Pea", nothing sent), and each item waited out 3 + 3 unanswered tries and
-    // was left: 48 peas and maps in two hours, the bot stuck on one corpse after another.
+    // ── 3. A full main pack (2026-11-12, 2026-11-28, 2026-11-30) ──────────────
+    // 2026-11-12 (R-20261112-110130-5d71, DreamWeave): with the main pack full the looter aimed each
+    // pickup at a side pack through the client's own move; the client refused every one ("You must first
+    // pick up the Silver Pea", nothing sent), and each item waited out 3 + 3 tries and was left. Then
+    // loot went only to the main pack, so with it full everything was left (11-28: "it should continue
+    // looting and fill the side packs"); a room move (one main-pack item to a side pack, then the pickup)
+    // followed, and on 2026-11-30 it still lost every stacking 'Obsidian Heartstone' and, on quick
+    // pickups, a second keep on a corpse. A room move was never the way: loot should go into the side
+    // packs. Now a side pack gets the raw 0x19 packet, which skips the client's
+    // check, and the server takes it as any pickup into that pack. No room moves.
 
+    private static List<uint> FullMainPack(uint junkBase)
+    {
+        var ids = new List<uint>();
+        for (uint i = 0; i < 102; i++)
+        {
+            uint j = junkBase + i;
+            FakeHost.Names[j] = $"Junk {i}";
+            FakeHost.ItemTypes[j] = 0x80;
+            FakeHost.Containers[j] = Player;
+            ids.Add(j);
+        }
+        return ids;
+    }
+
+    // 3a. An engine without the raw packet (plugin API before v80): with the main pack full nothing can
+    // take the loot, so it is left at once (a pea with a stack to join too), one chat line says so.
     private static void FullMainPackPeaJoinsGemLeft() => Clocked(() =>
     {
         const uint Gem = 0x80263171, Pea = 0x80263172, PeaStack = 0x80263173, JunkBase = 0x80264000;
@@ -480,26 +533,16 @@ internal static class LootRetryTimingTests
         FakeHost.Ints[(PeaStack, 12)] = 40;
         FakeHost.Containers[PeaStack] = SidePack;
         var ids = new List<uint> { Gem, Pea, PeaStack };
-        for (uint i = 0; i < 102; i++)          // a full main pack
-        {
-            uint j = JunkBase + i;
-            FakeHost.Names[j] = $"Junk {i}";
-            FakeHost.ItemTypes[j] = 0x80;
-            FakeHost.Containers[j] = Player;
-            ids.Add(j);
-        }
-        var sim = new SlowAce();
+        ids.AddRange(FullMainPack(JunkBase));
+        var sim = new SlowAce { ClientChecks = true };
         var bot = Open(sim, sidePack: true, ids.ToArray());
 
         long started = _now;
         Run(bot, () => bot.Completed, 60_000);
 
-        Check.True(FakeHost.ExternalMoves.All(m => m.Target != SidePack), "no pickup is aimed at the side pack (the client would refuse it)");
-        Check.Eq(FakeHost.ExternalMoves.Count(m => m.Id == Gem), 0, "the gem is not sent at all: the main pack has no slot and it joins no stack");
-        Check.True(Logged("leaving 'Gem 113' 0x80263171") && Logged("the main pack is full"), "the gem is left, and the log says why");
-        Check.Eq(FakeHost.ExternalMoves.Count(m => m.Id == Pea), 1, "the pea is sent once");
-        Check.True(FakeHost.ExternalMoves.Where(m => m.Id == Pea).All(m => m.Target == Player), "aimed at the main pack: the client joins it to your stack");
-        Check.True(sim.Landed.Any(l => l.Id == Pea), "and it lands");
+        Check.Eq(FakeHost.ExternalMoves.Count, 0, "nothing is sent: the client would drop it into the side pack or the full main pack");
+        Check.True(Logged("leaving 'Gem 113' 0x80263171") && Logged("no raw move"), "the gem is left, and the log says why");
+        Check.True(Logged("leaving 'Silver Pea' 0x80263172"), "the pea is left at once too");
         Check.Eq(FakeHost.Chat.Count(c => c.Contains("Main pack full")), 1, "one chat line says the main pack is full and loot is left");
         Check.False(Logged("pickup failed"), "nothing is waited out and given up");
         Check.False(Logged("no pack has a free slot"), "and looting doesn't stop: the side pack has room");
@@ -507,55 +550,108 @@ internal static class LootRetryTimingTests
         Check.True(_now - started < 10_000, $"quickly ({_now - started} ms), not after 3 + 3 tries per item");
     });
 
-    // ── 3c. A full main pack, room in a side pack (2026-11-28) ────────────────
-    // "Why does Rynth stop looting when the main pack is full? It should continue looting and fill the
-    // side packs." Since 3b every item that joined no stack was left once the main pack was full, side
-    // packs empty or not. Now the looter first moves one loose item from the main pack to the side pack
-    // (a pack-to-pack move, which the client sends), waits for its answer (the client refuses a pickup
-    // while it is out), then picks the item up into the freed slot. 3b runs with no inventory manager,
-    // so it still shows what happens when no room move can be made.
-
-    private static void FullMainPackMakesRoom() => Clocked(() =>
+    // 3b. The raw packet: with the main pack full every gem goes straight into the side pack.
+    private static void FullMainPackLootsIntoSidePack() => Clocked(() =>
     {
         const uint G1 = 0x80263181, G2 = 0x80263182, G3 = 0x80263183, JunkBase = 0x80264100;
         World(sidePack: true, G1, G2, G3);
+        FakeHost.PutCalls = true;
         var ids = new List<uint> { G1, G2, G3 };
-        for (uint i = 0; i < 102; i++)          // a full main pack
-        {
-            uint j = JunkBase + i;
-            FakeHost.Names[j] = $"Junk {i}";
-            FakeHost.ItemTypes[j] = 0x80;
-            FakeHost.Containers[j] = Player;
-            ids.Add(j);
-        }
+        ids.AddRange(FullMainPack(JunkBase));
+        var sim = new SlowAce { ClientChecks = true };
+        sim.Room[Player] = 0;                    // the server's main pack is full too
+        var bot = Open(sim, sidePack: true, ids.ToArray());
+        bot.Set("_inventoryManager", new RynthCore.Plugin.RynthAi.Loot.InventoryManager(bot.Host, bot.S, bot.Cache));
+
+        long started = _now;
+        Run(bot, () => bot.Completed, 60_000);
+
+        foreach (uint g in new[] { G1, G2, G3 })
+            Check.True(sim.Landed.Any(l => l.Id == g && l.Pack == SidePack), $"0x{g:X8} is looted into the side pack");
+        Check.Eq(FakeHost.Puts.Count, 3, "one raw pickup per gem");
+        Check.True(FakeHost.Puts.All(p => p.Container == SidePack), "each aimed at the side pack");
+        Check.Eq(FakeHost.ExternalMoves.Count, 0, "nothing goes through the client's own move (it would drop them)");
+        Check.Eq(FakeHost.Moves.Count, 0, "no room moves: nothing in the main pack is touched");
+        Check.Eq(sim.SidePackDropped + sim.MainPackDropped, 0, "the client drops nothing");
+        Check.Eq(sim.RoomRefusals, 0, "and the server refuses none for room");
+        Check.False(Logged("leaving 'Gem"), "nothing is left on the corpse");
+        Check.Eq(FakeHost.Chat.Count(c => c.Contains("Main pack full")), 0, "no main-pack-full chat line");
+        Check.True(Logged("into pack 0x80263001"), "the log names the side pack");
+        Check.False(Logged("pickup failed"), "nothing is waited out and given up");
+        Check.True(bot.Completed, "the corpse completes");
+        Check.True(_now - started < 20_000, $"in good time ({_now - started} ms)");
+    });
+
+    // 3c. DreamWeave, 2026-11-30 03:27 to 05:02: every 'Obsidian Heartstone' (a stacking custom weenie)
+    // was left once the main pack was full: a Heartstone stack with room was carried, so the pickup went
+    // to the full main pack ("a stack joins anywhere", 3d76e08d, never seen in a client) and the client
+    // dropped each one, 3 unanswered tries of 4 s, then left. One corpse was opened 13 times in 90 s.
+    private static void FullMainPackStackGoesToSidePack() => Clocked(() =>
+    {
+        const uint Stone = 0x80263191, StoneStack = 0x80263192, JunkBase = 0x80264200;
+        World(sidePack: true, Stone);
+        FakeHost.PutCalls = true;
+        FakeHost.Names[Stone] = "Obsidian Heartstone";
+        FakeHost.Ints[(Stone, 11)] = 100;          // MaxStackSize
+        FakeHost.Ints[(Stone, 12)] = 1;            // StackCount
+        FakeHost.Names[StoneStack] = "Obsidian Heartstone";   // the stack you carry, in the side pack
+        FakeHost.ItemTypes[StoneStack] = ItemTypeGem;
+        FakeHost.Ints[(StoneStack, 11)] = 100;
+        FakeHost.Ints[(StoneStack, 12)] = 40;
+        FakeHost.Containers[StoneStack] = SidePack;
+        var ids = new List<uint> { Stone, StoneStack };
+        ids.AddRange(FullMainPack(JunkBase));
+        var sim = new SlowAce { ClientChecks = true };
+        sim.Room[Player] = 0;
+        var bot = Open(sim, sidePack: true, ids.ToArray());
+
+        long started = _now;
+        Run(bot, () => bot.Completed, 60_000);
+
+        Check.Eq(FakeHost.ExternalMoves.Count, 0, "no pickup is aimed at the full main pack (the client would drop it)");
+        Check.True(FakeHost.Puts.Any(p => p.Id == Stone && p.Container == SidePack), "the Heartstone goes to the side pack by the raw packet");
+        Check.True(sim.Landed.Any(l => l.Id == Stone && l.Pack == SidePack), "and is looted");
+        Check.Eq(sim.SidePackDropped + sim.MainPackDropped, 0, "the client drops nothing");
+        Check.False(Logged("pickup failed"), "nothing is waited out and given up");
+        Check.False(Logged("leaving 'Obsidian Heartstone'"), "nothing is left");
+        Check.True(bot.Completed, "the corpse completes");
+        Check.True(_now - started < 10_000, $"quickly ({_now - started} ms), not after 3 tries of 4 s");
+    });
+
+    // 3d. DreamWeave, 2026-11-30 03:22:01: right after a quick pickup (jump-loot, 203 ms, no bend-down)
+    // the next item's check read an inventory list from before that pickup landed (reused for up to 1 s)
+    // and saw a free main-pack slot that was gone. Here the main pack has one slot: the first gem takes
+    // it, and with no timed re-walk of the inventory the next two must still see it full and go to the
+    // side pack (a landed pickup marks the list stale, WorldObjectCache.ExpireDirectInventory).
+    private static void FullMainPackQuickPickupsSeeTheLastLanding() => Clocked(() =>
+    {
+        const uint G1 = 0x802631A1, G2 = 0x802631A2, G3 = 0x802631A3, JunkBase = 0x80264300;
+        World(sidePack: true, G1, G2, G3);
+        FakeHost.PutCalls = true;
+        FakeHost.ContentsCalls = true;           // the client's container walk, as live (the list is reused between walks)
+        var ids = new List<uint> { G1, G2, G3 };
+        ids.AddRange(FullMainPack(JunkBase));
+        FakeHost.Containers.Remove(JunkBase + 101);   // one free main-pack slot
+        ids.Remove(JunkBase + 101);
         var oldClock = RynthClock.TestNow;
-        var t0 = new DateTime(2026, 11, 28, 12, 0, 0);
+        var t0 = new DateTime(2026, 11, 30, 3, 22, 0);
         RynthClock.TestNow = () => t0.AddMilliseconds(_now);
         try
         {
-            var sim = new SlowAce();
-            sim.Room[Player] = 0;                // the server's main pack is full too
+            var sim = new SlowAce { ClientChecks = true };
             var bot = Open(sim, sidePack: true, ids.ToArray());
-            bot.Set("_inventoryManager", new RynthCore.Plugin.RynthAi.Loot.InventoryManager(bot.Host, bot.S, bot.Cache));
+            var frozen = t0.AddMilliseconds(_now);
+            bot.Cache.WalkClock = () => frozen;
 
-            long started = _now;
             Run(bot, () => bot.Completed, 60_000);
 
-            foreach (uint g in new[] { G1, G2, G3 })
-                Check.True(sim.Landed.Any(l => l.Id == g && l.Pack == Player), $"0x{g:X8} is looted into the main pack");
-            Check.True(FakeHost.ExternalMoves.All(m => m.Target == Player), "every pickup is aimed at the main pack");
-            Check.Eq(FakeHost.Moves.Count, 3, "one room move per gem");
-            Check.True(FakeHost.Moves.All(m => m.Pack == SidePack), "each into the side pack");
-            Check.Eq(sim.PackMoves.Count, 3, "and the server carries each out");
-            Check.Eq(FakeHost.Moves[0].Id, JunkBase + 101, "the first room move takes the newest loose item (nothing looted yet)");
-            Check.Eq(FakeHost.Moves[1].Id, sim.Landed[0].Id, "the next takes the loot just brought in");
-            Check.Eq(sim.LocalRefused, 0, "no pickup goes out while a room move has no answer");
-            Check.Eq(sim.RoomRefusals, 0, "and the server refuses none for room");
+            Check.True(sim.Landed.Any(l => l.Id == G1 && l.Pack == Player), "the first gem takes the main pack's last slot");
+            Check.True(sim.Landed.Any(l => l.Id == G2 && l.Pack == SidePack), "the second sees the main pack full and goes to the side pack");
+            Check.True(sim.Landed.Any(l => l.Id == G3 && l.Pack == SidePack), "so does the third");
+            Check.Eq(sim.MainPackDropped, 0, "no pickup is aimed at the full main pack");
             Check.False(Logged("leaving 'Gem"), "nothing is left on the corpse");
-            Check.Eq(FakeHost.Chat.Count(c => c.Contains("Main pack full")), 0, "no main-pack-full chat line");
-            Check.True(Logged("the main pack is full: moving"), "the log says why each room move went");
+            Check.False(Logged("pickup failed"), "nothing is waited out and given up");
             Check.True(bot.Completed, "the corpse completes");
-            Check.True(_now - started < 20_000, $"in good time ({_now - started} ms)");
         }
         finally { RynthClock.TestNow = oldClock; }
     });

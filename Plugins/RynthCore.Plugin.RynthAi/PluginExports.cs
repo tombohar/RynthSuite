@@ -795,6 +795,8 @@ public static unsafe class PluginExports
             string? json = Marshal.PtrToStringAnsi(ansiJson);
             if (string.IsNullOrEmpty(json)) return;
             var cmd = JsonSerializer.Deserialize(json, RynthAiJsonContext.Default.NavCommand);
+            // The Nav panel's Route / Follow / Hunt buttons and a jump's Try it (RynthAiPlugin.NavPanel.cs).
+            if (cmd != null && Runtime.Plugin?.HandleNavPanelCommand(cmd) == true) return;
             switch (cmd?.Cmd)
             {
                 case "dunPatrol":       Runtime.Plugin?.HandleDungeonNavPatrol();              break;

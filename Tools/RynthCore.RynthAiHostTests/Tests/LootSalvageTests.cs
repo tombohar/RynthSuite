@@ -35,7 +35,7 @@ internal static class LootSalvageTests
     public static void Register(Runner r)
     {
         r.Add("loot pickup: a corpse item is moved into the main pack, never used (no get-and-wield)", PickupMovesNeverUses);
-        r.Add("loot pickup: a full main pack never sends an item to a side pack (the client refuses that from a corpse); a stack you carry is still joined, anything else is left", PickupFullMainPackNeverSidePack);
+        r.Add("loot pickup: with the main pack full the client's own move never goes to a side pack or (a stackable item included) to the full main pack; with the raw move (v80) the item goes straight into the side pack", PickupFullMainPackNeverSidePack);
         r.Add("loot pickup: no move call -> wearables are left, other items are used", PickupWithoutMoveCall);
         r.Add("salvage: a worn item is left alone and never taken off", SalvageLeavesWornItem);
         r.Add("salvage: a corpse's items go in one batch and all are salvaged", SalvageOneBatch);
@@ -88,10 +88,12 @@ internal static class LootSalvageTests
     // logs, none landed, each item waited out 3 + 3 tries and was left.
     private const uint PeaInPack = 0x80262E01, Pea = 0x80262E02, SpareMain = 0x80262E03;
 
-    private static (RynthCoreHost Host, WorldObjectCache Cache) FullMainPack(bool sideRoom, bool peaStack)
+    /// <param name="rawMove">The engine has the raw 0x19 packet (plugin API v80, PutItemInContainer).</param>
+    private static (RynthCoreHost Host, WorldObjectCache Cache) FullMainPack(bool sideRoom, bool peaStack, bool rawMove = false)
     {
         FakeHost.Reset();
         FakeHost.SalvageCalls = true;
+        FakeHost.PutCalls = rawMove;
         var ids = new List<uint>();
         for (uint i = 0; i < 102; i++)
         {
@@ -137,26 +139,40 @@ internal static class LootSalvageTests
 
     private static void PickupFullMainPackNeverSidePack()
     {
+        // An engine without the raw packet (plugin API before v80): nothing can take the loot.
         var (host, cache) = FullMainPack(sideRoom: true, peaStack: true);
 
         Check.Eq(LootPickup.Send(host, cache, Ring, Player, out uint dest), LootPickupResult.MainPackFull,
-            "a ring with the main pack full and room in a side pack: left (MainPackFull)");
+            "no raw move: a ring with the main pack full and room in a side pack is left (MainPackFull)");
         Check.Eq(dest, 0u, "no destination");
-        Check.Eq(FakeHost.ExternalMoves.Count, 0, "and no move sent, least of all into the side pack");
+        Check.Eq(FakeHost.ExternalMoves.Count, 0, "and no move sent, least of all the client's own move into the side pack");
 
-        Check.Eq(LootPickup.Send(host, cache, Pea, Player, out dest), LootPickupResult.Moved,
-            "a Silver Pea joins the stack you carry: sent");
-        Check.Eq(dest, Player, "aimed at the main pack: the client joins it to the stack in the side pack");
-        Check.True(FakeHost.ExternalMoves.All(m => m.Target != SidePack), "never aimed at the side pack");
+        // 2026-11-30 (DreamWeave, 'Obsidian Heartstone' x many): a pickup aimed at a full main pack is
+        // dropped by the client even when a stack you carry has room for it; no answer ever came.
+        Check.Eq(LootPickup.Send(host, cache, Pea, Player, out dest), LootPickupResult.MainPackFull,
+            "a Silver Pea with a stack you carry in the side pack, main pack full: not sent at the main pack either (the client drops it)");
+        Check.Eq(FakeHost.ExternalMoves.Count, 0, "no move sent");
         Check.Eq(FakeHost.Uses.Count, 0, "no UseObject");
-
-        var (host2, cache2) = FullMainPack(sideRoom: true, peaStack: false);
-        Check.Eq(LootPickup.Send(host2, cache2, Pea, Player, out _), LootPickupResult.MainPackFull,
-            "a pea with no stack to join, main pack full: left too");
 
         var (host3, cache3) = FullMainPack(sideRoom: false, peaStack: false);
         Check.Eq(LootPickup.Send(host3, cache3, Ring, Player, out _), LootPickupResult.NoRoom,
             "no room in any pack: NoRoom, as before");
+
+        // The raw packet (v80; 2026-11-30, loot into side packs): the side pack.
+        var (host4, cache4) = FullMainPack(sideRoom: true, peaStack: true, rawMove: true);
+        Check.Eq(LootPickup.Send(host4, cache4, Ring, Player, out dest), LootPickupResult.Moved,
+            "with the raw move: the ring goes to the side pack");
+        Check.Eq(dest, SidePack, "aimed at the side pack");
+        Check.True(FakeHost.Puts.Any(p => p.Id == Ring && p.Container == SidePack), "by the raw 0x19 packet");
+        Check.Eq(LootPickup.Send(host4, cache4, Pea, Player, out dest), LootPickupResult.Moved,
+            "the pea with a stack to join goes there too, not to the full main pack");
+        Check.Eq(dest, SidePack, "aimed at the side pack");
+        Check.Eq(FakeHost.ExternalMoves.Count, 0, "nothing through the client's own move, which would drop both");
+
+        var (host5, cache5) = FullMainPack(sideRoom: false, peaStack: false, rawMove: true);
+        Check.Eq(LootPickup.Send(host5, cache5, Ring, Player, out _), LootPickupResult.NoRoom,
+            "with the raw move and every pack full: NoRoom");
+        Check.Eq(FakeHost.Puts.Count, 0, "nothing sent");
     }
 
     private static void PickupWithoutMoveCall()

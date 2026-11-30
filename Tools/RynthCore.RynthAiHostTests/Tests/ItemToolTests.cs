@@ -58,7 +58,7 @@ internal static class ItemToolTests
         // Plugin glue
         r.Add("item tool: the chest looter picks the selected chest and key, unlocks, opens and loots with the macro off, stops when out of keys", PluginChestRun);
         r.Add("item tool: chest/key picks refuse the wrong things (a pack item as chest, a world object as key, house storage)", PluginChestPicks);
-        r.Add("item tool: a full main pack holds no key while a side pack has room (the looter makes room); every pack full or under the 2-slot reserve holds it (2026-11-28)", PluginNoRoomOnlyWhenAllFull);
+        r.Add("item tool: a full main pack holds no key while a side pack has room (loot goes straight into it, 2026-11-30); every pack full, the 2-slot reserve, or no raw move holds it (2026-11-28)", PluginNoRoomOnlyWhenAllFull);
         r.Add("item tool: Quick give hands over exactly the picked item to the picked NPC, never worn gear or other names", PluginQuickGive);
         r.Add("item tool: Quick give starts only from the panel or a typed line, never from a meta, a script or a remote line; stop works from anywhere", PluginGiveTrust);
         r.Add("item tool: Quick give targets are players or NPCs only", PluginGiveTargets);
@@ -1178,9 +1178,10 @@ internal static class ItemToolTests
     private const uint SidePack = 0x80290200, JunkBase = 0x80291000, SideJunkBase = 0x80292000;
 
     /// <summary>The chest looter's room check with the main pack full and <paramref name="sideUsed"/> of a 24-slot side pack's slots used.</summary>
-    private static string? NoRoomWithFullMain(int sideUsed, bool mainFull = true)
+    private static string? NoRoomWithFullMain(int sideUsed, bool mainFull = true, bool rawMove = true)
     {
         BaseWorld();
+        FakeHost.PutCalls = rawMove;          // the raw 0x19 packet the looter puts side-pack loot through (v80)
         FakeHost.Names[SidePack] = "Backpack";
         FakeHost.ItemTypes[SidePack] = 0x200;
         FakeHost.Ints[(SidePack, 6u)] = 24;   // ItemsCapacity
@@ -1206,11 +1207,13 @@ internal static class ItemToolTests
     }
 
     // 2026-11-28: looting stopped with a full main pack although the side packs had room; it should
-    // fill the side packs (the looter makes room since e026c97c).
+    // fill the side packs (since 2026-11-30 the looter puts the loot straight into a side pack by the raw packet).
     private static void PluginNoRoomOnlyWhenAllFull()
     {
         Check.Eq(NoRoomWithFullMain(0, mainFull: false), null, "room in the main pack: keys go");
-        Check.Eq(NoRoomWithFullMain(0), null, "main pack full, an empty side pack: keys go (the looter moves one item to the side pack, then picks up)");
+        Check.Eq(NoRoomWithFullMain(0), null, "main pack full, an empty side pack: keys go (the loot goes straight into the side pack)");
+        string? old = NoRoomWithFullMain(0, rawMove: false);
+        Check.True(old != null && old.Contains("the main pack is full"), "main pack full on an engine with no raw move: held, nothing could take the loot: " + old);
         Check.Eq(NoRoomWithFullMain(22), null, "2 side slots left: still goes");
         string? one = NoRoomWithFullMain(23);
         Check.True(one != null && one.Contains("1 free slot(s) left in all your packs"), "1 slot left in all: held (looting keeps 2 for weapon swaps): " + one);

@@ -21,6 +21,7 @@ internal static class RynthIcons
     public const string ArrowRight = "\uE06C";
     public const string ArrowSquareIn = "\uE5DC";
     public const string ArrowSquareOut = "\uE5DE";
+    public const string ArrowUUpLeft = "\uE08A";
     public const string ArrowUp = "\uE08E";
     public const string ArrowsClockwise = "\uE094";
     public const string ArrowsInLineVertical = "\uE532";
@@ -40,6 +41,7 @@ internal static class RynthIcons
     public const string ChartLineUp = "\uE156";
     public const string ChatCircleText = "\uE16E";
     public const string Check = "\uE182";
+    public const string CheckCircle = "\uE184";
     public const string CheckSquare = "\uE186";
     public const string ClipboardText = "\uE198";
     public const string ClockCounterClockwise = "\uE1A0";
@@ -60,6 +62,7 @@ internal static class RynthIcons
     public const string Fire = "\uE242";
     public const string Flask = "\uE79E";
     public const string FloppyDisk = "\uE248";
+    public const string FolderOpen = "\uE256";
     public const string Footprints = "\uEA88";
     public const string Funnel = "\uE266";
     public const string Gear = "\uE270";

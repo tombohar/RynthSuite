@@ -3199,6 +3199,12 @@ internal sealed partial class LegacyDashboardRenderer
     /// <summary>The Meta Manager's snapshot JSON for BuildMetaJson (set by the plugin; built on the tick).</summary>
     public Func<string>? ScheduleJsonProvider;
 
+    /// <summary>
+    /// The new Nav panel's Mode, Follow, Patrol and Hunt fields (RynthAiPlugin.NavPanel.cs): set by the
+    /// plugin, called from BuildNavJson.
+    /// </summary>
+    public Action<NavBridgePayload>? NavPanelState;
+
     private void LoadSelectedNav()
     {
         // Same finding #16 class as SelectProfileAtIndex above — this direct
@@ -3256,7 +3262,28 @@ internal sealed partial class LegacyDashboardRenderer
                     NS   = p.NS,
                     EW   = p.EW,
                     Z    = p.Z,
+                    Name = p.Type switch
+                    {
+                        NavPointType.Recall => NavPoint.RecallName(p.SpellId),
+                        NavPointType.OpenVendor or NavPointType.PortalNPC or NavPointType.Npc => p.TargetName ?? string.Empty,
+                        _ => string.Empty,
+                    },
+                    Seconds = p.Type == NavPointType.Pause ? p.PauseTimeMs / 1000.0 : 0,
+                    Heading = p.JumpHeading,
+                    Ms      = p.JumpMs,
+                    Shift   = p.JumpShift,
                 });
+            }
+
+            // How far the step nav walks to next is (the new Nav panel's status card and step list).
+            double activeDist = -1;
+            int ai = _settings.ActiveNavIndex;
+            bool hereKnown = NavCoordinateHelper.TryGetNavPosition(_host, out double hereNs, out double hereEw, out _);
+            if (hereKnown && ai >= 0 && ai < _settings.CurrentRoute.Points.Count)
+            {
+                var ap = _settings.CurrentRoute.Points[ai];
+                double dNs = ap.NS - hereNs, dEw = ap.EW - hereEw;
+                activeDist = Math.Sqrt(dNs * dNs + dEw * dEw) * 240.0;
             }
 
             int routeTypeInt = _settings.CurrentRoute.RouteType switch
@@ -3293,7 +3320,14 @@ internal sealed partial class LegacyDashboardRenderer
                 EditStatus        = CurrentNavEditStatus(),
                 StrayNavCount     = _strayNavs?.Count ?? 0,
                 StrayNavText      = _strayNavText ?? string.Empty,
+                ActiveDist        = activeDist,
+                HereKnown         = hereKnown,
+                HereNS            = hereKnown ? hereNs : 0,
+                HereEW            = hereKnown ? hereEw : 0,
+                UndoCount         = NavUndoCount,
             };
+            // Follow, patrol and hunt live in the plugin: it fills in what is running and their state.
+            try { NavPanelState?.Invoke(payload); } catch { }
             return JsonSerializer.Serialize(payload, RynthAiJsonContext.Default.NavBridgePayload);
         }
         catch { return "{}"; }
@@ -3397,6 +3431,8 @@ internal sealed partial class LegacyDashboardRenderer
                     int di = cmd.Index;
                     if (di >= 0 && di < _settings.CurrentRoute.Points.Count)
                     {
+                        RememberNavDelete(new[] { di });   // the Nav panel's Undo (LegacyDashboardRenderer.NavEdit.cs)
+                        SetNavEditStatus($"Deleted step {di}.");
                         _settings.CurrentRoute.Points.RemoveAt(di);
                         _settings.ActiveNavIndex = LegacyNavigationUi.IndexAfterDelete(_settings.ActiveNavIndex, di, _settings.CurrentRoute.Points.Count);
                         _navigationUi.TryAutoSaveNav();
@@ -3404,6 +3440,8 @@ internal sealed partial class LegacyDashboardRenderer
                     break;
 
                 case "clearRoute":
+                    RememberNavDelete(System.Linq.Enumerable.Range(0, _settings.CurrentRoute.Points.Count));
+                    if (_settings.CurrentRoute.Points.Count > 0) SetNavEditStatus($"Cleared {_settings.CurrentRoute.Points.Count} steps.");
                     _settings.CurrentRoute.Points.Clear();
                     _settings.ActiveNavIndex = 0;
                     _navigationUi.TryAutoSaveNav();

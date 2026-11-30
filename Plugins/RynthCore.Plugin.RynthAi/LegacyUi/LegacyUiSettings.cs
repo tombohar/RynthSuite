@@ -1384,6 +1384,23 @@ public sealed class NavBridgePoint
     public double NS     { get; set; }
     public double EW     { get; set; }
     public double Z      { get; set; }
+    // The new Nav panel (2026-11-29) shows each step as a label and a detail, and edits Jump steps.
+    /// <summary>Portal, Vendor and NPC steps: the object's name. Recall: the spell's name. Empty otherwise.</summary>
+    public string Name   { get; set; } = string.Empty;
+    /// <summary>Pause steps: how long, in seconds.</summary>
+    public double Seconds { get; set; }
+    /// <summary>Jump steps: the facing (degrees, 0 north), the hold (0-1000 ms, the power) and a walking jump.</summary>
+    public double Heading { get; set; }
+    public double Ms      { get; set; }
+    public bool   Shift   { get; set; }
+}
+
+/// <summary>A player near the character, for the Nav panel's Follow tab (2026-11-29).</summary>
+public sealed class NavBridgeNearby
+{
+    public string Name { get; set; } = string.Empty;
+    public double Dist { get; set; }                  // yd from the character
+    public string Tag  { get; set; } = string.Empty;  // "Leader", "Fellow" or ""
 }
 
 public sealed class NavBridgePayload
@@ -1416,6 +1433,45 @@ public sealed class NavBridgePayload
     /// 0 / empty when there are none; an engine that predates them ignores both.</summary>
     public int               StrayNavCount    { get; set; }
     public string            StrayNavText     { get; set; } = string.Empty;
+
+    // ── The new Nav panel (2026-11-29): its Route, Follow, Patrol and Hunt tabs. An engine that
+    //    predates it ignores all of these; the plugin fills the mode fields (NavPanelState). ──
+    /// <summary>What is moving the character now: "route", "follow", "patrol", "hunt", or "" (nothing).</summary>
+    public string            Mode             { get; set; } = string.Empty;
+    /// <summary>yd from the character to the step nav walks to next; -1 when unknown.</summary>
+    public double            ActiveDist       { get; set; } = -1;
+    /// <summary>Where the character stands (nav coordinates), for each step's distance; HereKnown false when unknown.</summary>
+    public bool              HereKnown        { get; set; }
+    public double            HereNS           { get; set; }
+    public double            HereEW           { get; set; }
+    /// <summary>Steps the last delete or clear took out that Undo (undoDelete) can put back; 0 when none.</summary>
+    public int               UndoCount        { get; set; }
+    /// <summary>Follow is on (FollowMode), and who: 1 the fellowship leader, 2 someone by name.</summary>
+    public bool              FollowOn         { get; set; }
+    public int               FollowWho        { get; set; }
+    /// <summary>The name of whoever Follow follows (empty: no one yet), and yd to them (-1 unknown).</summary>
+    public string            FollowName       { get; set; } = string.Empty;
+    public double            FollowDist       { get; set; } = -1;
+    /// <summary>The fellowship leader's name (empty: no fellowship, or the character leads it), and yd to them.</summary>
+    public string            LeaderName       { get; set; } = string.Empty;
+    public double            LeaderDist       { get; set; } = -1;
+    /// <summary>The player selected in the game now (empty: none, or not a player), and yd to them.</summary>
+    public string            SelectedName     { get; set; } = string.Empty;
+    public double            SelectedDist     { get; set; } = -1;
+    /// <summary>Players nearby, nearest first (a few).</summary>
+    public List<NavBridgeNearby> Nearby       { get; set; } = new();
+    /// <summary>In a dungeon now, and the patrol's dungeon ("dungeon 0x0083"); the patrol is on (laid, maybe paused).</summary>
+    public bool              InDungeon        { get; set; }
+    public string            PlaceName        { get; set; } = string.Empty;
+    public bool              PatrolOn         { get; set; }
+    /// <summary>The Hunt tab: false in builds without the hunt in its panels (public releases), and the tab hides.</summary>
+    public bool              HuntAvailable    { get; set; }
+    public bool              HuntOn           { get; set; }
+    /// <summary>The monster the hunt walks to (empty: none yet) and yd to it, and the hunt's last note.</summary>
+    public string            HuntTarget       { get; set; } = string.Empty;
+    public double            HuntTargetDist   { get; set; } = -1;
+    public string            HuntNote         { get; set; } = string.Empty;
+    public bool              HuntKeepAfterDeath { get; set; }
 }
 
 /// <summary>One-shot command sent from the Avalonia NavPanel to the plugin.</summary>
@@ -1438,6 +1494,9 @@ public sealed class NavCommand
     public double Seconds   { get; set; }                   // addPause
     public double Yards     { get; set; }                   // simplifyRoute tolerance
     public bool   Reverse   { get; set; }                   // trailToRoute: backtrack (walk the trail in reverse)
+    public double Heading   { get; set; } = -1;             // addJump / setJump / tryJump: degrees (-1: the way you face)
+    public double Ms        { get; set; } = -1;             // addJump / setJump / tryJump: hold 0-1000 (-1: 300)
+    public bool   Shift     { get; set; }                   // addJump / setJump / tryJump: a walking jump
 }
 
 /// <summary>Bridge payload for the engine-side Avalonia SettingsPanel.</summary>

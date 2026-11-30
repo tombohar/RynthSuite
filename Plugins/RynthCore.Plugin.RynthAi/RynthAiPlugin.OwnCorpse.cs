@@ -208,8 +208,8 @@ public sealed partial class RynthAiPlugin
         if (_busyCount > 0 && _lastLootActionAt != 0 && now - _lastLootActionAt < OwnCorpseBusyWaitMs)
             return;
 
-        // A full main pack: one item goes to a side pack first (the client loots only into the main pack).
-        if (HoldForLootRoom(next.Id, string.IsNullOrWhiteSpace(next.Name) ? $"0x{(uint)next.Id:X8}" : next.Name))
+        // A cram or stack move still out: the client would drop this pickup.
+        if (HoldForItemMove(next.Id, string.IsNullOrWhiteSpace(next.Name) ? $"0x{(uint)next.Id:X8}" : next.Name))
             return;
 
         // Still animating: right after a pickup's answer that is its Return, and ACE queues one

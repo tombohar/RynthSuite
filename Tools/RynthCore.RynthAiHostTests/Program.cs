@@ -199,6 +199,7 @@ internal static class Program
         DamageRowsTests.Register(runner);
         ShieldFacingTests.Register(runner);
         NavMapEditTests.Register(runner);
+        NavPanelTests.Register(runner);
         LootSpeedTests.Register(runner);
         MeleeStallTests.Register(runner);
         NativeAttackTests.Register(runner);

@@ -562,11 +562,11 @@ public sealed partial class RynthAiPlugin
         public string? HoldReason() => _p.ItemToolHoldReason(yieldToLooter: true);
 
         /// <summary>
-        /// No room for the chest's loot anywhere. Since 2026-11-28 the looter makes room itself when
-        /// only the main pack is full (one item goes to a side pack, then the pickup: HoldForLootRoom),
-        /// so a full main pack alone holds no key any more (it stopped with room left in the side
-        /// packs). Held: the main pack full and no side
-        /// pack with a free slot, or fewer free slots in all packs than the looter keeps for weapon
+        /// No room for the chest's loot anywhere. With the main pack full the looter puts the loot
+        /// straight into a side pack (the raw move, FindLootDestination; 2026-11-30), so a full main
+        /// pack alone holds no key (it stopped with room left in the side packs). Held: the main pack
+        /// full and no side pack with a free slot (or an engine with no raw move), or fewer free slots
+        /// in all packs than the looter keeps for weapon
         /// swaps (it would leave everything).
         /// </summary>
         public string? NoRoomReason()
@@ -582,7 +582,7 @@ public sealed partial class RynthAiPlugin
                     return $"{total} free slot(s) left in all your packs (looting keeps {WorldObjectCache.LootReserveFreeSlots} free for weapon swaps); sell, salvage or drop something";
                 int mainFree = WorldObjectCache.MainPackFreeSlots(inv, playerId, Host);
                 if (mainFree > 0) return null;
-                if (Host.HasMoveItemExternal && WorldObjectCache.SidePackHasRoom(inv, playerId, Host)) return null;   // the looter moves one item to a side pack, then picks up
+                if (Host.HasPutItemInContainer && WorldObjectCache.SidePackHasRoom(inv, playerId, Host)) return null;   // the looter puts it straight into a side pack
                 return "the main pack is full and no side pack has a free slot; sell, salvage or drop something";
             }
             catch { return null; }

@@ -249,6 +249,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _dashboard = new LegacyDashboardRenderer(Host);
         _killClock.MacroRunning = () => _dashboard?.Settings.IsMacroRunning == true;
         _dashboard.KillClock = _killClock;
+        _dashboard.NavPanelState = FillNavPanelState;   // the Nav panel's mode tabs (RynthAiPlugin.NavPanel.cs)
         // Every use goes through Host.UseFor (Plugins/Shared/UseAudit.cs): one log line
         // each, and no automatic door/corpse use while the macro is off.
         RynthCore.Plugin.Shared.UseAudit.Reset("RynthAi", () => _dashboard?.Settings.IsMacroRunning == true);
