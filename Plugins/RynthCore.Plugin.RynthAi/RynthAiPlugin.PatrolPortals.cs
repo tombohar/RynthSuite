@@ -34,16 +34,38 @@ public sealed partial class RynthAiPlugin
         return DungeonPathfinder.PortalKeepOutRadius(cut);
     }
 
+    // ── Portals out of sight are still there (2026-11-29) ─────────────────────
+    // Lugian Excavations (0x02E7) has two Drift Network portals ~500 m apart. The client is sent a dungeon's objects in
+    // sight and forgets them 25 s after they're out of it, so the patrol, laid round the portals the client knew, came round
+    // to one, saw it "come into view", laid itself again round it alone (the other forgotten by then), and on the far side
+    // the other one "came into view" in turn: laid again every 6-14 minutes all session (47 and 67 points by turns), each
+    // time starting over across the dungeon. The portals seen in the dungeon are remembered until the character leaves it;
+    // one the client hasn't got for 5 s while the character sees its cell is gone (a summoned one) and forgotten.
+
+    /// <summary>A remembered portal whose cell the character sees, this close (flat), that the client hasn't got ...</summary>
+    private const double PatrolPortalGoneMeters = 60.0;
+    /// <summary>... for this long (the server's create can lag a step into sight) is gone.</summary>
+    private const long PatrolPortalGoneMs = 5000;
+
+    /// <summary>The portals seen in dungeon <see cref="_seenPortalsLb"/>, by id: where they stand.</summary>
+    private readonly Dictionary<uint, PatrolPortal> _seenPortals = new();
+    private readonly Dictionary<uint, long> _portalMissingSince = new();
+    private uint _seenPortalsLb = uint.MaxValue;
+    /// <summary>The clock the gone test reads (ms; tests set it).</summary>
+    internal static Func<long> PortalClock = static () => Environment.TickCount64;
+
     /// <summary>
-    /// Every portal the client knows in dungeon landblock <paramref name="landblock"/> (static and
+    /// Every portal in dungeon landblock <paramref name="landblock"/> the client knows (static and
     /// summoned: object class Portal, or an unclassified object whose item type says portal), with
-    /// its world position and cell, sorted by id.
+    /// its world position and cell, and those seen there before that are out of sight now, sorted by id.
     /// </summary>
     private List<PatrolPortal> PatrolPortalsIn(uint landblock)
     {
         var list = new List<PatrolPortal>();
         if (_objectCache == null || !Host.HasGetObjectPosition) return list;
+        if (_seenPortalsLb != landblock) { _seenPortals.Clear(); _portalMissingSince.Clear(); _seenPortalsLb = landblock; }
         double radius = PatrolPortalRadius();
+        var live = new HashSet<uint>();
         foreach (var wo in _objectCache.GetLandscapeObjects())
         {
             uint uid = unchecked((uint)wo.Id);
@@ -52,15 +74,70 @@ public sealed partial class RynthAiPlugin
             if (!portal) continue;
             if (!Host.TryGetObjectPosition(uid, out uint cell, out float x, out float y, out float z) || cell == 0) continue;
             if ((cell >> 16) != landblock || (cell & 0xFFFF) < 0x0100) continue;
-            list.Add(new PatrolPortal
+            var p = new PatrolPortal
             {
                 Id = uid, Name = wo.Name ?? "", Cell = cell,
                 X = ((cell >> 24) & 0xFF) * 192.0 + x, Y = ((cell >> 16) & 0xFF) * 192.0 + y, Z = z,
                 Radius = radius,
-            });
+            };
+            list.Add(p);
+            live.Add(uid);
+            _seenPortals[uid] = new PatrolPortal { Id = p.Id, Name = p.Name, Cell = p.Cell, X = p.X, Y = p.Y, Z = p.Z };
+        }
+
+        foreach (uint id in live) _portalMissingSince.Remove(id);
+        if (_seenPortals.Count > live.Count)
+        {
+            long now = PortalClock();
+            List<uint>? gone = null;
+            foreach (var (id, s) in _seenPortals)
+            {
+                if (live.Contains(id)) continue;
+                if (PortalShouldBeKnown(landblock, s))
+                {
+                    if (!_portalMissingSince.TryGetValue(id, out long since)) _portalMissingSince[id] = since = now;
+                    if (now - since >= PatrolPortalGoneMs) { (gone ??= new List<uint>()).Add(id); continue; }
+                }
+                else _portalMissingSince.Remove(id);
+                // A fresh copy each time: the patrol build fills in a portal's cell and radius.
+                list.Add(new PatrolPortal { Id = s.Id, Name = s.Name, Cell = s.Cell, X = s.X, Y = s.Y, Z = s.Z, Radius = radius });
+            }
+            if (gone != null)
+                foreach (uint id in gone)
+                {
+                    var s = _seenPortals[id];
+                    _seenPortals.Remove(id);
+                    _portalMissingSince.Remove(id);
+                    Host.Log($"[RynthAi] Dungeon portals: 0x{id:X8} '{s.Name}' at ({s.X:F1},{s.Y:F1},{s.Z:F1}) isn't there any more (its cell is in sight): forgotten");
+                }
         }
         list.Sort((a, b) => a.Id.CompareTo(b.Id));
         return list;
+    }
+
+    /// <summary>
+    /// The client would have portal <paramref name="s"/> if it were there: the character stands in its cell or in one that
+    /// sees it (cell.dat's visible cells: what the server sends, ACE ObjectMaint), within PatrolPortalGoneMeters (flat).
+    /// False where that can't be told (no map, no visible-cell lists, out of the dungeon).
+    /// </summary>
+    private bool PortalShouldBeKnown(uint landblock, PatrolPortal s)
+    {
+        if (s.Cell == 0 || !Host.HasGetPlayerPose
+            || !Host.TryGetPlayerPose(out uint pc, out float plx, out float ply, out _, out _, out _, out _, out _)
+            || (pc >> 16) != landblock || (pc & 0xFFFF) < 0x0100)
+            return false;
+        double dx = s.X - (((pc >> 24) & 0xFF) * 192.0 + plx), dy = s.Y - (((pc >> 16) & 0xFF) * 192.0 + ply);
+        if (dx * dx + dy * dy > PatrolPortalGoneMeters * PatrolPortalGoneMeters) return false;
+        if (pc == s.Cell) return true;
+        Dictionary<uint, DungeonNavNode>? graph;
+        try
+        {
+            var map = DungeonMapOverride?.Invoke(landblock);
+            var cellDat = DungeonMapOverride == null ? _raycast?.GeometryLoader.CellDat : null;
+            graph = map?.Graph ?? (cellDat is { IsLoaded: true } ? DungeonPathfinder.GetGraph(landblock, cellDat) : null);
+        }
+        catch { return false; }
+        return graph != null && graph.TryGetValue(pc, out var n) && n.Visible != null && Array.IndexOf(n.Visible, s.Cell) >= 0;
     }
 
     /// <summary>

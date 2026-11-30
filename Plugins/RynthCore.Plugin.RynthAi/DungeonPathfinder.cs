@@ -40,6 +40,13 @@ internal sealed class DungeonNavNode
     public double     NS, EW;
     public float      Z;
     public List<uint> Neighbors = new(); // portal-connected cells only
+    /// <summary>
+    /// The cells seen from this one (cell.dat's visible-cell list, full cell ids; this one not in it), null when
+    /// not read (a hand-built graph). Never walking adjacency: it is what the server sends the client from
+    /// (ACE ObjectMaint.GetVisibleObjects: an indoor cell's objects and its visible cells' objects), so an
+    /// object in one of these cells is known to the client (a patrol's remembered portals, PortalShouldBeKnown).
+    /// </summary>
+    public uint[]? Visible;
 }
 
 internal static partial class DungeonPathfinder
@@ -174,6 +181,22 @@ internal static partial class DungeonPathfinder
                         neighbors.Add(nid);
                 }
 
+                // The visible-cell list (ushort low words), right after the portal records: what the server sends the
+                // client from this cell (DungeonNavNode.Visible). Not adjacency: kept apart from Neighbors.
+                uint[]? visible = null;
+                if (ms.Position + numVisibleCells * 2L <= ms.Length)
+                {
+                    var vis = new List<uint>(numVisibleCells);
+                    for (int i = 0; i < numVisibleCells; i++)
+                    {
+                        ushort lo = reader.ReadUInt16();
+                        if (lo < 0x0100 || lo > 0xFFFD) continue;
+                        uint vid = (landblockKey << 16) | lo;
+                        if (vid != cellId) vis.Add(vid);
+                    }
+                    visible = vis.ToArray();
+                }
+
                 // worldX = lbX × 192 + posX  →  EW = (worldX/24 − 1019.5) / 10
                 double ew = ((posX + gx) / 24.0 - 1019.5) / 10.0;
                 double ns = ((posY + gy) / 24.0 - 1019.5) / 10.0;
@@ -184,7 +207,8 @@ internal static partial class DungeonPathfinder
                     NS        = ns,
                     EW        = ew,
                     Z         = posZ,
-                    Neighbors = neighbors
+                    Neighbors = neighbors,
+                    Visible   = visible,
                 };
             }
             catch { /* malformed cell — skip */ }

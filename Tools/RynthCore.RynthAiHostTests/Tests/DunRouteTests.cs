@@ -51,6 +51,7 @@ internal static class DunRouteTests
         r.Add("dun routes: plugin: the patrol save asks the server policy as dunnav-patrol does; dunroute isn't refused", PluginPatrolPolicy);
         r.Add("dun routes: plugin: interface jobs run on the tick, wait out portal space, give up after 30 s, answer JSON", PluginJobs);
         r.Add("dun routes: plugin: where lists the portals with distances and the exit; arrival is where the character landed", PluginWhere);
+        r.Add("dun routes (11-29): plugin: a portal the client forgot (out of sight) is still kept out of, and its coming back rebuilds nothing; one gone from its own cell for 5 s is forgotten", PluginPortalsRemembered);
         r.Add("dun routes: Tiny Hive 0x0289 on the real dats: a route to the Surface Portal and to the far end (if the dats are here)", TinyHiveRealDats);
         r.Add("dun doorways: the doorway flags survive save and reload (NavProfiles\\.rynthai-routes.json); the .nav stays VTank's", DoorwaysSurviveReload);
         r.Add("dun doorways: an edited file gets no flags (one log line); a nav the route maker didn't write is never touched", DoorwaysEditedFile);
@@ -932,6 +933,57 @@ internal static class DunRouteTests
 
         said = rig.Typed("/ra dunroute info Hive patrol");
         Check.True(said[0].Contains("circular") && said[0].Contains("made for this dungeon: yes"), "info on the saved patrol: " + Show(said));
+    }
+
+    private static void PluginPortalsRemembered()
+    {
+        // 2026-11-29 Lugian Excavations (0x02E7): two portals ~500 m apart, the client forgetting each out of sight, the
+        // patrol laid again round whichever "came into view", the other forgotten: every 6-14 minutes all session.
+        var rig = new Rig("NavProfiles-portalmem");
+        long clock = 1_000_000;
+        RynthAiPlugin.PortalClock = () => clock;
+        try
+        {
+            List<PatrolPortal> Known() => (List<PatrolPortal>)rig.Call("PatrolPortalsIn", Lb)!;
+            Check.Eq(Known().Count, 2, "both portals known");
+
+            // Out of sight: the client forgets the Surface Portal. It is still there.
+            rig.Cache.OnDeleteObject(SurfaceId); rig.Cache.Tick();
+            var later = Known();
+            Check.Eq(later.Count, 2, "the one the client forgot is still kept out of");
+            var s = later.First(p => p.Id == SurfaceId);
+            Check.True(Math.Abs(s.X - (Ox + 15)) < 0.01 && Math.Abs(s.Y - (Oy + 52)) < 0.01 && s.Cell == rig.D.Nook && s.Name == "Surface Portal",
+                       $"where it stood, by name ({s.X - Ox:F1}, {s.Y - Oy:F1}) cell {s.Cell:X8}");
+            s.Radius = 99;   // a build fills these in on its copy
+            Check.True(Known().First(p => p.Id == SurfaceId).Radius < 99, "a fresh copy each time");
+
+            // The patrol built round both: the Surface Portal coming back into view lays nothing again.
+            rig.Call("MarkPatrolPortals", Known());
+            rig.Cache.OnCreateObject(SurfaceId); rig.Cache.Tick();
+            rig.Set("_dunPatrolLandblock", Lb);
+            rig.Set("_dunPatrolPortalCheckAt", 0L);
+            Check.False((bool)rig.Call("PatrolPortalAppeared")!, "it coming back into view rebuilds nothing");
+            Check.Eq(FakeHost.Logs.Count(l => l.Contains("came into view")), 0, "no 'came into view'");
+
+            // A portal really gone (a summoned one): in its own cell without the client having it, kept 5 s, then forgotten.
+            rig.Cache.OnDeleteObject(SurfaceId); rig.Cache.Tick();
+            rig.At(15, 50, rig.D.Nook);
+            Check.True(Known().Any(p => p.Id == SurfaceId), "in its cell: kept at first (the server's create can lag)");
+            clock += 4000;
+            Check.True(Known().Any(p => p.Id == SurfaceId), "kept after 4 s");
+            clock += 1000;
+            var gone = Known();
+            Check.False(gone.Any(p => p.Id == SurfaceId), "forgotten after 5 s");
+            Check.Eq(gone.Count, 1, "the other portal stays");
+            Check.Eq(FakeHost.Logs.Count(l => l.Contains("isn't there any more")), 1, "said once in the log");
+
+            // Far from it (not its cell) a forgotten-by-the-client portal is never taken for gone.
+            rig.At(15, 15, rig.D.Start);
+            rig.Cache.OnDeleteObject(DepthsId); rig.Cache.Tick();
+            clock += 60_000;
+            Check.True(Known().Any(p => p.Id == DepthsId), "the Depths portal, out of sight from the start, is kept");
+        }
+        finally { RynthAiPlugin.PortalClock = static () => Environment.TickCount64; }
     }
 
     private static void PluginPatrolPolicy()

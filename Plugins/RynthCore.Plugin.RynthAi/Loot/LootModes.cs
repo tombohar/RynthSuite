@@ -66,6 +66,9 @@ internal static class RareItems
     public const uint IconUnderlayKey = 52;
     public const uint RareUnderlay = 23308;   // 0x5B0C, the low 24 bits of 0x06005B0C
 
+    /// <summary>The rule label of a rare in Profile mode: kept ahead of the loot profile (ClassifyLootItem).</summary>
+    public const string AlwaysKeptRule = "Rare (always kept)";
+
     /// <summary>True for a rare; <paramref name="how"/> says which mark showed it.</summary>
     public static bool IsRare(RynthCoreHost host, WorldObject item, out string how)
     {

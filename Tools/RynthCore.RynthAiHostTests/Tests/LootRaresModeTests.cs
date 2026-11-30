@@ -44,8 +44,10 @@ internal static class LootRaresModeTests
     {
         r.Add("loot rares mode: the rares and a needed mana stone are looted; the OD crossbow LootSnob keeps and the gold salvage are not", RaresModeCorpse);
         r.Add("loot rares mode: a mana stone at the keep count is left (not needed), and the corpse's end line says the mode", StoneNotNeeded);
-        r.Add("loot rares mode: profile mode is unchanged (crossbow kept, helm salvaged, stone kept, the rares left)", ProfileModeUnchanged);
+        r.Add("loot rares mode: profile mode keeps its rules (crossbow kept, helm salvaged, stone kept) and, since 11-29, the rares no LootSnob rule takes", ProfileModeUnchanged);
         r.Add("loot rares mode: a rare needs no ID (rare icon) or is known by its RareId; Mana Tap takes nothing", NoIdNoTap);
+        r.Add("rare left (11-29): a rare that won't move keeps its corpse from being marked done - set aside and looted again 3 times, each said in chat, then a line names it to take by hand", RareLeftSetAside);
+        r.Add("rare left (11-29): a corpse with a rare is claimed ahead of a nearer one, and its rare is picked up first", RareCorpseAndRareFirst);
         r.Add("loot rares mode: the loot details line names the reason (rare, mana stone (needed))", DetailsLineNamesReason);
         r.Add("loot rares mode: the setting round trip (profile file, profile switch, engine face, meta LootMode)", SettingRoundTrip);
         r.Add("loot rares mode: /ra loot mode replies with the mode, or why not and the usage; /ra loot why gives the mode's verdict", Commands);
@@ -65,9 +67,13 @@ internal static class LootRaresModeTests
         finally { RynthAiPlugin.CorpseClock = old; }
     }
 
+    /// <summary>Moves the server never lands (the item stays on the corpse).</summary>
+    private static readonly HashSet<uint> NeverLands = new();
+
     private static void World(bool stoneInPack)
     {
         FakeHost.Reset();
+        NeverLands.Clear();
         FakeHost.SalvageCalls = true;        // UseObject + MoveItemExternal
         FakeHost.WeaponCalls = true;         // RequestId, HasAppraisalData
         FakeHost.CloseContainerCalls = true; // CloseContainer + GetGroundContainerId
@@ -170,7 +176,8 @@ internal static class LootRaresModeTests
             while (_seenMoves < FakeHost.ExternalMoves.Count)
             {
                 var m = FakeHost.ExternalMoves[_seenMoves++];
-                FakeHost.Containers[m.Id] = m.Target;
+                if (!NeverLands.Contains(m.Id))
+                    FakeHost.Containers[m.Id] = m.Target;
             }
         }
 
@@ -286,7 +293,10 @@ internal static class LootRaresModeTests
         Check.True(Said("Loot rule: Helm -> [Salvage] (Salv) Gold"), "for LootSnob's (Salv) Gold");
         Check.True(Moved(Stone), "the mana stone is kept by the built-in stone rule");
         Check.True(Said("Loot rule: Mana Stone -> [Keep] ManaStone (Consumable, 1/5)"), "under its old label");
-        Check.False(Moved(RareGem), "the rare gem: no LootSnob rule takes it, so profile mode leaves it, as before");
+        // 2026-11-29 (no rare may be left on a corpse): a rare is always kept, ahead of the profile.
+        Check.True(Moved(RareGem), "the rare gem: no LootSnob rule takes it, but a rare is always kept");
+        Check.True(Moved(RareRing), "the rare ring (RareId) too");
+        Check.True(Said("Loot rule: Pearl of Spirit Drinking -> [Keep] Rare (always kept)"), "under its own label");
         Check.False(Said("Rares mode"), "nothing says rares mode");
     });
 
@@ -315,13 +325,104 @@ internal static class LootRaresModeTests
         Check.True(stone.Taken && stone.Rule == LootModes.StoneRule, $"the stone: 1 in the pack, keep count 5: [{stone.Action}] {stone.Rule}");
         Check.True(stone.BuiltIn.StartsWith("a needed mana stone, 1 of 5 kept", StringComparison.Ordinal), stone.BuiltIn);
 
-        // Profile mode, same world: no LootSnob rule takes the 4,000-mana ring, so Mana Tap does.
+        // Profile mode, same world: no LootSnob rule takes the 4,000-mana ring. As a rare it is kept, never
+        // drained (2026-11-29); the same ring without its RareId is a Mana Tap pickup, as before.
         FakeHost.Ints[(RareRing, 107)] = 4000;
         bot.S.LootMode = LootModes.Profile;
+        var kept = bot.Classify(RareRing);
+        Check.True(kept.Taken && kept.Action == "Keep" && kept.Rule == RareItems.AlwaysKeptRule, $"profile mode: the rare ring is kept, not drained: [{kept.Action}] {kept.Rule}");
+        Check.False((bool)bot.Call("ItemNeedsAppraisalForLoot", bot.Cache[unchecked((int)RareGem)]!)!, "profile mode: a rare with its rare icon asks for no ID");
+        FakeHost.Ints.Remove((RareRing, RareItems.RareIdKey));
         var tap = bot.Classify(RareRing);
-        Check.True(tap.Taken && tap.Action == "ManaTap", $"profile mode: Mana Tap as before: [{tap.Action}] {tap.Rule}");
+        Check.True(tap.Taken && tap.Action == "ManaTap", $"profile mode, not a rare: Mana Tap as before: [{tap.Action}] {tap.Rule}");
+        FakeHost.Ints[(RareRing, RareItems.RareIdKey)] = 30183;
         bot.S.LootMode = LootModes.Rares;
         Check.Eq(bot.Classify(RareRing).Action, "Keep", "rares mode: the same ring is kept as a rare, not drained");
+    });
+
+    /// <summary>Loots until the corpse is marked done or <paramref name="ms"/> passes, answering every open
+    /// (the server's ViewContents) and every close. Returns how many opens were sent.</summary>
+    private static int LootWithReopens(Bot bot, long ms, Action? eachTick = null)
+    {
+        int opens = 0, closes = 0;
+        long end = _now + ms;
+        while (_now < end && !bot.CorpseDone)
+        {
+            eachTick?.Invoke();
+            bot.Tick();
+            int closed = FakeHost.Closes.Count(c => c == Corpse);
+            if (closed > closes) { closes = closed; FakeHost.GroundContainer = 0; }
+            int used = FakeHost.Uses.Count(u => u == Corpse);
+            if (used > opens)
+            {
+                opens = used;
+                FakeHost.UseDone(0);
+                FakeHost.GroundContainer = Corpse;
+                bot.P.OnViewObjectContents(Corpse);
+                bot.P.OnUpdateObjectInventory(Corpse);
+            }
+        }
+        return opens;
+    }
+
+    // 2026-11-29: no rare may be left on a corpse. The gem's move is never answered, so every open
+    // ends with it still there.
+    private static void RareLeftSetAside() => Clocked(() =>
+    {
+        World(stoneInPack: false);
+        NeverLands.Add(RareGem);
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host, LootModes.Profile);
+        var ids = new List<uint> { Corpse };
+        ids.AddRange(OnCorpse);
+        bot.Create(ids.ToArray());
+
+        int opens = LootWithReopens(bot, 180_000);
+        const string Line = "[RynthAi] A rare is still on Corpse of Olthoi Swarm Drone: Pearl of Spirit Drinking.";
+        for (int t = 1; t <= RynthAiPlugin.RareLeftMaxRetries; t++)
+            Check.True(Said($"{Line} Looting it again in 5 s (try {t} of {RynthAiPlugin.RareLeftMaxRetries})."), $"try {t} is said ({ChatDump()})");
+        Check.True(Said($"{Line} Looted {RynthAiPlugin.RareLeftMaxRetries} more times and it stayed. Take it by hand."), "then the line to take it by hand");
+        Check.True(bot.CorpseDone, "the corpse is marked done only then");
+        Check.True(opens >= 1 + RynthAiPlugin.RareLeftMaxRetries, $"opened again for each try ({opens} opens)");
+        Check.True(Moved(RareRing) && Moved(Xbow), "the rest was looted on the first open");
+        Check.Eq(FakeHost.ExternalMoves.Count(m => m.Id == Xbow), 1, "and not taken again");
+
+        // The gem lands on a later open: no line to take it by hand, the corpse is done.
+        World(stoneInPack: false);
+        NeverLands.Add(RareGem);
+        bot = new Bot(FakeHost.Create(Player), LootModes.Profile);
+        bot.Create(ids.ToArray());
+        LootWithReopens(bot, 60_000, () => { if (Said($"{Line} Looting it again in 5 s (try 1 of")) NeverLands.Clear(); });
+        Check.True(FakeHost.Containers[RareGem] == Player, $"the gem is taken on a later open ({ChatDump()})");
+        Check.True(bot.CorpseDone, "and the corpse is done");
+        Check.False(Said("Take it by hand."), "and nothing says to take it by hand");
+    });
+
+    private static void RareCorpseAndRareFirst() => Clocked(() =>
+    {
+        // A nearer corpse with no rare, and ours (1 m) moved to 3 m with the rare line on it.
+        World(stoneInPack: false);
+        const uint Plain = 0x80267120;
+        FakeHost.Names[Plain] = "Corpse of Olthoi Swarm Drone";
+        FakeHost.ItemTypes[Plain] = ItemTypeContainer;
+        FakeHost.Strings[(Plain, LongDescKey)] = $"Killed by {Me}.";
+        FakeHost.NotAttackable.Add(Plain);
+        FakeHost.Positions[Plain] = (Me0.Cell, Me0.X + 1.0f, Me0.Y, Me0.Z);
+        FakeHost.Positions[Corpse] = (Me0.Cell, Me0.X + 3.0f, Me0.Y, Me0.Z);
+        FakeHost.Strings[(Corpse, LongDescKey)] = $"Killed by {Me}. This corpse generated a rare item!";
+        var bot = new Bot(FakeHost.Create(Player), LootModes.Profile);
+        var ids = new List<uint> { Corpse, Plain };
+        ids.AddRange(OnCorpse);
+        bot.Create(ids.ToArray());
+
+        object?[] args = { 30.0, null, null };
+        bool found = (bool)typeof(RynthAiPlugin).GetMethod("TryFindNearestCorpse", Any)!.Invoke(bot.P, args)!;
+        Check.True(found && ((WorldObject)args[1]!).Id == unchecked((int)Corpse), "the rare corpse is claimed though another is nearer");
+
+        LootWithReopens(bot, 30_000);
+        int first = FakeHost.ExternalMoves.FindIndex(m => m.Id == RareGem || m.Id == RareRing);
+        int other = FakeHost.ExternalMoves.FindIndex(m => m.Id == Xbow || m.Id == Helm || m.Id == Stone);
+        Check.True(first >= 0 && (other < 0 || first < other), $"a rare is the first pickup ({string.Join(",", FakeHost.ExternalMoves.Select(m => $"{m.Id:X8}"))})");
     });
 
     private static void DetailsLineNamesReason() => Clocked(() =>

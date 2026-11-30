@@ -94,6 +94,7 @@ internal static class ActionPacingTests
         r.Add("corpse id: an accepted request with no data is asked again after 3 s (not before), once per 3 s, at most 3 re-asks per corpse", CorpseIdReaskedWithoutData);
         r.Add("corpse id: Loot From All Corpses needs no killer name - the first request goes out, no re-ask ever follows; My Kills Only gives up after 3 re-asks, a new corpse starts over", CorpseIdAllCorpsesNoReask);
         r.Add("corpse id: two corpses in range, no data for either - only the targeted one re-asks; the other stays at one accepted request (a refused one is still retried)", CorpseIdOnlyCandidateReasks);
+        r.Add("corpse id (11-29): Loot Only Rare Corpses - an unclaimed corpse in loot range with no description re-asks (3 s, 3 re-asks at most) and opens once the rare line lands; one out of range asks once, and again when the bot comes within range", CorpseIdRareOnlyWaitingReasks);
         r.Add("corpse id: 20 uncached corpses, a refusal window, then accept - at most 2 requests in the first accepted tick, the target among them; refused retries are 250 ms apart", CorpseIdBurstCapped);
         r.Add("corpse id: the open container is a candidate and re-asks; delete and the >200 prune clear every id map", CorpseIdOpenContainerAndCleanup);
         r.Add("pacing (vitals): a heal waits for an unanswered corpse use's answer, then goes at once; the emergency stance settle is unchanged", HealLatencyKept);
@@ -1067,6 +1068,52 @@ internal static class ActionPacingTests
         bot.Set("_targetCorpseId", unchecked((int)CorpseB));
         _t += 3_000; Both();
         Check.Eq(Asked(CorpseB), 2, "once it becomes the candidate it re-asks");
+    });
+
+    // Loot Only Rare Corpses never claims a corpse before its description says "This corpse generated a
+    // rare item!", so no waiting corpse is the target and the target's re-asks never reached one: an
+    // accepted request the engine dropped (stale, around a portal) left a rare corpse closed for good.
+    private static void CorpseIdRareOnlyWaitingReasks() => Paced(() =>
+    {
+        LootWorld();
+        FakeHost.Strings.Remove((Corpse, LongDescKey));
+        FakeHost.Strings.Remove((CorpseB, LongDescKey));
+        FakeHost.Positions[CorpseB] = (Me0.Cell, Me0.X + 60f, Me0.Y, Me0.Z);   // far past the 10 yd approach range
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host);
+        bot.S.LootOnlyRareCorpses = true;
+        var cache = bot.Get<WorldObjectCache>("_objectCache");
+        var near = cache[unchecked((int)Corpse)]!;
+        var far = cache[unchecked((int)CorpseB)]!;
+        int Asked(uint id) => FakeHost.IdRequests.Count(i => i == id);
+        bool Loots(WorldObject o)
+        {
+            object d = bot.Call("EvaluateCorpseLootDecision", o)!;
+            return (bool)d.GetType().GetProperty("ShouldLoot")!.GetValue(d)!;
+        }
+        void Both() { Loots(near); Loots(far); }
+
+        Check.Eq(bot.Get<int>("_targetCorpseId"), 0, "nothing is claimed");
+        Check.False(Loots(near), "no description yet: the corpse waits, closed");
+        Loots(far);
+        Check.Eq(Asked(Corpse), 1, "t=0: the first request goes out");
+        Check.Eq(Asked(CorpseB), 1, "the far corpse gets its first request too");
+        _t += 2_999; Both();
+        Check.Eq(Asked(Corpse), 1, "2.999 s, no answer: not yet");
+        _t += 1; Both();
+        Check.Eq(Asked(Corpse), 2, "3 s, no answer (the request was dropped): asked again, though it is not the target");
+        for (int i = 0; i < 6; i++) { _t += 3_000; Both(); }
+        Check.Eq(Asked(Corpse), 4, "three re-asks at most");
+        Check.Eq(Asked(CorpseB), 1, "out of loot range: one request only");
+
+        FakeHost.Positions[CorpseB] = (Me0.Cell, Me0.X + 1.5f, Me0.Y, Me0.Z);
+        _t += 3_000; Both();
+        Check.Eq(Asked(CorpseB), 2, "the bot came within range of it: asked again");
+
+        FakeHost.Strings[(Corpse, LongDescKey)] = $"Killed by {Me}. This corpse generated a rare item!";
+        Check.True(Loots(near), "the description arrived with the rare line: it opens");
+        FakeHost.Strings[(CorpseB, LongDescKey)] = $"Killed by {Me}.";
+        Check.False(Loots(far), "no rare line: it stays closed");
     });
     private static void CorpseIdBurstCapped() => Paced(() =>
     {

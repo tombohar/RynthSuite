@@ -3863,7 +3863,13 @@ public sealed partial class RynthAiPlugin
         // "patrol immediately runs into a wall on login" failure mode. (From where the character
         // walks out of a portal's circle to, when it stands in one.)
         // (The explore only looks a few points ahead: past those it would skip rooms, a loop comes round again.)
-        int startIdx = FindFirstLineOfSightWaypoint(route, losCell, losX, losY, losZ, explore != null ? ExploreSightLookahead : int.MaxValue, walkMap: geometry);
+        int startIdx = FindFirstLineOfSightWaypoint(route, losCell, losX, losY, losZ, explore != null ? ExploreSightLookahead : int.MaxValue,
+                                                    geometry, out bool noneInSight);
+        // Nothing of the lap in sight (a rebuild mid-dungeon, where the lap's [0] can be across the dungeon): the nearest
+        // waypoint on foot instead. Not the explore (a walk that ends: starting farther in skips rooms), not out of a
+        // hazard (its lead-in is [0]) or a portal's circle (the walk is from the walk-out spot, LeadPatrolPastPortals).
+        if (noneInSight && explore == null && !evacuate && walkOut == null)
+            startIdx = PatrolStartOnFoot(route, startIdx);
         // The way to that waypoint: out of a portal's circle first, round any portal in between.
         if (portals.Count > 0 && route.Points.Count > 0)
         {
@@ -4501,7 +4507,15 @@ public sealed partial class RynthAiPlugin
     private int FindFirstLineOfSightWaypoint(NavRouteParser route, uint playerCell,
                                              float playerLocalX, float playerLocalY, float playerZ,
                                              int lookahead = int.MaxValue, DungeonGeometry? walkMap = null)
+        => FindFirstLineOfSightWaypoint(route, playerCell, playerLocalX, playerLocalY, playerZ, lookahead, walkMap, out _);
+
+    /// <summary>The same; <paramref name="noneInSight"/> true when the waypoints were looked at and none was in sight (the
+    /// 0 returned is then only the first waypoint, wherever it is), false when one was or no look was possible.</summary>
+    private int FindFirstLineOfSightWaypoint(NavRouteParser route, uint playerCell,
+                                             float playerLocalX, float playerLocalY, float playerZ,
+                                             int lookahead, DungeonGeometry? walkMap, out bool noneInSight)
     {
+        noneInSight = false;
         if (route?.Points == null || route.Points.Count == 0) return 0;
         var geo = _raycast?.GeometryLoader;
         if (geo == null) return 0;
@@ -4542,6 +4556,41 @@ public sealed partial class RynthAiPlugin
             return i;
         }
 
+        noneInSight = true;
         return 0;
+    }
+
+    /// <summary>The waypoints PatrolStartOnFoot compares by the dungeon map's walk (the nearest by map distance), besides [0].</summary>
+    private const int PatrolStartWalkCandidates = 6;
+
+    /// <summary>
+    /// The dungeon patrol's start when none of its waypoints is in sight from the character: the nearest on foot (the
+    /// dungeon map's walk, NavRecoveryPlanner.WalkLengthYd) of the few nearest by map distance and <paramref name="fallback"/>.
+    /// 2026-11-29, Lugian Excavations (0x02E7): a portal coming into view laid the patrol again mid-dungeon, from the
+    /// character's room, but the lap's first waypoint was in a room 425 yd away across the dungeon (room 191; the
+    /// character in the 173-cell cave, which the lap crosses later, 18 m off). Nothing was in sight from the fight's end, so
+    /// it started at [0]: a long walk through every fight on the way, and the walls between. <paramref name="fallback"/>
+    /// when the map gives no walk to any of them.
+    /// </summary>
+    private int PatrolStartOnFoot(NavRouteParser route, int fallback)
+    {
+        if (_navPlanner == null || route.Points.Count == 0 || !Host.HasGetPlayerPose) return fallback;
+        if (!Host.TryGetPlayerPose(out uint cell, out float lx, out float ly, out _, out _, out _, out _, out _)
+            || !NavCoordinateHelper.TryConvertPoseToCoords(cell, lx, ly, out double ns, out double ew))
+            return fallback;
+        var planner = _navPlanner;
+        int best;
+        double walkYd;
+        try { best = NavigationEngine.NearestOnFoot(route, 0, false, fallback, ns, ew, planner.WalkLengthYd, out walkYd, PatrolStartWalkCandidates); }
+        catch (Exception ex)
+        {
+            Host.Log($"[RynthAi] DunNav-Patrol: the start on foot failed ({ex.Message}): starting at waypoint {fallback}");
+            return fallback;
+        }
+        if (best < 0 || best == fallback) return fallback;
+        var f = route.Points[fallback];
+        double fallbackYd = Math.Sqrt((f.NS - ns) * (f.NS - ns) + (f.EW - ew) * (f.EW - ew)) * 240.0;
+        Host.Log($"[RynthAi] DunNav-Patrol: no waypoint in sight from here: starting at the nearest on foot, waypoint {best} ({walkYd:F0} yd walk), not {fallback} ({fallbackYd:F0} yd off)");
+        return best;
     }
 }

@@ -490,7 +490,7 @@ internal static partial class DungeonPathfinder
             foreach (uint nb in n.Neighbors)
                 if (Closed(id, nb)) { touched = true; break; }
             if (!touched) { g[id] = n; continue; }
-            var copy = new DungeonNavNode { CellId = n.CellId, NS = n.NS, EW = n.EW, Z = n.Z };
+            var copy = new DungeonNavNode { CellId = n.CellId, NS = n.NS, EW = n.EW, Z = n.Z, Visible = n.Visible };
             foreach (uint nb in n.Neighbors) if (!Closed(id, nb)) copy.Neighbors.Add(nb);
             g[id] = copy;
         }
