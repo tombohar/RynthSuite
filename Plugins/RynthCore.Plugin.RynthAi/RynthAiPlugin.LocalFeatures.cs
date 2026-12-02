@@ -505,7 +505,7 @@ public sealed partial class RynthAiPlugin
         return Huds.SectionsManifest.Build(Huds.SectionsManifest.Views(), Huds.SectionsManifest.OwnSections,
             dashboard: DashboardWindowWanted, monsterStats: MonsterStatsWindowWanted, timedCommands: TimedCommandsWindowWanted,
             activeGear: ActiveGearWindowWanted, featureSearch: FeatureSearchWindowWanted, acMaps: AcMapsWindowWanted,
-            commandButtons: CommandButtonsWindowWanted, tradeShop: TradeShopWindowWanted);
+            commandButtons: CommandButtonsWindowWanted, tradeShop: TradeShopWindowWanted, dayNight: DayNightWindowWanted);
     }
     /// <summary>Chat Translate window in the dashboard colours (no-op while hidden).</summary>
     private void RenderTranslateWindow()

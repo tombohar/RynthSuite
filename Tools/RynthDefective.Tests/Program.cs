@@ -129,7 +129,7 @@ namespace RynthDefective.Tests
                 Run("day/night: day or night, the hour and the real seconds to dawn or dusk", ClockDayNight);
                 Run("day/night: the same as RynthAi's meta expressions, a countdown with no jumps", ClockMatchesRynthAi);
                 Run("day/night: the countdown text (23m, 4m 10s, 45s)", ClockCountdownText);
-                Run("day/night: the window's view and tooltip, /rdef daynight and its answers", ClockWindowAndCommand);
+                Run("day/night: /rdef daynight is parsed and hands over to RynthAi", ClockWindowAndCommand);
                 Run("appraisal: a weapon's lines (skill, damage, speed, bonuses, slayer, wield, workmanship, set, ratings)", AppraiseWeapon);
                 Run("appraisal: armor's protections and coverage, mana, spellcraft, the flags", AppraiseArmorAndMana);
                 Run("appraisal: a caster's bonuses", AppraiseCaster);

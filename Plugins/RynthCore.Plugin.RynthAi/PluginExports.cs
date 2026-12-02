@@ -172,6 +172,12 @@ public static unsafe class PluginExports
                 int drawn = plugin.RenderTimedCommands(popped, out want);
                 if (drawn != 1) return drawn;
             }
+            else if (name.SequenceEqual("window:daynight"u8))
+            {
+                // The Day/Night timer (RynthAiPlugin.DayNight.cs, was RynthDefective's): 1 drawn, 0 not ready, -2 failed.
+                int drawn = plugin.RenderDayNight(out want);
+                if (drawn != 1) return drawn;
+            }
             else if (name.SequenceEqual("window:commandbuttons"u8))
             {
                 // The Command Buttons window (RynthAiPlugin.CommandButtons.cs): 1 drawn, 0 not ready, -2 failed.

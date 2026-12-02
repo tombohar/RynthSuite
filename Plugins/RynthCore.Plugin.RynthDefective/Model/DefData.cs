@@ -121,7 +121,8 @@ internal sealed class DefSettings
     /// The Day/Night timer's dark box (2026-12-01: a clear background, so it takes no
     /// room of its own). Off (the default, and what a file from before reads as): the timer
     /// is drawn on a clear background, its sun or moon and text shadowed so they read over the radar,
-    /// the arrow or the world. On: the dark box as before. /rdef daynight clear | box.
+    /// the arrow or the world. On: the dark box as before. Unused since 2026-12-02: the timer is RynthAi's
+    /// (its own DayNightBox); kept so a settings file from before still loads.
     /// </summary>
     public bool DayNightBox;
     /// <summary>

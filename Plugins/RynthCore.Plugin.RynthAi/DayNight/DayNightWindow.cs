@@ -1,34 +1,35 @@
 // ============================================================================
-//  RynthDefective - Clock/DayNightWindow.cs
+//  RynthAi - DayNight/DayNightWindow.cs
 //  The Day/Night timer (2026-11-04, a request on 2026-11-01: a tiny window with
 //  the real minutes until the next day/night change): a sun or a moon, then
 //  "Night in 23m" / "Day in 4m 10s", and the hour's name when there's room.
 //  "—" until the player is in world (the clock can't be read before).
+//  In RynthAi since 2026-12-02 (it was RynthDefective's; R-20261202-122606-0b16 had no RynthDefective
+//  loaded, and players shouldn't need RynthDefective for this small piece).
 //  Plugins/Shared/DerethClock.cs has the math; RynthCore hosts the frameless
 //  window (plugin API v90) and remembers where it is.
 //
 //  A clear background by default (2026-12-01: no box, the sun or moon and the text shadowed, so it
-//  can sit on the radar or under the arrow without taking room); /rdef daynight box brings the
-//  dark box back (DefSettings.DayNightBox). While hovered a faint box shows where to grab it.
+//  can sit on the radar or under the arrow without taking room); /ra daynight box brings the
+//  dark box back (LegacyUiSettings.DayNightBox). While hovered a faint box shows where to grab it.
 //
 //    anywhere   drag to move; Ctrl+wheel: bigger or smaller (30-250%);
-//               right-click: hide it (/rdef daynight, the bar button, or
+//               right-click: hide it (/ra daynight, the bar button, or
 //               Settings > Interface > In The Retail Toolbar's Place show it again).
 //
-//  AC's render thread; reads the view the tick built (DayNightView) and counts
+//  AC's render thread; reads the view RynthAiPlugin.DayNight.cs built (DayNightView) and counts
 //  the seconds down from when it was read, so the seconds move every frame.
 // ============================================================================
 
 using System;
 using System.Numerics;
 using ImGuiNET;
-using RynthCore.Plugin.RynthDefective.ShortcutBar;
 using RynthCore.Plugin.Shared;
 using RynthCore.Plugin.Shared.RynthUi;
 using RynthCore.PluginSdk;
 using static RynthCore.Plugin.Shared.RynthUi.RynthUi;
 
-namespace RynthCore.Plugin.RynthDefective.Clock;
+namespace RynthCore.Plugin.RynthAi.DayNight;
 
 /// <summary>The clock as the tick read it; Ready = in world with a usable reading.</summary>
 internal sealed record DayNightView(bool Ready, DerethNow Now, long ReadAtMs)
@@ -110,8 +111,8 @@ internal sealed class DayNightWindow
         Vector2 at = origin + new Vector2(pad, pad);
         string icon = !v.Ready || v.Now.IsDay ? RynthIcons.Sun : HasGlyph(RynthIcons.Moon) ? RynthIcons.Moon : RynthIcons.Star;
         uint iconColor = !v.Ready ? faint : v.Now.IsDay ? SunColor : MoonColor;
-        if (!box) PanelButtonsWindow.DrawIcon(dl, icon, at + sh, new Vector2(Px(Mark), rowH), Px(13), ShadowColor);
-        PanelButtonsWindow.DrawIcon(dl, icon, at, new Vector2(Px(Mark), rowH), Px(13), iconColor);
+        if (!box) DrawIcon(dl, icon, at + sh, new Vector2(Px(Mark), rowH), Px(13), ShadowColor);
+        DrawIcon(dl, icon, at, new Vector2(Px(Mark), rowH), Px(13), iconColor);
 
         ImFontPtr nf = Font(RynthUiFont.NarrowBold11), sf = Font(RynthUiFont.Narrow9);
         float tx = at.X + Px(Mark) + Px(Gap), right = origin.X + width - pad;
@@ -157,12 +158,29 @@ internal sealed class DayNightWindow
     internal static string Tip(DayNightView v, double left)
     {
         const string help = "A Dereth day is 2 h 7 min of real time: 63.5 minutes of day, then 63.5 of night.\n"
-                            + "Drag to move; Ctrl+wheel: bigger or smaller; right-click: hide (/rdef daynight).\n"
-                            + "/rdef daynight box: the dark box; /rdef daynight clear: no background.";
+                            + "Drag to move; Ctrl+wheel: bigger or smaller; right-click: hide (/ra daynight).\n"
+                            + "/ra daynight box: the dark box; /ra daynight clear: no background.";
         if (!v.Ready) return "Day or night in Dereth, and the real minutes until it changes. Shown once you're in the world.\n" + help;
         TimeSpan t = TimeSpan.FromSeconds(Math.Ceiling(left));
         string until = t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min {t.Seconds} s" : $"{t.Seconds} s";
         return $"{(v.Now.IsDay ? "Day" : "Night")} now ({v.Now.HourName}). {v.Now.Next} comes at {v.Now.NextHourName}, in {until} of real time.\n" + help;
+    }
+
+    /// <summary>A Phosphor glyph centred in the box, <paramref name="px"/> across its em (from Ui18's bake).</summary>
+    private static unsafe void DrawIcon(ImDrawListPtr dl, string glyph, Vector2 min, Vector2 size, float px, uint color)
+    {
+        if (string.IsNullOrEmpty(glyph)) return;
+        ImFontPtr font = Font(RynthUiFont.Ui18);
+        if (font.NativePtr == null) return;
+        byte* g = (byte*)ImGuiNative.ImFont_FindGlyphNoFallback(font.NativePtr, glyph[0]);
+        if (g == null) return;
+        float advance = *(float*)(g + 4);
+        if (advance <= 0) return;
+        float* box = (float*)(g + 8);
+        float scale = px / advance;
+        Vector2 centre = new((box[0] + box[2]) * 0.5f * scale, (box[1] + box[3]) * 0.5f * scale);
+        Vector2 at = min + size * 0.5f - centre;
+        dl.AddText(font, font.FontSize * scale, new Vector2(MathF.Round(at.X), MathF.Round(at.Y)), color, glyph);
     }
 
     /// <summary>Whether the engine's atlas has <paramref name="glyph"/> (an icon baked after this engine was built isn't).</summary>

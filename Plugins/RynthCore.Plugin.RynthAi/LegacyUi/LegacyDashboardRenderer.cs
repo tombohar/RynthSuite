@@ -2338,6 +2338,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.CastBuffsOverItemBuffs   = tmp.CastBuffsOverItemBuffs;
         dst.FastBuffChain            = tmp.FastBuffChain;
         dst.SkipUnusableBuffs        = tmp.SkipUnusableBuffs;
+        dst.DayNightBox              = tmp.DayNightBox;
         dst.RecastDispelledInFight   = tmp.RecastDispelledInFight;
         dst.UseFellowshipBuffs       = tmp.UseFellowshipBuffs;
         dst.DisabledBuffs            = tmp.DisabledBuffs;

@@ -128,6 +128,12 @@ internal static class SectionsManifest
     public const string TradeShopTitle = RynthAiPlugin.TradeShopTitle, TradeShopSurface = RynthAiPlugin.TradeShopSurface;
 
     /// <summary>
+    /// The Day/Night timer (RynthAiPlugin.DayNight.cs; RynthDefective's until 2026-12-02): frameless, one row,
+    /// a bar button of its own as it had. The same title as before, so RynthCore keeps its place and size.
+    /// </summary>
+    public const string DayNightTitle = RynthAiPlugin.DayNightTitle, DayNightSurface = RynthAiPlugin.DayNightSurface;
+
+    /// <summary>
     /// The manifest JSON for <paramref name="views"/> (UTF-8 text, schema version 1), with the dashboard
     /// window when <paramref name="dashboard"/>, the Monster Stats window when <paramref name="monsterStats"/>,
     /// the Timed Commands window when <paramref name="timedCommands"/>, the Active Gear window when
@@ -137,14 +143,14 @@ internal static class SectionsManifest
     /// </summary>
     public static string Build(IReadOnlyList<View> views, IReadOnlyList<Section> sections, bool dashboard = false, bool monsterStats = false,
         bool timedCommands = false, bool activeGear = false, bool featureSearch = false, bool acMaps = false,
-        bool commandButtons = false, bool tradeShop = false)
+        bool commandButtons = false, bool tradeShop = false, bool dayNight = false)
     {
         using var stream = new MemoryStream(4096);
         using (var w = new Utf8JsonWriter(stream))
         {
             w.WriteStartObject();
             w.WriteNumber("version", 1);
-            bool windows = dashboard || monsterStats || timedCommands || activeGear || featureSearch || acMaps || commandButtons || tradeShop;
+            bool windows = dashboard || monsterStats || timedCommands || activeGear || featureSearch || acMaps || commandButtons || tradeShop || dayNight;
             if (windows)
                 w.WriteStartArray("windows");
             if (dashboard)
@@ -268,6 +274,24 @@ internal static class SectionsManifest
                 w.WriteNumber("minHeight", 240);
                 w.WriteBoolean("bar", false);
                 w.WriteBoolean("edgeToEdge", true);
+                w.WriteEndObject();
+            }
+            if (dayNight)
+            {
+                w.WriteStartObject();
+                w.WriteString("id", "daynight");
+                w.WriteString("title", DayNightTitle);
+                w.WriteString("surface", DayNightSurface);
+                w.WriteString("icon", RynthCore.Plugin.Shared.RynthUi.RynthIcons.Sun);
+                w.WriteNumber("width", 150);
+                w.WriteNumber("height", 26);
+                w.WriteNumber("minWidth", 70);
+                w.WriteNumber("minHeight", 20);
+                w.WriteBoolean("bar", true);
+                w.WriteBoolean("edgeToEdge", true);
+                w.WriteString("chrome", "none");
+                w.WriteBoolean("fitHeight", true);
+                w.WriteString("scale", "draw");
                 w.WriteEndObject();
             }
             if (windows)

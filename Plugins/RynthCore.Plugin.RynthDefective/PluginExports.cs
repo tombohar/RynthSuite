@@ -107,7 +107,6 @@ public static unsafe class PluginExports
             else if (name == RynthDefectivePlugin.SelectionSurface) result = plugin.RenderSelection(out wantH);
             else if (name == RynthDefectivePlugin.AppraisalSurface) result = plugin.RenderAppraisal(popped, out wantH);
             else if (name == RynthDefectivePlugin.CorpsesSurface) result = plugin.RenderCorpses(out wantH);
-            else if (name == RynthDefectivePlugin.DayNightSurface) result = plugin.RenderDayNight(out wantH);
             else if (RynthDefectivePlugin.TryExtraSurface(name, out int extra)) result = plugin.RenderExtraBar(extra, popped, out wantH);
             else return 0;
             if (result != 1) return result;

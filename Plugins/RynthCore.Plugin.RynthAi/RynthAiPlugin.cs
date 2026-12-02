@@ -1128,6 +1128,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "settingsprofile": if (int.TryParse(value, out int si)) dash.SelectProfileAtIndex(3, si); break;
             case "buffprofile":     if (int.TryParse(value, out int bi)) dash.SelectProfileAtIndex(4, bi); break;
             case "spells":          HandleSpellsCommand(value); break;   // dashboard Spells button: toggle|show|hide
+            case "daynight":        HandleDayNightCommand(new[] { "/ra", "daynight", value }); break;   // /rdef daynight hands over (2026-12-02)
             case LootWhyAction:     HandleLootWhyCommand(window: true); break;   // "Why this loot rule?" buttons
             case "forcerebuff":  dash.RequestForceRebuff(); break;
             case "cancelrebuff": dash.RequestCancelForceRebuff(); break;
@@ -4281,6 +4282,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "timed":        HandleTimedCommand(parts); break;          // RynthAiPlugin.TimedCommands.cs
             case "button":
             case "buttons":      HandleButtonsCommand(parts); break;        // RynthAiPlugin.CommandButtons.cs
+            case "daynight":     HandleDayNightCommand(parts); break;       // RynthAiPlugin.DayNight.cs (was /rdef daynight)
             case "find":         HandleFindCommand(parts); break;           // RynthAiPlugin.FeatureSearch.cs
             case "acmaps":       HandleAcMapsCommand(parts); break;         // RynthAiPlugin.AcMaps.cs
             case "aetheria":     HandleAetheriaCommand(parts); break;       // RynthAiPlugin.Aetheria.cs

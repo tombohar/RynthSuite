@@ -619,6 +619,12 @@ public sealed class LegacyUiSettings
     /// </summary>
     public bool SkipUnusableBuffs = true;
     /// <summary>
+    /// The Day/Night timer's dark box (RynthAiPlugin.DayNight.cs; RynthDefective's setting until 2026-12-02). Off (the
+    /// default): a clear background, its sun or moon and text shadowed so they read over the radar or the world.
+    /// On: the dark box. /ra daynight clear | box.
+    /// </summary>
+    public bool DayNightBox;
+    /// <summary>
     /// Buffing > Recast dispelled buffs in a fight (on by default; 2026-12-01: recasting dispels is
     /// an option). On: a buff a monster dispels is recast at once, fight or not, like any buff at Rebuff With.
     /// Off: in a fight a dispelled (gone) buff waits until no monster is within Monster Range; a buff at or

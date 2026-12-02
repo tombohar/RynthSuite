@@ -72,6 +72,8 @@
     <Compile Include="..\Shared\SafeImGui.cs" Link="Shared\SafeImGui.cs" />
     <!-- The engine's look for RynthAi's own windows (the instrument dashboard, 2026-10-21; RynthNet links them too). -->
     <Compile Include="..\Shared\RynthUi\RynthUi.cs" Link="Shared\RynthUi\RynthUi.cs" />
+    <!-- The Day/Night timer's clock math (DayNight/DayNightWindow.cs; RynthDefective's until 2026-12-02). -->
+    <Compile Include="..\Shared\DerethClock.cs" Link="Shared\DerethClock.cs" />
     <Compile Include="..\Shared\RynthUi\RynthIcons.cs" Link="Shared\RynthUi\RynthIcons.cs" />
     <!-- A server plugin's part of the Mini Remote (RynthServer.Hub) and RynthAi.Hub (what server plugins borrow). -->
     <Compile Include="..\Shared\RynthServerHubApi.cs" Link="Shared\RynthServerHubApi.cs" />
