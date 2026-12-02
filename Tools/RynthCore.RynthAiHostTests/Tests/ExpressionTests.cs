@@ -20,6 +20,7 @@ internal static class ExpressionTests
 
     public static void Register(Runner r)
     {
+        r.Add("expressions (R-20261201-211257-d2be, -4871): createlist[...] (UtilityBelt's name) makes a list; listcontains[...] == 0 is a number", LandblockListReports);
         r.Add("expr: safety - var files point at the scratch folder", VarPathsRedirected);
         r.Add("expr: arithmetic and precedence", Arithmetic);
         r.Add("expr: unary minus, negative and hex literals", UnaryAndLiterals);
@@ -1104,6 +1105,30 @@ internal static class ExpressionTests
     }
 
     // ── UtilityBelt reference audit ──────────────────────────────────────────
+
+    // R-20261201-211257-d2be / R-20261201-211007-4871 (Coldeve, a meta author): a landblock list made with
+    // UtilityBelt's createlist[...] and checked with listcontains[...] == 0.
+    private static void LandblockListReports()
+    {
+        var e = Engine();
+        Is(e, "setvar[lbs, createlist[2271412224,2271477760,2305163264]]", "[2271412224,2271477760,2305163264]");
+        Is(e, "listcount[getvar[lbs]]", "3");
+        Is(e, "listcontains[getvar[lbs], 2271477760]", "1");
+        Is(e, "listcontains[getvar[lbs], 2271477760] == 0", "0");
+        Is(e, "listcontains[getvar[lbs], 5] == 0", "1");
+        Is(e, "listcontains[getvar[lbs], 2271477760]==1", "1");
+        // The report's own line (getvar's ] in the wrong place): still a number, never the text back.
+        string r = e.Evaluate("listcontains[getvar[lbs, getplayerlandblock[]]] == 0");
+        Check.True(r == "0" || r == "1", "the report's line gives a number: '" + r + "'");
+        // As in game: the list never made (createlist unknown then), so the variable is empty or unset.
+        e.Evaluate("setvar[nosuch, nosuchfunction[1,2]]");   // set, to empty, as an unknown function left it
+        foreach (string line in new[] { "listcontains[getvar[nosuch, getplayerlandblock[]]] == 0", "listcontains[getvar[nosuch], getplayerlandblock[]] == 0",
+                                        "listcontains[getvar[nosuch, getplayerlandblock[]]]" })
+        {
+            string v = e.Evaluate(line);
+            Check.True(v == "0" || v == "1", $"'{line}' gives a number: '{v}'");
+        }
+    }
 
     private static void DocSemicolon()
     {

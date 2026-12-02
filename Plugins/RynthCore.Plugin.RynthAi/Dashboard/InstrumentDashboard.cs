@@ -1783,7 +1783,7 @@ internal sealed unsafe class InstrumentDashboard
 
     // The Loaded files drawer: label, picker, the Loot Editor and Spells buttons, and each row's
     // "..." key: that file's buttons (Save, Save As, New, Rename, Move to Deleted, Open folder).
-    private float FilesHeight() => 5 * Px(22) + 4 * Px(4);
+    private float FilesHeight() => 6 * Px(22) + 5 * Px(4);
 
     private float FilesBody(ImDrawListPtr dl, float x0, float y, float w)
     {
@@ -1801,7 +1801,9 @@ internal sealed unsafe class InstrumentDashboard
             "Loot Editor: the loot profile in use.", () => _d.Host.SetPanelOpen("Loot Editor", RynthPanelOpen.Toggle), f.LootMode) + Px(4);
         y = PickerRow(dl, x0, y, w, "META", f.MetaName, f.Metas, f.MetaIdx, 2, null, null, null) + Px(4);
         y = PickerRow(dl, x0, y, w, "BUFFS", f.BuffName, f.Buffs, f.BuffIdx, 4, RynthIcons.Sparkle,
-            "RynthAi Spells: the spell list and buff profiles.", _d.ToggleSpells);
+            "RynthAi Spells: the spell list and buff profiles.", _d.ToggleSpells) + Px(4);
+        // Named window layouts (2026-12-01): pick one to put this character's windows that way.
+        y = PickerRow(dl, x0, y, w, "LAYOUT", f.LayoutName, f.Layouts ?? Array.Empty<string>(), f.LayoutIdx, 5, null, null, null);
         return y;
     }
 
@@ -1910,12 +1912,13 @@ internal sealed unsafe class InstrumentDashboard
         0 => "Nav: Save, Save As, New, Rename, Move to Deleted, Open folder.",
         2 => "Meta: Save, Save As, New, Rename, Move to Deleted, Open folder.",
         1 => "Loot profile: Loot Editor, Save As (a copy), New, Rename, Move to Deleted, Open folder.",
+        5 => "Window layout: Save your windows to it, Save As a new layout, Rename, Move to Deleted, Open folder.\nPick a layout in the list to load it on this character.",
         _ => "Buff profiles: the Spells window, Open folder.",
     };
 
     private static string KindTitle(int kind) => kind switch
     {
-        3 => "SETTINGS PROFILE", 0 => "NAV", 2 => "META", 1 => "LOOT PROFILE", _ => "BUFF PROFILE",
+        3 => "SETTINGS PROFILE", 0 => "NAV", 2 => "META", 1 => "LOOT PROFILE", 5 => "WINDOW LAYOUT", _ => "BUFF PROFILE",
     };
 
     private void OpenFilesMenu(int kind, Vector2 anchor)
@@ -2002,7 +2005,7 @@ internal sealed unsafe class InstrumentDashboard
             }
             p.Y += Px(4);
 
-            bool settings = kind == 3, nav = kind == 0, loot = kind == 1, buffs = kind == 4;
+            bool settings = kind == 3, nav = kind == 0, loot = kind == 1, buffs = kind == 4, layout = kind == 5;
             bool isDefault = settings && string.Equals(info.Name, "Default", StringComparison.OrdinalIgnoreCase);
             bool idle = !_filesBusy;
 
@@ -2029,7 +2032,8 @@ internal sealed unsafe class InstrumentDashboard
             else
             {
                 bool canSave = idle && (settings || (nav ? info.Name != "None" : info.HasFile));   // a nav: a file, a meta's nav or an unsaved route
-                string saveTip = settings ? "Save the settings profile now (it also saves every change on its own)."
+                string saveTip = layout ? (info.HasFile ? $"Save your windows as they are now into '{info.Name}'." : "No layout in use yet: type a name below and use Save As.")
+                    : settings ? "Save the settings profile now (it also saves every change on its own)."
                     : nav ? (info.HasFile ? "Save the route to its file now." : "Save the route (an unsaved route gets a new file, Route N).")
                     : info.HasFile ? "Save the meta to its file now." : "This meta has no file yet: type a name below and use Save As.";
                 if (FilesKey(dl, ref x, p.Y, h, "Save", "##f_save", canSave, saveTip)) RunFiles(ProfileVerb.Save, string.Empty);
@@ -2088,7 +2092,8 @@ internal sealed unsafe class InstrumentDashboard
                     p.Y += h + gap;
                     x = p.X;
                 }
-                string asTip = loot ? "Copy the loot profile in use to this name; RynthAi loots with the copy."
+                string asTip = layout ? "Save your windows as they are now as a layout with this name (any character on this PC can load it)."
+                    : loot ? "Copy the loot profile in use to this name; RynthAi loots with the copy."
                     : settings ? $"Save these settings as a new profile with this name, a copy of '{info.Name}' (its Monsters list too); it becomes the one in use."
                     : $"Save the {(nav ? "route" : "meta")} under this name; it becomes the one in use.";
                 if (settings && _filesFresh)
@@ -2102,7 +2107,7 @@ internal sealed unsafe class InstrumentDashboard
                     bool saveAs = FilesKey(dl, ref x, p.Y, h, "Save As", "##f_saveas", named && (!loot || info.HasFile), asTip);
                     if (saveAs || (enter && named && (!loot || info.HasFile))) RunFiles(ProfileVerb.SaveAs, name);
                 }
-                if (!settings)
+                if (!settings && !layout)
                 {
                     string newTip = loot ? "A new, empty loot profile with this name, opened in the Loot Editor (its Save creates the file)."
                         : nav ? "A new, empty route with this name (Circular), loaded." : "A new meta with this name (one state, Default), loaded.";
@@ -2171,7 +2176,7 @@ internal sealed unsafe class InstrumentDashboard
 
     private static string NameHint(int kind) => kind switch
     {
-        3 => "Profile name...", 0 => "Nav name...", 2 => "Meta name...", _ => "Loot profile name...",
+        3 => "Profile name...", 0 => "Nav name...", 2 => "Meta name...", 5 => "Layout name...", _ => "Loot profile name...",
     };
 
     /// <summary>The faint line under the name: where it lives, and how it is saved.</summary>
@@ -2181,6 +2186,7 @@ internal sealed unsafe class InstrumentDashboard
         0 => info.Unsaved ? "Not saved to a file yet." : info.HasFile ? "NavProfiles; edits save on their own." : string.Empty,
         2 => info.Unsaved ? "Not saved to a file yet (Save As names one)." : info.HasFile ? "MetaFiles; every change saves on its own." : string.Empty,
         1 => info.Unsaved ? "The Loot Editor has changes not saved yet." : info.HasFile ? "LootProfiles" : string.Empty,
+        5 => "For every character on this PC; pick one to load it. /rc layout save|load <name>",
         _ => info.Unsaved ? "The Spells window has changes not saved yet." : string.Empty,
     };
 

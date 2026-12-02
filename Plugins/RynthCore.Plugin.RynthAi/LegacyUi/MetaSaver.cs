@@ -35,6 +35,9 @@ internal sealed class MetaSaver
         _log = log;
     }
 
+    /// <summary>Where an Embedded Nav Route's file is read from when the meta doesn't carry the route yet.</summary>
+    public Func<string> NavFolder { get; set; } = () => LegacyNavigationUi.NavFolder;
+
     /// <summary>Counts results (0 = nothing tried yet this session).</summary>
     public long Seq { get; private set; }
     public bool LastOk { get; private set; } = true;
@@ -72,6 +75,11 @@ internal sealed class MetaSaver
         string why;
         lock (_settings.MetaRulesLock)
         {
+            // Every route a rule names goes into the file (MetaNavEmbedding): a route still read
+            // from NavProfiles is copied in now, so the meta runs without the .nav file.
+            List<string> embedded = MetaNavEmbedding.EmbedMissing(_settings.MetaRules, _settings.EmbeddedNavs, NavFolder(), _log);
+            if (embedded.Count > 0)
+                note += $"; route{(embedded.Count == 1 ? "" : "s")} {string.Join(", ", embedded)} now inside the meta";
             rules = _settings.MetaRules.Count;
             states = _settings.MetaRules.Select(r => r.State ?? "Default").Distinct(StringComparer.OrdinalIgnoreCase).Count();
             ok = DataWriteGuard.TrySave("the meta", path,

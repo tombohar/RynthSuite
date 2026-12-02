@@ -1039,6 +1039,13 @@ internal sealed class LegacyAdvancedSettingsUi
                         "without waiting for the cast's recoil animation to end.\n" +
                         "A refused cast turns it off for the rest of that buff pass.\n" +
                         "On by default. Off = every buff waits for the animation.");
+                ImGui.Checkbox("Recast dispelled buffs in a fight", ref _settings.RecastDispelledInFight);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(
+                        "On: a buff a monster dispels is recast at once, fight or not.\n" +
+                        "Off: it waits until no monster is within Monster Range (a melee character\n" +
+                        "doesn't put its weapon away mid-fight for it). A buff at 'Rebuff With'\n" +
+                        "still goes in the fight, and takes the dispelled one along. On by default.");
                 ImGui.Checkbox("Skip buffs this character can't use", ref _settings.SkipUnusableBuffs);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip(

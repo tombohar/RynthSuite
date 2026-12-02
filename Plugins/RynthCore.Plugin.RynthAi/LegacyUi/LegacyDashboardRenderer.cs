@@ -386,6 +386,7 @@ internal sealed partial class LegacyDashboardRenderer
         _serverFolder = ResolveServerFolder();
         _charFolder = Path.Combine(_settingsRoot, safeChar);
         MigrateToServerFolder(safeChar);
+        ReadLayoutName();   // the named layout this character last loaded or saved (the LAYOUT row)
 
         // Migrate legacy settings.json → Default.json if needed
         string legacyPath = Path.Combine(_charFolder, "settings.json");
@@ -600,6 +601,7 @@ internal sealed partial class LegacyDashboardRenderer
                 _host.Log($"[RynthAi] Meta ({when}): {path} differs from the copy kept with these settings ({mine} rules); running the file's {loaded.Rules.Count} rules.");
             }
             _metaUi.NoteCallStates(path, loaded.Rules);   // CallState rules that call nothing: say so
+            _metaUi.EmbedFileRoutes(when);                // routes still read from NavProfiles go into the meta
         }
         catch (Exception ex)
         {
@@ -1485,6 +1487,7 @@ internal sealed partial class LegacyDashboardRenderer
                 RebuffIdleMarginMinutes    = s.RebuffIdleMarginMinutes,
                 CastBuffsOverItemBuffs     = s.CastBuffsOverItemBuffs,
                 SkipUnusableBuffs          = s.SkipUnusableBuffs,
+                RecastDispelledInFight     = s.RecastDispelledInFight,
                 UseFellowshipBuffs         = s.UseFellowshipBuffs,
                 DisabledBuffs              = new List<string>(s.DisabledBuffs),
                 BlockedBuffItems           = new List<string>(s.BlockedBuffItems),
@@ -1786,6 +1789,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.RebuffIdleMarginMinutes is int idleMargin) s.RebuffIdleMarginMinutes = Math.Max(0, idleMargin);   // absent = unchanged
             if (p.CastBuffsOverItemBuffs is bool castOverItems) s.CastBuffsOverItemBuffs = castOverItems;   // absent = unchanged
             if (p.SkipUnusableBuffs is bool skipUnusable) s.SkipUnusableBuffs = skipUnusable;   // absent = unchanged
+            if (p.RecastDispelledInFight is bool recastDispelled) s.RecastDispelledInFight = recastDispelled;   // absent = unchanged
             if (p.UseFellowshipBuffs is bool fellowBuffs) s.UseFellowshipBuffs = fellowBuffs;   // absent = unchanged
             if (p.DisabledBuffs is { } disabledBuffs) s.DisabledBuffs = new List<string>(disabledBuffs);  // absent = unchanged
             if (p.BlockedBuffItems is { } blockedItems) s.BlockedBuffItems = new List<string>(blockedItems);   // absent = unchanged
@@ -2178,6 +2182,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.OutdoorHuntRange         = tmp.OutdoorHuntRange;
         dst.OutdoorHuntRadius        = tmp.OutdoorHuntRadius;
         dst.OutdoorHuntPick          = Math.Clamp(tmp.OutdoorHuntPick, 0, 2);
+        dst.OutdoorHuntRoam          = tmp.OutdoorHuntRoam;
         dst.T2Speed                  = tmp.T2Speed;
         dst.T2DistanceTo             = tmp.T2DistanceTo;
         dst.T2ReissueMs              = tmp.T2ReissueMs;
@@ -2333,6 +2338,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.CastBuffsOverItemBuffs   = tmp.CastBuffsOverItemBuffs;
         dst.FastBuffChain            = tmp.FastBuffChain;
         dst.SkipUnusableBuffs        = tmp.SkipUnusableBuffs;
+        dst.RecastDispelledInFight   = tmp.RecastDispelledInFight;
         dst.UseFellowshipBuffs       = tmp.UseFellowshipBuffs;
         dst.DisabledBuffs            = tmp.DisabledBuffs;
         dst.BlockedBuffItems         = tmp.BlockedBuffItems;
@@ -2938,6 +2944,7 @@ internal sealed partial class LegacyDashboardRenderer
         if (FolderChanged(_lootFolder, ref _lootFolderStamp)) RefreshLootFiles();
         if (FolderChanged(_metaFolder, ref _metaFolderStamp)) RefreshMetaFiles();
         if (FolderChanged(_charFolder, ref _profileFolderStamp)) RefreshProfilesList();
+        TickLayoutFolder();
     }
 
     /// <summary>True when <paramref name="folder"/>'s write time moved since the last call (never on
@@ -3733,7 +3740,7 @@ internal sealed partial class LegacyDashboardRenderer
         // AddRange() on the pump thread — a torn read or
         // ArgumentOutOfRangeException. Snapshot the one list this call needs
         // under _profileListsLock first, mirroring BuildSnapshotJson.
-        string? navFile = null, lootFile = null, metaFile = null, profileName = null, buffFile = null;
+        string? navFile = null, lootFile = null, metaFile = null, profileName = null, buffFile = null, layoutFile = null;
         lock (_profileListsLock)
         {
             switch (kind)
@@ -3743,6 +3750,7 @@ internal sealed partial class LegacyDashboardRenderer
                 case 2: if (index >= 0 && index < _metaFiles.Count) metaFile = _metaFiles[index]; break;
                 case 3: if (index >= 0 && index < _profiles.Count) profileName = _profiles[index]; break;
                 case 4: if (index >= 0 && index < _buffFiles.Count) buffFile = _buffFiles[index]; break;
+                case 5: if (index >= 0 && index < _layoutFiles.Count) layoutFile = _layoutFiles[index]; break;
             }
         }
 
@@ -3779,6 +3787,13 @@ internal sealed partial class LegacyDashboardRenderer
             case 4:
                 if (buffFile != null)
                     SetActiveBuffProfile(index == 0 ? string.Empty : Path.Combine(BuffProfileStore.Folder, buffFile));
+                break;
+            case 5:
+                if (layoutFile != null)
+                {
+                    ProfileResult r = LoadLayout(layoutFile);
+                    _host.WriteToChat(r.Text, r.Ok ? 1 : 0x1A);
+                }
                 break;
         }
     }
@@ -3899,6 +3914,18 @@ internal sealed partial class LegacyDashboardRenderer
 
         AppendStringArray(sb, "navFiles", _navFiles); sb.Append(',');
         AppendStringArray(sb, "embeddedNavKeys", _settings.EmbeddedNavs.Keys); sb.Append(',');
+
+        // The loaded nav route, for the Embedded Nav Route's "Embed loaded" button (MetaNavEmbedding):
+        // the name it is embedded under, its points, and why it can't be (empty note: it can).
+        {
+            var loadedRoute = MetaNavEmbedding.DescribeLoaded(_settings.CurrentRoute, _settings.CurrentNavPath,
+                _metaSaver.NavFolder(), _settings.EmbeddedNavs);
+            sb.Append("\"loadedRoute\":{");
+            AppendString(sb, "name", loadedRoute.Name); sb.Append(',');
+            sb.Append("\"points\":").Append(loadedRoute.Points).Append(',');
+            AppendString(sb, "note", loadedRoute.Note);
+            sb.Append("},");
+        }
 
         string sourceText = "";
         try { sourceText = AfFileWriter.SaveToString(_settings.MetaRules, _settings.EmbeddedNavs); } catch { }
@@ -4121,7 +4148,11 @@ internal sealed partial class LegacyDashboardRenderer
 
                 case "add_rule":
                     if (cmd.Rule == null) { RefuseEdit(op, "the command carried no rule"); break; }
-                    _settings.MetaRules.Add(DtoToMetaRule(cmd.Rule));
+                    {
+                        var added = DtoToMetaRule(cmd.Rule);
+                        EmbedPickedRoutes(added, null);
+                        _settings.MetaRules.Add(added);
+                    }
                     TryAutoSaveMetaCmd($"add_rule (now {_settings.MetaRules.Count} rules)");
                     break;
 
@@ -4129,10 +4160,15 @@ internal sealed partial class LegacyDashboardRenderer
                     // The engine's editor saves every change (2026-10-05): keep the running rule's
                     // latch (no re-fire) and the fields the panel can't send (MetaRuleEdits).
                     if (cmd.Rule == null) { RefuseEdit(op, "the command carried no rule"); break; }
-                    if (!MetaRuleEdits.Replace(_settings.MetaRules, cmd.Index, DtoToMetaRule(cmd.Rule), keepName: cmd.Rule.Name == null))
                     {
-                        RefuseEdit(op, NoSuchRule(cmd.Index));
-                        break;
+                        var edited = DtoToMetaRule(cmd.Rule);
+                        MetaRule? was = HasRule(cmd.Index) ? _settings.MetaRules[cmd.Index] : null;
+                        if (!MetaRuleEdits.Replace(_settings.MetaRules, cmd.Index, edited, keepName: cmd.Rule.Name == null))
+                        {
+                            RefuseEdit(op, NoSuchRule(cmd.Index));
+                            break;
+                        }
+                        if (was != null) EmbedPickedRoutes(edited, was);
                     }
                     TryAutoSaveMetaCmd($"update_rule {cmd.Index + 1}");
                     break;
@@ -4168,6 +4204,7 @@ internal sealed partial class LegacyDashboardRenderer
                     if (!HasRule(cmd.Index)) { RefuseEdit(op, NoSuchRule(cmd.Index)); break; }
                     {
                         var copy = DtoToMetaRule(cmd.Rule);
+                        EmbedPickedRoutes(copy, _settings.MetaRules[cmd.Index]);         // the same route: nothing to copy
                         MetaRuleEdits.KeepHidden(_settings.MetaRules[cmd.Index], copy);   // CallState return / ChatCapture colours
                         if (cmd.Rule.Name == null) copy.Name = _settings.MetaRules[cmd.Index].Name;
                         _settings.MetaRules.Insert(cmd.Index + 1, copy);
@@ -4212,6 +4249,35 @@ internal sealed partial class LegacyDashboardRenderer
             if (string.Equals(rules[j].State ?? "Default", state, System.StringComparison.Ordinal))
                 return j;
         return -1;
+    }
+
+    /// <summary>A route picked for an Embedded Nav Route (a new rule, or a changed route) is copied
+    /// into the meta from its NavProfiles file (MetaNavEmbedding); the save below writes it. A route the
+    /// panel's "Embed loaded" named (MetaNavEmbedding.LoadedMarker) is the loaded route, copied from memory:
+    /// one never saved to a file becomes the meta's route (nav edits then go to the meta's copy).</summary>
+    private void EmbedPickedRoutes(MetaRule after, MetaRule? before)
+    {
+        string folder = _metaSaver.NavFolder();
+        lock (_settings.MetaRulesLock)
+        {
+            HashSet<string>? fromMemory = null;
+            foreach (string name in MetaNavEmbedding.TakeLoadedMarkers(after))
+            {
+                string? why = MetaNavEmbedding.EmbedLoaded(name, _settings.CurrentRoute, _settings.CurrentNavPath, folder,
+                    _settings.EmbeddedNavs, line => _host.Log(line));
+                if (why == null)
+                {
+                    (fromMemory ??= new HashSet<string>(System.StringComparer.OrdinalIgnoreCase)).Add(name);
+                    if (string.IsNullOrEmpty(_settings.CurrentNavPath)) _settings.CurrentNavPath = $"<embedded:{name}>";
+                }
+                else
+                {
+                    _host.Log($"[RynthAi] Meta: the loaded route wasn't embedded as '{name}': {why}");
+                    _host.WriteToChat($"[RynthAi] Meta: the loaded route wasn't embedded: {why}", 1);
+                }
+            }
+            MetaNavEmbedding.EmbedPicked(after, before, _settings.EmbeddedNavs, folder, line => _host.Log(line), fromMemory);
+        }
     }
 
     /// <summary>Writes the meta file after a rule command changed the rules (MetaSaver: logged, and the

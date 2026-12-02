@@ -1213,6 +1213,11 @@ public sealed partial class RynthAiPlugin
     /// (0 north, 90 east). Loads a one-point run-once route and turns navigation on. Lets a meta follow a
     /// direction (a treasure map's "the site is to the northwest") with the nav engine, no keystrokes.
     /// </summary>
+    // The side (+1 right, -1 left of the heading) the last blocked navheading step went round, when and where.
+    private int _navHeadingSide;
+    private DateTime _navHeadingSideAt;
+    private OutdoorHunt.Vec _navHeadingSidePos;
+
     private void HandleNavHeadingCommand(string[] parts)
     {
         var settings = _dashboard?.Settings;
@@ -1243,31 +1248,137 @@ public sealed partial class RynthAiPlugin
         string how = "straight";
         if (TryHuntPosition(out _, out OutdoorHunt.Vec at))
         {
-            var goal = new OutdoorHunt.Vec(at.X + Math.Sin(rad) * yards, at.Y + Math.Cos(rad) * yards, at.Z);
-            OutdoorHunt.PathResult path = HuntPath(at, goal);
-            if ((path.Status == OutdoorHunt.PathStatus.Ok || path.Status == OutdoorHunt.PathStatus.Partial) && path.Corners.Count > 0)
+            int keepSide = _navHeadingSide != 0 && (DateTime.UtcNow - _navHeadingSideAt).TotalSeconds < 180
+                && Math.Sqrt((at.X - _navHeadingSidePos.X) * (at.X - _navHeadingSidePos.X) + (at.Y - _navHeadingSidePos.Y) * (at.Y - _navHeadingSidePos.Y)) < 150
+                ? _navHeadingSide : 0;
+            var plan = PlanHeading(at, deg, yards, keepSide, goal => HuntPath(at, goal));
+            if (plan.Side != 0) { _navHeadingSide = plan.Side; _navHeadingSideAt = DateTime.UtcNow; _navHeadingSidePos = at; }
+            if (plan.Found)
             {
-                route = HeadingRoute(path.Corners);
-                how = path.Status == OutdoorHunt.PathStatus.Ok
+                route = HeadingRoute(plan.Path.Corners);
+                // A walk along RynthNav's corners: the nav engine's corner gate holds each turn until the way to the
+                // next corner is clear on the mesh (as a hunt walk or a planned GoTo), so it doesn't cut a corner
+                // into the rock it is going round.
+                route.NavmeshCorners = true;
+                how = (plan.Path.Status == OutdoorHunt.PathStatus.Ok
                     ? $"round obstacles, {route.Points.Count} point(s)"
-                    : $"round obstacles as far as it goes, {route.Points.Count} point(s)";
+                    : $"round obstacles as far as it goes, {route.Points.Count} point(s)") + plan.Detour;
             }
-            else how = path.Status switch
-            {
-                OutdoorHunt.PathStatus.NoMesh => "straight (no RynthNav map here)",
-                OutdoorHunt.PathStatus.Unavailable => "straight (RynthNav isn't loaded)",
-                _ => "straight (RynthNav found no way)",
-            };
+            else how = plan.Straight;
         }
         if (route.Points.Count == 0)
             route.Points.Add(new NavPoint { Type = NavPointType.Point, NS = goalNs, EW = goalEw, Z = z / 240.0 });
 
+        route.MadeBy = "/ra navheading";
         settings.CurrentNavPath = "<navheading>";
         settings.CurrentRoute = route;
         settings.ActiveNavIndex = 0;
         settings.EnableNavigation = true;
         Host.Log($"[RynthAi] navheading: {yards:0} yd on {deg:0}° -> NS {goalNs:0.0000} EW {goalEw:0.0000}, {how}");
         ReplyOk($"[RynthAi] Navigating {yards:0} yd on heading {deg:0}° (to NS {goalNs:0.000} EW {goalEw:0.000}), {how}.");
+    }
+
+    /// <summary>What <see cref="PlanHeading"/> chose: a path (Found), the reply's note on any detour, the side a
+    /// detour took (0: none or unchanged), and when nothing goes, why the step is a straight line.</summary>
+    internal readonly record struct HeadingPlan(bool Found, OutdoorHunt.PathResult Path, string Detour, int Side, string Straight);
+
+    /// <summary>
+    /// The way for one navheading step: RynthNav's path (<paramref name="findPath"/>: from where you stand to a goal)
+    /// to the first goal that goes, of the plain step, further on the same heading, then 45° and 90° to either side.
+    ///
+    /// Impassable terrain ahead (11-10, a character at a treasure site): the 50 yd goal can't be reached, and the partial
+    /// path ended where he stood, so the route "arrived" at once and the meta used the map, got the same heading and
+    /// stood still. A step that gains under a fifth of its length (or 5 yd) tries the next goal.
+    ///
+    /// A goal off walkable ground (2026-11-30: seeking a treasure map's site ignored cliffs,
+    /// hills and objects it can't pass through): RynthNav answers NoMesh for a goal more than 8 yd from its mesh (a
+    /// cliff face, a rock, a building, a slope over ~48°) and NoPath when there is no way to it. That used to end the
+    /// search at the first such goal and walk a straight line into it. Now the same direction is tried closer (60%,
+    /// then 30% of the way, not under the gain a step needs), then the next goal; straight only when every goal
+    /// fails, or RynthNav isn't there at all.
+    ///
+    /// The way round keeps to one side (11-10: the map said south, then southeast, and the two detours went opposite
+    /// ways round the plateau, so he swung 50 yd back and forth): <paramref name="keepSide"/> (+1 right, -1 left of the
+    /// heading, 0 none) is the side the last blocked step took; a blocked step takes a way round on that side when
+    /// there is one, and the side it takes comes back in <see cref="HeadingPlan.Side"/>.
+    /// </summary>
+    internal static HeadingPlan PlanHeading(OutdoorHunt.Vec at, double deg, double yards, int keepSide,
+                                            Func<OutdoorHunt.Vec, OutdoorHunt.PathResult> findPath)
+    {
+        double rad = deg * Math.PI / 180.0;
+        double need = Math.Max(5.0, yards * 0.2);
+        (double offDeg, double dist)[] tries =
+        {
+            (0, yards), (0, Math.Min(yards * 2, 400)), (0, Math.Min(yards * 4, 400)),
+            (45, yards), (-45, yards), (90, yards), (-90, yards),
+        };
+        double hx = Math.Sin(rad), hy = Math.Cos(rad);
+        int SideOf(OutdoorHunt.PathResult p)
+        {
+            double best = 0;
+            foreach (var c in p.Corners)
+            {
+                double lat = (c.X - at.X) * hy - (c.Y - at.Y) * hx;   // + = right of the heading
+                if (Math.Abs(lat) > Math.Abs(best)) best = lat;
+            }
+            return Math.Abs(best) < 3 ? 0 : Math.Sign(best);
+        }
+
+        bool blocked = false, offMap = false, noWay = false;
+        OutdoorHunt.PathResult firstPath = default;
+        string firstDetour = "";
+        bool haveFirst = false;
+        var tried = new HashSet<(double, double)>();
+        foreach (var (offDeg, dist) in tries)
+        {
+            double r = (deg + offDeg) * Math.PI / 180.0;
+            // The goal itself, then pulled back toward you while it lands off walkable ground or has no way to it.
+            OutdoorHunt.PathResult p = default;
+            double usedDist = dist;
+            bool got = false;
+            foreach (double f in new[] { 1.0, 0.6, 0.3 })
+            {
+                double d = dist * f;
+                if (f < 1.0 && d < need) break;
+                if (!tried.Add((Math.Round(offDeg), Math.Round(d)))) continue;   // the same goal as an earlier try
+                var goal = new OutdoorHunt.Vec(at.X + Math.Sin(r) * d, at.Y + Math.Cos(r) * d, at.Z);
+                p = findPath(goal);
+                if (p.Status == OutdoorHunt.PathStatus.Unavailable)
+                    return new HeadingPlan(false, p, "", 0, "straight (RynthNav isn't loaded)");
+                if (p.Status == OutdoorHunt.PathStatus.NoMesh) { offMap = true; continue; }
+                if (p.Status != OutdoorHunt.PathStatus.Ok && p.Status != OutdoorHunt.PathStatus.Partial) { noWay = true; continue; }
+                usedDist = d;
+                got = true;
+                break;
+            }
+            if (!got || p.Corners.Count == 0) continue;
+            var end = p.Corners[p.Corners.Count - 1];
+            double gained = Math.Sqrt((end.X - at.X) * (end.X - at.X) + (end.Y - at.Y) * (end.Y - at.Y));
+            if (gained < need) { blocked = true; continue; }
+            string note = offDeg != 0 ? $", {Math.Abs(offDeg):0}° {(offDeg > 0 ? "right" : "left")} of the heading to get past what's ahead"
+                : usedDist > yards ? $", planned {usedDist:0} yd on to find a way past what's ahead"
+                : usedDist < yards ? $", {usedDist:0} yd (the {dist:0} yd point is off walkable ground)" : "";
+            if (offDeg != 0 && usedDist < dist) note += $", {usedDist:0} yd (further is off walkable ground)";
+            // The plain heading goes (as far as asked, further on, or closer than a goal off walkable ground): no detour.
+            if (offDeg == 0 && !blocked) return new HeadingPlan(true, p, note, 0, "");
+            int side = SideOf(p);
+            if (keepSide == 0 || side == keepSide)
+            {
+                if (side != 0 && keepSide != 0) note += $" (keeping to the {(side > 0 ? "right" : "left")} as the last step did)";
+                return new HeadingPlan(true, p, note, side, "");
+            }
+            if (!haveFirst) { firstPath = p; firstDetour = note; haveFirst = true; }
+        }
+        if (haveFirst)
+        {
+            // No way round on the kept side: the other side, and it becomes the kept one.
+            return new HeadingPlan(true, firstPath, firstDetour, SideOf(firstPath), "");
+        }
+        string why = blocked ? "straight (RynthNav finds no way past what's ahead)"
+            : offMap ? "straight (no walkable ground on RynthNav's map on any of the 7 goals: cliffs, rocks or water ahead, or no map here)"
+            : noWay ? "straight (RynthNav found no way)"
+            : "straight (RynthNav found no way)";
+        return new HeadingPlan(false, default, "", 0, why);
     }
 
     /// <summary>A Once route through RynthNav's corners (world x east, y north, as the Outdoor Hunt installs them).</summary>
@@ -1386,7 +1497,7 @@ public sealed partial class RynthAiPlugin
     }
 
     private const string NavUsage =
-        "/ra nav save [name] | /ra nav load <name> | /ra nav new <name> | /ra nav saveas <name> | /ra nav rename <name> | /ra nav delete | /ra nav folder | /ra nav list | /ra nav import | /ra nav restart | /ra nav addjump [ms] [shift]";
+        "/ra nav save [name] | /ra nav load <name> | /ra nav new <name> | /ra nav saveas <name> | /ra nav rename <name> | /ra nav delete | /ra nav folder | /ra nav list | /ra nav import | /ra nav restart | /ra nav addjump [ms] [shift] [heading <deg>]";
 
     /// <summary>The hold a recorded jump gets when none is given: the dungeon walk's own hop.</summary>
     internal const int AddJumpDefaultMs = DungeonPathfinder.JumpHoldMs;
@@ -1404,18 +1515,27 @@ public sealed partial class RynthAiPlugin
         if (settings == null) { ReplyFail("[RynthAi] Settings not ready."); return; }
         int ms = AddJumpDefaultMs;
         bool shift = false;
-        foreach (string word in args.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        float? givenHeading = null;
+        string[] words = args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < words.Length; i++)
         {
+            string word = words[i];
             if (word.Equals("shift", StringComparison.OrdinalIgnoreCase)) shift = true;
+            // "heading <deg>": the jump's direction as given (VTank's /vt addnavjump), not the way you face.
+            else if (word.Equals("heading", StringComparison.OrdinalIgnoreCase) && i + 1 < words.Length
+                     && float.TryParse(words[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float hd))
+            { givenHeading = ((hd % 360f) + 360f) % 360f; i++; }
             else if (int.TryParse(word, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n)) ms = Math.Clamp(n, 0, 1000);
-            else { ReplyFail("[RynthAi] Usage: /ra nav addjump [ms] [shift]  (ms: 0-1000, how long the jump is held)"); return; }
+            else { ReplyFail("[RynthAi] Usage: /ra nav addjump [ms] [shift] [heading <deg>]  (ms: 0-1000, how long the jump is held)"); return; }
         }
+        float heading = 0f;
         if (!NavCoordinateHelper.TryGetNavPosition(Host, out double ns, out double ew, out double z)
-            || !PlayerCompass.TryGet(Host, out float heading))
+            || (givenHeading == null && !PlayerCompass.TryGet(Host, out heading)))
         {
             ReplyFail("[RynthAi] Could not read your position and heading.");
             return;
         }
+        if (givenHeading is float g) heading = g;
         var pt = new NavPoint
         {
             Type = NavPointType.Jump, NS = ns, EW = ew, Z = z,
@@ -3430,6 +3550,7 @@ public sealed partial class RynthAiPlugin
         if (!settings.IsMacroRunning && RefuseMacroStartForVTank()) return;   // one bot per client (Decal bridge)
         if (walkOnly) BeginWalkTrip(settings, route, landblockKey, byCell ? $"'{name}'" : what);   // before the macro start: its state is the player's
         settings.SetMacroRunning(true, "/ra dunnav-to");
+        route.MadeBy = "/ra dunnav-to";
         settings.CurrentRoute     = route;
         settings.ActiveNavIndex   = 0;
         settings.EnableNavigation = true;
@@ -3499,6 +3620,7 @@ public sealed partial class RynthAiPlugin
 
         if (!settings.IsMacroRunning && RefuseMacroStartForVTank()) return;   // one bot per client (Decal bridge)
         settings.SetMacroRunning(true, "/ra dunnav");
+        route.MadeBy = "/ra dunnav";
         settings.CurrentRoute     = route;
         settings.ActiveNavIndex   = 0;
         settings.EnableNavigation = true;
@@ -3947,6 +4069,7 @@ public sealed partial class RynthAiPlugin
             // so the bot walked there, back to waypoint 0, and only then on (2026-10-08).
             _macroWasRunning = true;
         }
+        route.MadeBy = "the dungeon patrol";
         settings.CurrentNavPath   = string.Empty;
         settings.CurrentRoute     = route;
         settings.ActiveNavIndex   = startIdx;

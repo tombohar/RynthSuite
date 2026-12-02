@@ -25,6 +25,7 @@ internal static class NavJumpStepTests
         r.Add("nav jump step: /ra nav addjump adds a Jump where you stand, facing your way, held 300 ms (or as asked), saved to the file", AddJump);
         r.Add("nav jump step: while recording, no point is laid until you have jumped and landed", RecordingHolds);
         r.Add("nav jump step: ranav[] gives the route's name, place on it, type and whether a Once route ended", RaNav);
+        r.Add("nav trail (R-20261129 0574): /ra navtrail route|back makes the breadcrumb trail the route; too short or off says how", TrailToRoute);
     }
 
     private static DunRouteTests.Rig Rig(string folder, out string navPath)
@@ -98,6 +99,54 @@ internal static class NavJumpStepTests
         for (int i = 0; held && i < 100; i++) { at = t0 + i * 100; z -= 0.5f; held = t.HoldingForJump(z, at); }
         Check.True(!held && at - t0 >= NavBreadcrumbTracker.JumpHoldMaxMs - 200 && at - t0 <= NavBreadcrumbTracker.JumpHoldMaxMs + 200,
                    $"never still (a long fall): let go after {NavBreadcrumbTracker.JumpHoldMaxMs} ms ({at - t0})");
+    }
+
+    // R-20261129-210845-0574: "an option to have a nav route made from your breadcrumbs". The Nav panel's
+    // Tools menu had it (Walk it again / Walk it back); /ra navtrail route|back [name] does it from chat.
+    // A name saves NavProfiles\<name>.nav through Save As; not used here (the tests share the real folder).
+    private static void TrailToRoute()
+    {
+        var rig = Rig("NavProfiles-trail", out string navPath);
+        var dash = (LegacyDashboardRenderer)rig.Get("_dashboard")!;
+        var t = new NavBreadcrumbTracker(new RynthCore.PluginSdk.RynthCoreHost(FakeHost.LastApi), rig.S, _ => null, _ => { });
+        dash.NavBreadcrumbs = t;
+        // The rig's dashboard is built bare: what login and the constructor set in game.
+        typeof(LegacyDashboardRenderer).GetField("_navFolder", Any)!.SetValue(dash, Path.GetDirectoryName(navPath));
+        foreach (var (f, v) in new (string, object)[] { ("_profileListsLock", new object()), ("_navFiles", new System.Collections.Generic.List<string>()) })
+        {
+            var fi = typeof(LegacyDashboardRenderer).GetField(f, Any)!;
+            if (fi.GetValue(dash) == null) fi.SetValue(dash, v);
+        }
+        rig.S.NavOverlay.TrackBreadcrumbs = false;
+
+        var said = rig.Typed("/ra navtrail route");
+        Check.True(said.Any(l => l.Contains("No trail") && l.Contains("/ra navtrail on")), "no trail, Breadcrumbs off: says how: " + string.Join(" | ", said));
+        Check.Eq(rig.S.CurrentNavPath, navPath, "the loaded route is left alone");
+
+        var crumbs = new[]
+        {
+            new NavCrumb(10.0, 20.0, 0f, true),
+            new NavCrumb(10.1, 20.0, 0f, false),
+            new NavCrumb(10.2, 20.0, 0f, false),
+            new NavCrumb(10.3, 20.1, 0f, false),
+        };
+        typeof(NavBreadcrumbTracker).GetField("_snapshot", Any)!.SetValue(t, crumbs);
+        rig.S.NavOverlay.RecordSpacingYards = 1;
+
+        said = rig.Typed("/ra navtrail route");
+        var pts = rig.S.CurrentRoute.Points;
+        Check.True(said.Any(l => l.Contains("Trail route created") && l.Contains("(unsaved)")), "made, unsaved: " + string.Join(" | ", said));
+        Check.True(pts.Count >= 2 && Math.Abs(pts[0].NS - 10.0) < 1e-9 && Math.Abs(pts[^1].NS - 10.3) < 1e-9, "walked again: first crumb first");
+        Check.Eq(rig.S.CurrentNavPath, string.Empty, "a new route, not the loaded file");
+        Check.True(File.Exists(navPath) && NavRouteParser.Load(navPath).Points.Count == 1, "the loaded file on disk is unchanged");
+
+        said = rig.Typed("/ra navtrail back");
+        pts = rig.S.CurrentRoute.Points;
+        Check.True(said.Any(l => l.Contains("Backtrack route created")), "backtrack said: " + string.Join(" | ", said));
+        Check.True(Math.Abs(pts[0].NS - 10.3) < 1e-9 && Math.Abs(pts[^1].NS - 10.0) < 1e-9, "walked back: last crumb first");
+
+        said = rig.Typed("/ra navtrail");
+        Check.True(said.Any(l => l.Contains("/ra navtrail route [name]")), "the status line tells how: " + string.Join(" | ", said));
     }
 
     private static void RaNav()

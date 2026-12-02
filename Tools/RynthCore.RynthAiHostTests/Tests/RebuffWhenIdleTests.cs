@@ -18,8 +18,10 @@ namespace RynthCore.RynthAiHostTests.Tests;
 // idle moments. With it on and the bot idle (no fight target, no monster within Monster Range, no
 // corpse to loot, no salvage), a rebuff starts once a buff has Rebuff With + the margin (default 2
 // minutes) left. The regular rebuff is unchanged; an early top-off never starts in a fight and stops
-// when one begins; margin 0 adds nothing. Since 2026-11-20 no buff cast starts in a fight at all (the
-// owner: "clear the mobs nearby before we rebuff"), except a Force Buff the player asked for.
+// when one begins; margin 0 adds nothing. 2026-11-20 to 2026-12-01 no buff cast started in a fight at all.
+// 2026-12-01: once under the set timer, the rebuff starts regardless, and the idle timer is higher and for
+// quiet moments: when a monster comes, the fight goes on until a buff reaches the regular timer. So at or under Rebuff With (or dispelled) a buff goes now, fight or not; only health under
+// Heal At in a fight holds it back.
 internal static class RebuffWhenIdleTests
 {
     private const uint Player = 0x50000F01;
@@ -31,9 +33,10 @@ internal static class RebuffWhenIdleTests
     {
         r.Add("rebuff when idle: idle, a buff inside Rebuff With + the margin is rebuffed early", IdleInsideMarginRebuffed);
         r.Add("rebuff when idle: in a fight, a buff inside the margin but over Rebuff With is not rebuffed", FightInsideMarginWaits);
-        r.Add("rebuff when idle: in a fight, a buff at or under Rebuff With (or dispelled) waits for the fight's end, then is rebuffed (2026-11-20)", FightRegularRebuff);
-        r.Add("rebuff: a fight that never ends (constant respawn): after 2 min of waiting a full pass goes in it, never under Heal At (R-20261125-130039-e3bc)", FightThatNeverEnds);
-        r.Add("rebuff when idle: a rebuff run under way when a monster comes: the cast sent resolves, the rest waits for the fight's end", RunPausesForFight);
+        r.Add("rebuff (2026-12-01): in a fight, a buff at or under Rebuff With (or dispelled) is rebuffed right away", FightRegularRebuff);
+        r.Add("rebuff: a fight that never ends (constant respawn): rebuffed at Rebuff With at once, never under Heal At (R-20261125-130039-e3bc)", FightThatNeverEnds);
+        r.Add("rebuff (2026-12-01): a regular rebuff run under way when a monster comes carries on in the fight", RunGoesOnInFight);
+        r.Add("rebuff (2026-12-01): Recast dispelled buffs in a fight off: a dispelled buff waits for the fight's end, a buff at Rebuff With still goes and takes it along; the setting is saved, loaded, bridged, mapped", DispelOption);
         r.Add("rabuffsdue[seconds]: how many buffs a rebuff with that line would cast (a dispelled one too); -1 with buffing off or no buff manager; asking casts nothing", BuffsDueCount);
         r.Add("rebuff when idle: margin 0, or the option off, adds nothing", MarginZeroAddsNothing);
         r.Add("rebuff when idle: an early top-off under way stops when a fight starts (the cast sent resolves); the regular rules take over", EarlyRunStopsForFight);
@@ -185,21 +188,32 @@ internal static class RebuffWhenIdleTests
         Check.Eq(Show(rig.Beats(5)), Strength, "the fight over: topped off then");
     }
 
-    // 2026-11-20 (Thread 0x5C47: two buffs dispelled mid-fight, recast with a Rager on him, dead 4 s later): "clear
-    // the mobs nearby before we rebuff". Due in a fight, a buff waits for the fight's end, then goes.
+    // 2026-12-01: once under the set timer, the rebuff starts regardless. (2026-11-20 to 12-01 it waited for the fight's end.)
     private static void FightRegularRebuff()
     {
         var low = new Rig(rebuffWhenIdle: true) { Idle = false };
         low.Live((Strength, 290), (Willpower, 3000));   // under Rebuff With 300
         Check.True(low.B.NeedsAnyBuff(), "290 s left: due, fight or not");
-        Check.Eq(low.Arbiter(), BotActivity.Combat, "in a fight combat keeps the tick");
-        Check.Eq(Show(low.Beats(5)), "(none)", "nothing cast in the fight");
-        Check.Eq(low.Logged("[Buff] buffs wait: a fight; they go on once the fight is over"), 1, "the wait is logged once");
-        low.Idle = true;
-        Check.Eq(low.Arbiter(), BotActivity.Buffing, "the fight over: buffing has it");
-        Check.Eq(Show(low.Beats(5)), Strength, "and rebuffs");
-        Check.Eq(low.Logged("[Buff] buffs go on: the fight is over"), 1, "the end is logged");
+        Check.False(low.B.BuffsWaitForFight(), "nothing holds it in the fight");
+        Check.Eq(low.Arbiter(), BotActivity.Buffing, "buffing takes the tick in the fight");
+        Check.Eq(Show(low.Beats(5)), Strength, "rebuffed in the fight (Willpower, 3000 s left, left alone)");
+        Check.Eq(low.Logged("[Buff] rebuffing in the fight (a fight): a buff is at or under Rebuff With (300 s)"), 1, "logged once");
+        Check.Eq(low.Logged("[Buff] buffs wait"), 0, "no wait");
         Check.Eq(low.B.IdleTopOffRuns, 0, "a regular run, not an early top-off");
+        Check.Eq(low.Arbiter(), BotActivity.Combat, "then combat has it");
+
+        // 2026-12-01: when one buff reaches the timer, everything with under 20 minutes left is rebuffed too, so
+        // it isn't forever switching to a wand: the run takes every buff under Also Refresh Under
+        // (RebuffTopOffSecondsRemaining, default 1200 s), in a fight too.
+        Check.Eq(low.S.RebuffTopOffSecondsRemaining, 1200, "Also Refresh Under defaults to 20 minutes");
+        var batch = new Rig(rebuffWhenIdle: false) { Idle = false };
+        batch.Live((Strength, 290), (Willpower, 1100));   // Willpower: over Rebuff With, under 20 minutes
+        var both = batch.Beats(6);
+        Check.True(both.Contains(Strength) && both.Contains(Willpower), "in a fight, one buff at Rebuff With takes the one under 20 minutes along: " + Show(both));
+        Check.Eq(Show(batch.Beats(5)), "(none)", "then nothing more");
+        var single = new Rig(rebuffWhenIdle: false) { Idle = false };
+        single.Live((Strength, 290), (Willpower, 1300));  // Willpower: over 20 minutes
+        Check.Eq(Show(single.Beats(6)), Strength, "a buff with over 20 minutes left is left alone");
 
         var dispel = new Rig(rebuffWhenIdle: true);
         dispel.Live((Strength, 3000), (Willpower, 3000));
@@ -207,25 +221,34 @@ internal static class RebuffWhenIdleTests
         dispel.Idle = false;
         dispel.Dispel(Strength);
         Check.True(dispel.B.NeedsAnyBuff(), "a buff dispelled mid-fight is due");
-        Check.Eq(dispel.Arbiter(), BotActivity.Combat, "but combat keeps the tick");
-        Check.Eq(Show(dispel.Beats(5)), "(none)", "not recast while the fight goes on");
-        dispel.Idle = true;
-        Check.Eq(Show(dispel.Beats(5)), Strength, "recast once the monsters nearby are dead");
+        Check.Eq(dispel.Arbiter(), BotActivity.Buffing, "and goes in the fight");
+        Check.Eq(Show(dispel.Beats(5)), Strength, "recast right away");
 
         var off = new Rig(rebuffWhenIdle: false) { Idle = false };
         off.Live((Strength, 290), (Willpower, 3000));
-        Check.Eq(Show(off.Beats(5)), "(none)", "the same with the option off: nothing in the fight");
-        off.Idle = true;
-        Check.Eq(Show(off.Beats(5)), Strength, "then rebuffed");
+        Check.Eq(Show(off.Beats(5)), Strength, "the same with the option off");
 
-        // Fighting with every buff up isn't a wait: nothing is logged.
+        // Under Heal At in the fight: the heals first, the buff once health is back over it.
+        var hurt = new Rig(rebuffWhenIdle: false) { Idle = false };
+        hurt.S.HealAt = 60;
+        hurt.Live((Strength, 290), (Willpower, 3000));
+        SetHealth(hurt, 50);
+        Check.True(hurt.B.BuffsWaitForFight(), "50% under Heal At 60% in a fight: it waits");
+        Check.Eq(Show(hurt.Beats(5)), "(none)", "nothing cast");
+        Check.Eq(hurt.Logged("[Buff] buffs wait: a fight, health 50% under Heal At 60%"), 1, "the wait is logged once");
+        SetHealth(hurt, 90);
+        Check.Eq(Show(hurt.Beats(5)), Strength, "back over Heal At, the fight still on: rebuffed");
+        Check.Eq(hurt.Logged("[Buff] buffs go on: health 90%, back over Heal At"), 1, "the end is logged");
+
+        // Fighting with every buff up: nothing is logged.
         var up = new Rig(rebuffWhenIdle: false) { Idle = false };
         up.Live((Strength, 3000), (Willpower, 3000));
         up.Beats(5);
-        Check.Eq(up.Logged("[Buff] buffs wait"), 0, "no wait logged with nothing due");
+        Check.Eq(up.Logged("[Buff] buffs wait") + up.Logged("[Buff] rebuffing in the fight"), 0, "nothing logged with nothing due");
     }
 
-    // Conquest, constant respawn, Monster Range 10: buffs waited almost 7 hours, ran out, and the character died.
+    // Conquest, constant respawn, Monster Range 10: buffs waited almost 7 hours for the fight's end, ran out, and the
+    // character died. Now nothing waits for the fight's end at all.
     private static void FightThatNeverEnds()
     {
         var rig = new Rig(rebuffWhenIdle: false) { Idle = false };
@@ -235,23 +258,17 @@ internal static class RebuffWhenIdleTests
             rig.Live((Strength, 2900), (Willpower, 3000));
             rig.Beats(2);
             rig.Live((Strength, 290), (Willpower, 3000));
-            Check.Eq(Show(rig.Beats(110)), "(none)", "110 s of an unbroken fight: Strength (290 s left) still waits");
-            Check.Eq(rig.Logged("[Buff] buffs wait: a fight"), 1, "the wait is logged once");
-            Check.Eq(rig.Arbiter(), BotActivity.Combat, "combat keeps the tick meanwhile");
-            Check.Eq(Show(rig.Beats(20)), Strength, "past 2 min: the pass goes in the fight and Strength is rebuffed");
-            Check.Eq(rig.Logged("for a fight that doesn't end"), 1, "the pass is logged");
-            Check.Eq(Show(rig.Beats(10)), "(none)", "nothing more to cast");
-            Check.Eq(rig.Logged("the rebuff pass in the fight is done (nothing left to cast)"), 1, "its end is logged");
+            Check.Eq(Show(rig.Beats(5)), Strength, "an unbroken fight: Strength (290 s left) is rebuffed at once");
+            Check.Eq(Show(rig.Beats(120)), "(none)", "nothing more to cast");
 
-            // Under Heal At the pass never starts.
+            // Under Heal At it never goes.
             var hurt = new Rig(rebuffWhenIdle: false) { Idle = false };
             RynthClock.TestNow = () => hurt.Now;
             hurt.S.HealAt = 50;
             hurt.Live((Strength, 2900), (Willpower, 3000));
             hurt.Beats(2);
             hurt.Live((Strength, 290), (Willpower, 3000));
-            var v = (PlayerVitalsCache)typeof(BuffManager).GetField("_vitals", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(hurt.B)!;
-            v.CurrentHealth = 30;
+            SetHealth(hurt, 30);
             Check.Eq(Show(hurt.Beats(150)), "(none)", "health 30% under Heal At 50%: no buff cast however long the fight");
         }
         finally { RynthClock.TestNow = null; }
@@ -279,22 +296,77 @@ internal static class RebuffWhenIdleTests
         Check.Eq(m.Expressions.Evaluate("rabuffsdue[1200]"), "-1", "buffing off: -1");
     }
 
-    // A rebuff run under way when a monster comes: the cast in flight resolves, the next waits for the fight's end.
-    private static void RunPausesForFight()
+    // A regular rebuff run under way when a monster comes: it carries on (2026-12-01; it used to wait for the fight's end).
+    private static void RunGoesOnInFight()
     {
         var rig = new Rig(rebuffWhenIdle: false);
         rig.Live((Strength, 200), (Willpower, 250));   // both under Rebuff With: one run
         string first = rig.Beat(answer: false);
         Check.True(first == Strength || first == Willpower, $"the run starts ('{first}', hold: {rig.B.LastBuffSkipReason})");
         rig.Idle = false;   // a monster comes
-        Check.Eq(rig.Arbiter(), BotActivity.Buffing, "the cast in flight keeps the slot until it resolves");
         rig.Answer(first);
-        Check.Eq(rig.Arbiter(), BotActivity.Combat, "then combat has it");
-        Check.Eq(Show(rig.Beats(10)), "(none)", "nothing more is cast in the fight");
-        Check.True(rig.Running, "the run is held, not ended");
+        Check.Eq(rig.Arbiter(), BotActivity.Buffing, "the run keeps the tick in the fight");
+        Check.Eq(Show(rig.Beats(5)), first == Strength ? Willpower : Strength, "and finishes");
+        Check.False(rig.Running, "then ends");
+        Check.Eq(rig.Arbiter(), BotActivity.Combat, "combat has it");
+    }
+
+    // 2026-12-01: recasting dispelled buffs mid-fight is an option.
+    private static void DispelOption()
+    {
+        var rig = new Rig(rebuffWhenIdle: false);
+        Check.True(rig.S.RecastDispelledInFight, "on by default");
+        rig.S.RecastDispelledInFight = false;
+        rig.Live((Strength, 3000), (Willpower, 3000));
+        rig.Beats(2);
+        rig.Idle = false;
+        rig.Dispel(Strength);
+        Check.True(rig.B.NeedsAnyBuff(), "dispelled: due");
+        Check.True(rig.B.BuffsWaitForFight(), "option off: it waits in the fight");
+        Check.Eq(rig.Arbiter(), BotActivity.Combat, "combat keeps the tick");
+        Check.Eq(Show(rig.Beats(5)), "(none)", "not recast in the fight");
+        Check.Eq(rig.Logged("a dispelled buff waits for the fight's end"), 1, "the wait is logged once");
         rig.Idle = true;
-        Check.Eq(Show(rig.Beats(5)), first == Strength ? Willpower : Strength, "the fight over: the run carries on");
-        Check.False(rig.Running, "and ends");
+        Check.Eq(Show(rig.Beats(5)), Strength, "the fight over: recast");
+
+        // A buff at Rebuff With still goes in the fight, and the run takes the dispelled one along.
+        var both = new Rig(rebuffWhenIdle: false);
+        both.S.RecastDispelledInFight = false;
+        both.Live((Strength, 3000), (Willpower, 3000));
+        both.Beats(2);
+        both.Idle = false;
+        both.Dispel(Strength);
+        both.Beats(3);
+        both.Live((Willpower, 290));
+        var sent = both.Beats(6);
+        Check.True(sent.Contains(Willpower) && sent.Contains(Strength), "Willpower at Rebuff With goes in the fight, Strength with it: " + Show(sent));
+
+        // Option on (the default): recast in the fight.
+        var on = new Rig(rebuffWhenIdle: false);
+        on.Live((Strength, 3000), (Willpower, 3000));
+        on.Beats(2);
+        on.Idle = false;
+        on.Dispel(Strength);
+        Check.Eq(Show(on.Beats(5)), Strength, "option on: recast in the fight");
+
+        // Saved, loaded, bridged, in the settings map.
+        var old = JsonSerializer.Deserialize("{\"EnableBuffing\":true,\"RebuffSecondsRemaining\":300}", RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(old != null && old.RecastDispelledInFight, "a profile saved before the setting: on");
+        var off = JsonSerializer.Deserialize(
+            JsonSerializer.Serialize(new LegacyUiSettings { RecastDispelledInFight = false }, RynthAiJsonContext.Default.LegacyUiSettings),
+            RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(off != null && !off.RecastDispelledInFight, "off is saved and loaded");
+        var copy = typeof(LegacyDashboardRenderer).GetMethod("CopySettings", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var dst = new LegacyUiSettings();
+        copy.Invoke(null, new object[] { new LegacyUiSettings { RecastDispelledInFight = false }, dst });
+        Check.False(dst.RecastDispelledInFight, "a profile with it off loads off");
+        var payload = JsonSerializer.Deserialize("{\"PatrolOnLogin\":false}", RynthAiJsonContext.Default.SettingsBridgePayload);
+        Check.True(payload != null && payload.RecastDispelledInFight == null, "an older engine's payload has no value (left alone)");
+        var live = new LegacyUiSettings();
+        var map = ExpressionTests.Engine(settings: live).BuildSettingsMapPublic();
+        Check.True(map.TryGetValue("RecastDispelledInFight", out var entry), "in the settings map");
+        entry.Set("0");
+        Check.False(live.RecastDispelledInFight, "and sets off");
     }
 
     private static void MarginZeroAddsNothing()
@@ -334,13 +406,14 @@ internal static class RebuffWhenIdleTests
         Check.Eq(Show(rig.Beats(10)), "(none)", "nothing more is cast in the fight");
         Check.Eq(rig.Logged("the early top-off stops"), 1, "logged once");
 
-        // The regular rules take over: the other buff dropping under Rebuff With waits for the fight's end (2026-11-20).
+        // The regular rules take over: the other buff, still over Rebuff With, waits; once it drops under, it goes in
+        // the fight (2026-12-01: the fight goes on until a buff reaches the regular timer).
         string other = first == Strength ? Willpower : Strength;
+        rig.Live((first, 2700), (other, 350));
+        Check.Eq(Show(rig.Beats(5)), "(none)", "350 s left in the fight, over Rebuff With 300: it waits");
         rig.Live((first, 2700), (other, 290));
-        Check.Eq(Show(rig.Beats(5)), "(none)", "under Rebuff With in the fight: it waits");
-        rig.Idle = true;
-        Check.Eq(Show(rig.Beats(5)), other, "the fight over: rebuffed as usual");
-        rig.Idle = false;
+        Check.Eq(Show(rig.Beats(5)), other, "under Rebuff With: rebuffed in the fight");
+        Check.Eq(rig.B.IdleTopOffRuns, 1, "that was a regular run");
 
         // And an early run interrupted with the other buff still inside the margin finishes when idle again.
         var again = new Rig(rebuffWhenIdle: true);

@@ -7,7 +7,7 @@ using RynthCore.Plugin.Shared;
 namespace RynthCore.Plugin.RynthAi.LegacyUi;
 
 /// <summary>The kinds of profile the Loaded files drawer lists (the numbers of <see cref="LegacyDashboardRenderer.SelectProfileAtIndex"/>).</summary>
-internal enum ProfileKind { Nav = 0, Loot = 1, Meta = 2, Settings = 3, Buffs = 4 }
+internal enum ProfileKind { Nav = 0, Loot = 1, Meta = 2, Settings = 3, Buffs = 4, Layout = 5 }
 
 /// <summary>What a profile button or its /ra verb does.</summary>
 internal enum ProfileVerb { Save, SaveAs, New, Rename, Delete, Folder, Edit, ClearMonsters }
@@ -58,6 +58,7 @@ internal sealed partial class LegacyDashboardRenderer
         ProfileKind.Loot => "loot profile",
         ProfileKind.Meta => "meta",
         ProfileKind.Settings => "settings profile",
+        ProfileKind.Layout => "layout",
         _ => "buff profile",
     };
 
@@ -76,6 +77,7 @@ internal sealed partial class LegacyDashboardRenderer
         ProfileKind.Loot => _lootFolder,
         ProfileKind.Meta => _metaFolder,
         ProfileKind.Settings => _charFolder ?? string.Empty,
+        ProfileKind.Layout => LayoutsFolder,
         _ => BuffProfileStore.Folder,
     };
 
@@ -89,6 +91,7 @@ internal sealed partial class LegacyDashboardRenderer
         ProfileKind.Loot => _settings.CurrentLootPath ?? string.Empty,
         ProfileKind.Meta => _settings.CurrentMetaPath ?? string.Empty,
         ProfileKind.Settings => _settingsFilePath ?? string.Empty,
+        ProfileKind.Layout => _layoutName.Length > 0 ? Path.Combine(LayoutsFolder, _layoutName, "panel_state.txt") : string.Empty,
         _ => _settings.CurrentBuffProfilePath ?? string.Empty,
     };
 
@@ -132,6 +135,9 @@ internal sealed partial class LegacyDashboardRenderer
                 break;
             case ProfileKind.Buffs:
                 if (path.Length == 0) name = BuiltInBuffProfileLabel;
+                break;
+            case ProfileKind.Layout:
+                name = _layoutName.Length > 0 ? _layoutName : "None";
                 break;
         }
         return new ProfileFileInfo(name, path, hasFile, unsaved, ProfileFolder(k), monsterRules);

@@ -198,9 +198,10 @@ public sealed partial class RynthAiPlugin
             string status = !on ? "Off."
                 : _hunt.WalkingOut ? "Walking back out of a building."
                 : _hunt.TargetId != 0 ? "Walking to a monster."
+                : _hunt.Roaming ? "Roaming the area for monsters."
                 : "Waiting for a monster in range.";
             using (Ui.PushFont(RynthUiFont.UiBold14))
-                Wrapped(status, !on ? Ui.Mute : _hunt.TargetId != 0 || _hunt.WalkingOut ? Ui.Green : Ui.Highlight);
+                Wrapped(status, !on ? Ui.Mute : _hunt.TargetId != 0 || _hunt.WalkingOut || _hunt.Roaming ? Ui.Green : Ui.Highlight);
             string note = _hunt.Note;
             if (on && note.Length > 0) Wrapped(note, Ui.Text);
             HuntOnLoginCheckbox(s);
@@ -222,6 +223,11 @@ public sealed partial class RynthAiPlugin
                     radius < 1f ? "anywhere" : "%.0f yd", "Anywhere", 0f, k))
                 s.OutdoorHuntRadius = radius < 1f ? 0f : radius;
             Wrapped("How far from where it started it may roam. Anywhere: no limit.", Ui.Text);
+            ImGui.Checkbox("Roam when nothing is in range##huntroam", ref s.OutdoorHuntRoam);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("With no monster in range it walks round the parts of the Hunt Radius it hasn't looked at in\n"
+                    + "the last 5 minutes (Hunt Range round the start when the radius is Anywhere), and goes for\n"
+                    + "the first monster that comes in range. Off: it waits where it is.");
             ImGui.Spacing();
 
             // Go for (2026-11-08): Nearest, Biggest pack or Most XP (OutdoorHuntPick).
@@ -302,7 +308,7 @@ public sealed partial class RynthAiPlugin
         _dunPatrolActive = false;   // the hunt's route replaces the patrol's
         CopyHuntSettings(s);
         _hunt.Start(RynthClock.Now, me);
-        _huntRoute = new NavRouteParser { RouteType = NavRouteType.Once, OutdoorHuntWalk = true };
+        _huntRoute = new NavRouteParser { RouteType = NavRouteType.Once, OutdoorHuntWalk = true, MadeBy = "the hunt" };
         s.CurrentNavPath = string.Empty;
         s.CurrentRoute = _huntRoute;
         s.ActiveNavIndex = 0;
@@ -497,6 +503,7 @@ public sealed partial class RynthAiPlugin
             });
         }
         _huntRoute = route;
+        route.MadeBy = "the hunt";
         s.CurrentNavPath = string.Empty;
         s.CurrentRoute = route;
         s.ActiveNavIndex = 0;
@@ -508,6 +515,7 @@ public sealed partial class RynthAiPlugin
         _hunt.RangeYd = Math.Clamp(s.OutdoorHuntRange, OutdoorHuntRangeMin, OutdoorHuntRangeMax);
         _hunt.RadiusYd = Math.Clamp(s.OutdoorHuntRadius, 0, OutdoorHuntRadiusMax);
         _hunt.Pick = (OutdoorHunt.PickMode)Math.Clamp(s.OutdoorHuntPick, 0, 2);
+        _hunt.Roam = s.OutdoorHuntRoam;
         if (!_huntFenceHooked) { _hunt.Fence = p => InHuntFence(p.X, p.Y); _hunt.WalkFence = WalkInHuntFence; _huntFenceHooked = true; }
         _hunt.XpLookup ??= XpPerKill;   // the learned XP per kill (MonsterXpTable), for Most XP
     }

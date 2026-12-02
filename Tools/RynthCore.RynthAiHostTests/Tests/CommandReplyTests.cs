@@ -57,6 +57,9 @@ internal static class CommandReplyTests
         new("/ra navhud off", null, K.Act),
         new("/ra navtrail on", null, K.Act),
         new("/ra navtrail clear", null, K.Act),
+        // No trail in the rig (breadcrumbs come from walking): route|back fail here, as they say how to get one.
+        new(null, "/ra navtrail route", K.Act),
+        new(null, "/ra navtrail back", K.Act),
         new("/ra navoverlay off", null, K.Act),
         new("/ra debug off", null, K.Act),
         new("/ra lootcheck off", "/ra lootcheck", K.Act),
@@ -327,6 +330,7 @@ internal static class CommandReplyTests
         new(null, "/mt vendor sell", K.Act),
         new(null, "/mt vendor buy", K.Act),
         new("/mt autopack", null, K.Act),
+        new(null, "/mt attack_melee banana", K.Act),   // Mag-Tools (2026-12-01); this rig has no attack call
         new("/mt click ok", "/mt click", K.Act),
         new("/mt click 10 20", "/mt click banana", K.Act),
         new("/mt movement w 0", "/mt movement", K.Act),
@@ -424,6 +428,8 @@ internal static class CommandReplyTests
         new("/ub combatstate peace", "/ub combatstate", K.Act),
         new("/ub cast 1234", "/ub cast", K.Act),
         new("/ub equip Sharp Sword", "/ub equip", K.Act),
+        new("/ub equip list", "/ub equip load", K.Query),    // UtilityBelt's equipment profiles (2026-12-01)
+        new(null, "/ub autosalvage banana", K.Act),
         new("/ub drop Faran Robe", "/ub drop", K.Act),
         new("/ub select Faran Robe", "/ub select", K.Act),
         new("/ub loot Gem", "/ub loot", K.Act),

@@ -42,6 +42,7 @@ internal static class ManaStoneChoiceTests
         r.Add("mana stones: in a fight, worn gear that runs low is still refilled (armor without mana drops its spells)", RefillInFight);
         r.Add("eternal charge: tapping is ignored while it is in the pack, and applies again when it leaves", EternalIgnoresTapping);
         r.Add("eternal charge: a use with no answer is tried again in 20 s, not 5 minutes", EternalRetriesSoon);
+        r.Add("eternal charge (11-30): one only the pack walk has (not in the cache yet) refills worn gear, tapping on or off", EternalOnlyInPackWalk);
         r.Add("mana tap with macro off (on by default): the macro stopped, stones still refill gear and drain tap loot", TapWithMacroOff);
         r.Add("mana tap with macro off, unticked: nothing while the macro is stopped; it starts with the macro", NoTapWithMacroOffUnticked);
     }
@@ -98,6 +99,21 @@ internal static class ManaStoneChoiceTests
         rig.Run(3000);
         Check.False(rig.M.HasEternalChargeCached(), "the charge is gone");
         Check.Eq(rig.OnRing.Count, 1, "tapping applies again: the item is drained");
+    }
+
+    // 11-30: gear at 30-46% for an hour with "eternal=True needs=True" and "no charged stone is known":
+    // the Eternal Mana Charge was in the client's pack lists but not in the cache, and the stone search
+    // read the cache alone.
+    private static void EternalOnlyInPackWalk()
+    {
+        foreach (bool tapping in new[] { true, false })
+        {
+            using var rig = new Rig(tapping, new (uint, int?)[] { (ChargeA, null) }, stoneName: EternalCharge, maceMana: 0, contents: true,
+                before: ids => ids.Remove(ChargeA));
+            Check.False(rig.C.AllKnownObjects().Any(o => o.Id == unchecked((int)ChargeA)), "the cache doesn't know the charge");
+            rig.Run(1000);
+            Check.Eq(rig.OnPlayer.Count, 1, $"tapping {(tapping ? "on" : "off")}: the charge goes on the gear");
+        }
     }
 
     private static void EternalRetriesSoon()
@@ -635,12 +651,23 @@ internal static class ManaStoneChoiceTests
         rig.Chat("The Mana Stone gives 2,000 points of mana to the following items: Khanda-handled Mace.\nYour items are fully charged.");
         rig.Run(60_000);
         Check.Eq(rig.OnPlayer.Count, 2, "fully charged: no stone for a while though the mace still reads 0%");
-        rig.Run(70_000);
-        Check.Eq(rig.OnPlayer.Count, 3, "after the hold the stale read is tried once more");
+        // R-20261201-171624-0bcf: the stale read asked for a stone every 2 minutes, each "fully charged".
+        rig.Run(600_000);
+        Check.Eq(rig.OnPlayer.Count, 2, "after the hold too: the server's 'fully charged' stands while the read is the same stale one");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("fullPerServer=1")), "the gear check says so");
+        // A newer appraisal is real again: the mace really at 10%.
+        FakeHost.Ints[(Mace, CurManaKey)] = 500;
+        rig.Run(5000);
+        Check.Eq(rig.OnPlayer.Count, 3, "a newer read (10%) refills");
         Check.Eq(rig.OnPlayer[2], StoneC, "with stone C");
-        rig.Chat("You have no items equipped that need mana.");
-        rig.Run(60_000);
-        Check.Eq(rig.OnPlayer.Count, 3, "the server says nothing needs mana: held again, C kept");
+        rig.Chat("The Mana Stone gives 1,000 points of mana to the following items: Khanda-handled Mace.\nYour items are fully charged.");
+        rig.Run(600_000);
+        Check.Eq(rig.OnPlayer.Count, 3, "full again: nothing more though the read says 10%");
+        // The server's own word that the gear is low beats the kept read.
+        FakeHost.Ints[(StoneA, CurManaKey)] = 2900;   // stone A read again (a newer read): charged
+        rig.Chat("Your Khanda-handled Mace is low on Mana.");
+        rig.Run(5000);
+        Check.Eq(rig.OnPlayer.Count, 4, "'low on Mana': refilled whatever the kept read");
     }
 
     private static void UnreadableStoneIdentified()

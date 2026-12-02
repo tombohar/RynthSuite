@@ -8300,6 +8300,12 @@ public partial class CombatManager : IDisposable
         _scriptHeld = false;
         _equipGateHeld = false;
         if (_spellManager == null || target == null) return;
+        // The target was dropped earlier this tick (JudgePendingOffensiveCast read an answer: out of range, a
+        // ghost) after Think had picked it up. R-20261201-190034-03c5 (Conquest): the debuff went out at it
+        // anyway, as target 0: the client cast at its own selection ("You must select a suitable target before
+        // casting this spell", "This spell cannot be cast on Corpse of ..."), sent nothing, and combat waited
+        // for a server answer that never came: 7 s, a jump, Peace mode, about 13 s stood still each time.
+        if (activeTargetId == 0) return;
 
         // Hard safety veto: never cast offensive magic at something AC's combat
         // system says is not attackable. AC NPCs/vendors are ItemType=Creature,
@@ -8633,6 +8639,7 @@ public partial class CombatManager : IDisposable
     /// <summary>One debuff cast at <paramref name="targetId"/>; its result is read from chat (HandleChatForDebuffs).</summary>
     private bool CastDebuffAt(int targetId, string targetName, string debuffKey, int spellId, int castTier, bool renewal)
     {
+        if (targetId == 0) return false;   // target 0 = the client's own selection: never (R-20261201-190034-03c5)
         try
         {
             _host.CastSpellFor((uint)targetId, spellId, "Combat", SpellTableStub.GetById(spellId)?.Name ?? $"spell {spellId}");

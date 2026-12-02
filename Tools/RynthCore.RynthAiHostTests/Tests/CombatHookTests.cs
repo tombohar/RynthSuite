@@ -55,6 +55,7 @@ internal static class CombatHookTests
         r.Add("blacklist: casts answered 'too busy' (UseDone 0x1D) are not no-damage casts (answered 0: the target is dropped)", RefusedCastsNotJudged);
         r.Add("ghost (R-20261115-172110-9e6a): two casts answered 'target not acquired' (UseDone 0x42C) mark the target a ghost and stop the casting", NotAcquiredMarksGhost);
         r.Add("out of range (R-20261119-155301-121a): a cast answered 'Out of Range!' (UseDone 0x550) drops the target until it comes 3 m nearer", OutOfRangeDropsTarget);
+        r.Add("out of range (R-20261201-190034-03c5): the target dropped in the tick's answer check gets no debuff cast at target 0 that tick", DroppedTargetNoDebuff);
         r.Add("blacklist (2026-11-15): melee landing nothing across a building's wall (one inside, one out) keeps the target off 5 min; elsewhere the usual timeout", AcrossWallBlacklistLonger);
         r.Add("loot jump: Think sends no cast while in the air after a loot jump; it casts on the landing, or at the cap", LootJumpHoldsAttack);
         r.Add("loot jump: a swing refused in the air (WeenieError 0x4EB) is not a no-damage attack (without it: a miss)", MeleeInAirNotJudged);
@@ -1092,6 +1093,41 @@ internal static class CombatHookTests
     // hourglass going round), never dropping it.
     // 2026.11.15.3: an Olthoi Hive Warrior 88 m off, every Incantation of Force Arc at it answered UseDone
     // 0x550 about 60 ms after the send, and combat cast again at once (1,027 casts since the last kill).
+    // R-20261201-190034-03c5 (Conquest): a bolt answered 'Out of Range!', Think's answer check dropped the target, and
+    // the same tick's attack still cast Imperil, at target 0: the client refused it locally, nothing reached the server,
+    // and combat waited 7 s for an answer, jumped, went to Peace: about 13 s stood still.
+    private static void DroppedTargetNoDebuff() => Guard(() =>
+    {
+        var rig = new AttackRig(setup: () =>
+        {
+            FakeHost.ServerGates = true; FakeHost.LastUseDoneCalls = true;
+            foreach (var row in SpellTable.Named("Imperil Other VI")) FakeHost.Spellbook.Add((uint)row.Id);
+        });
+        rig.S.EnableRaycasting = false;
+        rig.Attack();
+        Check.Eq(FakeHost.Casts.Count, 1, "the bolt goes out");
+        rig.S.MonsterRules[0].Imperil = true;   // the next cast would be a debuff
+        FakeHost.UseDone(CombatManager.MissileOutOfRangeErr);
+        SetField(rig.C, "_pendingOffensiveCastAt", DateTime.Now.AddSeconds(-5));
+        CallPrivate(rig.C, "JudgePendingOffensiveCast");   // Think's answer check, before the attack
+        Check.Eq(rig.C.activeTargetId, 0, "'Out of Range!': the target is dropped");
+        rig.Attack();
+        Check.Eq(FakeHost.Casts.Count, 1, "no debuff goes out in the same tick: " + string.Join(", ", FakeHost.Casts.Select(c => $"{NameOf(c.SpellId)}@0x{c.Target:X8}")));
+        Check.False(FakeHost.Casts.Any(c => c.Target == 0), "nothing is ever cast at target 0");
+
+        // Control: with the target still locked the debuff goes, at the target.
+        var ok = new AttackRig(setup: () =>
+        {
+            FakeHost.ServerGates = true; FakeHost.LastUseDoneCalls = true;
+            foreach (var row in SpellTable.Named("Imperil Other VI")) FakeHost.Spellbook.Add((uint)row.Id);
+        });
+        ok.S.EnableRaycasting = false;
+        ok.S.MonsterRules[0].Imperil = true;
+        ok.Attack();
+        Check.Eq(ok.LastCast, "Imperil Other VI", "with the target locked: Imperil first");
+        Check.Eq(FakeHost.Casts[^1].Target, (uint)Target, "at the target");
+    });
+
     private static void OutOfRangeDropsTarget() => Guard(() =>
     {
         var rig = new AttackRig(setup: () => { FakeHost.ServerGates = true; FakeHost.LastUseDoneCalls = true; });

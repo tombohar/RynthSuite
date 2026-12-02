@@ -71,6 +71,8 @@ internal sealed class MetaResumeState
 
     public string NavPath = "";
     public List<string> RouteLines = new();
+    /// <summary>NavRouteParser.MadeBy of the running route (a patrol's, a hunt's...): kept so "Embed loaded" still refuses it after the reload.</summary>
+    public string RouteMadeBy = "";
     public int NavIndex;
     public bool NavEnabled;
 }
@@ -152,6 +154,7 @@ internal static class MetaResumeStore
         Line(sb, "nextsw", s.NextStopwatchId.ToString(Ic));
         Line(sb, "navpath", Esc(s.NavPath));
         foreach (string l in s.RouteLines) Line(sb, "route", Esc(l));
+        if (s.RouteMadeBy.Length > 0) Line(sb, "routemadeby", Esc(s.RouteMadeBy));
         Line(sb, "navindex", s.NavIndex.ToString(Ic));
         Line(sb, "navon", s.NavEnabled ? "1" : "0");
         Line(sb, "end", "1");   // a torn write never parses
@@ -244,6 +247,7 @@ internal static class MetaResumeStore
                     case "nextsw": s.NextStopwatchId = int.Parse(v, Ic); break;
                     case "navpath": s.NavPath = Un(v); break;
                     case "route": s.RouteLines.Add(Un(v)); break;
+                    case "routemadeby": s.RouteMadeBy = Un(v); break;
                     case "navindex": s.NavIndex = int.Parse(v, Ic); break;
                     case "navon": s.NavEnabled = v == "1"; break;
                     case "end": end = v == "1"; break;

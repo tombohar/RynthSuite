@@ -49,6 +49,8 @@ public sealed partial class RynthAiPlugin
         if (dash == null || !dash.ProfileLoaded)
             return ProfileResult.Failed("Settings not ready (log in first).");
 
+        if (kind == ProfileKind.Layout) return dash.LayoutAction(verb, name, replace);   // named layouts (the engine keeps them)
+
         if (kind == ProfileKind.Loot && verb is ProfileVerb.SaveAs or ProfileVerb.Rename or ProfileVerb.Delete)
         {
             string inUse = dash.ProfilePath(ProfileKind.Loot);

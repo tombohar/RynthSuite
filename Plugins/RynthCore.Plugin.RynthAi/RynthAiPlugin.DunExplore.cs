@@ -371,6 +371,7 @@ public sealed partial class RynthAiPlugin
             _dunPatrolActive = false;
             _dunPatrolRoute = null;
         }
+        route.MadeBy = "the dungeon explore";
         settings.CurrentNavPath   = string.Empty;
         settings.CurrentRoute     = route;
         settings.ActiveNavIndex   = b.StartIdx;
@@ -479,6 +480,7 @@ public sealed partial class RynthAiPlugin
             }
             run.HuntWalks++;
             settings.CurrentNavPath = string.Empty;
+            b.Route.MadeBy = "the dungeon explore";
             settings.CurrentRoute = b.Route;
             settings.ActiveNavIndex = 0;
             settings.EnableNavigation = true;
@@ -703,6 +705,7 @@ public sealed partial class RynthAiPlugin
             settings.SetMacroRunning(true, "the dungeon explore");
             _macroWasRunning = true;
         }
+        b.Route.MadeBy = "the dungeon explore";
         settings.CurrentNavPath = string.Empty;
         settings.CurrentRoute = b.Route;
         settings.ActiveNavIndex = 0;

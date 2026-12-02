@@ -106,6 +106,7 @@ namespace RynthDefective.Tests
                 ("qty", DefVerb.Quantity), ("qty 25", DefVerb.Quantity), ("split", DefVerb.Split), ("split 25 into Sack", DefVerb.Split),
                 ("give 10", DefVerb.Give), ("buy 25 Mana Scarab", DefVerb.Buy), ("buy max", DefVerb.Buy),
                 ("daynight", DefVerb.DayNight), ("daynight show", DefVerb.DayNight), ("daynight hide", DefVerb.DayNight),
+                ("daynight clear", DefVerb.DayNight), ("daynight box", DefVerb.DayNight),
                 ("bars", DefVerb.Bars), ("bars add", DefVerb.Bars), ("bars remove 2", DefVerb.Bars), ("bars slots 2 12", DefVerb.Bars),
                 ("bars show 3", DefVerb.Bars), ("shortcuts clearbusy on", DefVerb.Shortcuts), ("shortcuts clearbusy", DefVerb.Shortcuts),
                 ("appraisal", DefVerb.Appraisal), ("appraisal pin", DefVerb.Appraisal), ("appraisal popout", DefVerb.Appraisal), ("examine 0x80001234", DefVerb.Appraisal),

@@ -24,6 +24,10 @@ internal static class OutdoorHuntTests
         r.Add("hunt fence (\"here and there nav takes him outside\"): a walk round the outside is no walk; from outside, a walk back in is", FenceWalk);
         r.Add("hunt: plans again when the monster moves, the walk runs out, or a while passes; not every tick", Replan);
         r.Add("hunt: nothing in range: it waits where it is (no walk back to the start); Hunt Radius defaults to anywhere", WaitsWhereItIs);
+        r.Add("hunt roam (R-20261127 32e4): nothing in range: walks to the nearest part of the area not seen, keeps walking, a monster ends it", RoamWalks);
+        r.Add("hunt roam: walks the whole Hunt Radius, never outside it, then waits; looks again after 5 min", RoamCoversArea);
+        r.Add("hunt roam: a part no walk gets to, or a walk stopping short, is left out; the rest is still roamed", RoamUnreachable);
+        r.Add("hunt roam: inside the fence only; Hunt Radius anywhere roams Hunt Range round the start; on by default (and the setting)", RoamFenceAndDefaults);
         r.Add("hunt: /ra hunt range|radius answer and cap; status and stop don't toggle it; panel opens the window", Commands);
         r.Add("hunt: the target dies: the next one; no pathfinder: it stands", NextAndNoPathfinder);
         r.Add("hunt: the settings round-trip with the rest (saved, copied, engine payload)", Settings);
@@ -317,7 +321,7 @@ internal static class OutdoorHuntTests
     private static void FloorApartLeftOut()
     {
         var me = V(1000, 1000);
-        var h = new OutdoorHunt();
+        var h = new OutdoorHunt { Roam = false };
         h.Start(T0, me);
         var nav = new Nav();
         var up = new OutdoorHunt.Vec(1006, 1000, 3.3);
@@ -351,7 +355,7 @@ internal static class OutdoorHuntTests
     private static void TooFarRoundForIt()
     {
         var me = V(1000, 1000);
-        var h = new OutdoorHunt { RangeYd = 300 };   // Hunt Range big enough that 2x it allows the walk
+        var h = new OutdoorHunt { RangeYd = 300, Roam = false };   // Hunt Range big enough that 2x it allows the walk
         h.Start(T0, me);
         var nav = new Nav();
         nav.Overrides[(1068, 1000)] = new(OutdoorHunt.PathStatus.Ok, new[] { V(1000, 1150), V(1068, 1150), V(1068, 1000) }, 425, 0);
@@ -639,13 +643,13 @@ internal static class OutdoorHuntTests
     // An open-world Thread's circle, its fence 50 yd round (1000, 1000): a monster past it is no pick, even nearer.
     private static void FenceHunt()
     {
-        var h = new OutdoorHunt { RangeYd = 100, Fence = p => (p.X - 1000) * (p.X - 1000) + (p.Y - 1000) * (p.Y - 1000) <= 50 * 50 };
+        var h = new OutdoorHunt { Roam = false, RangeYd = 100, Fence = p => (p.X - 1000) * (p.X - 1000) + (p.Y - 1000) * (p.Y - 1000) <= 50 * 50 };
         var me = V(1040, 1000);
         h.Start(T0, me);
         var nav = new Nav();
         var d = h.Tick(T0, me, true, Sorted(C(1, 1060, 1000, me), C(2, 1000, 1030, me)), nav.Path);
         Check.Eq(d.TargetId, 2, "the one 60 yd from the middle is outside the fence (20 yd off); the one inside is walked to");
-        var h2 = new OutdoorHunt { RangeYd = 100, Fence = p => (p.X - 1000) * (p.X - 1000) + (p.Y - 1000) * (p.Y - 1000) <= 50 * 50 };
+        var h2 = new OutdoorHunt { Roam = false, RangeYd = 100, Fence = p => (p.X - 1000) * (p.X - 1000) + (p.Y - 1000) * (p.Y - 1000) <= 50 * 50 };
         h2.Start(T0, me);
         var d2 = h2.Tick(T0, me, true, Sorted(C(1, 1060, 1000, me), C(3, 1090, 1000, me)), nav.Path);
         Check.Eq(d2.TargetId, 0, "every monster outside it: no pick");
@@ -796,7 +800,7 @@ internal static class OutdoorHuntTests
     private static void WaitsWhereItIs()
     {
         var start = V(1000, 1000);
-        var h = new OutdoorHunt { RadiusYd = 100 };
+        var h = new OutdoorHunt { RadiusYd = 100, Roam = false };   // roaming off: waits (RoamTests for on)
         h.Start(T0, start);
         var nav = new Nav();
         var me = V(1060, 1000);
@@ -811,6 +815,126 @@ internal static class OutdoorHuntTests
         d = h.Tick(T0.AddSeconds(4), me, true, Sorted(C(7, 1060, 1025, me)), nav.Path);
         Check.True(d.Act == OutdoorHunt.Act.Walk && d.TargetId == 7, $"a monster turns up: hunted ({d.Act} {d.TargetId})");
         Check.Eq(new OutdoorHunt().RadiusYd, 0.0, "Hunt Radius defaults to 0 (anywhere)");
+    }
+
+    // ── Roaming (2026-12-01, report R-20261127-181056-32e4: "would be ideal to map out the area and continue
+    //    running around the place for more mobs not just stop when it cant see any"; it should move around
+    //    the Hunt Radius) ──
+
+    /// <summary>Ticks the hunt with no monsters, walking each walk to its end; the walks' ends, in order.</summary>
+    private static List<OutdoorHunt.Vec> RoamAll(OutdoorHunt h, Nav nav, ref OutdoorHunt.Vec me, ref DateTime t, int maxWalks = 200)
+    {
+        var ends = new List<OutdoorHunt.Vec>();
+        bool done = true;
+        for (int i = 0; i < maxWalks * 3 && ends.Count < maxWalks; i++)
+        {
+            t = t.AddSeconds(1.1);
+            var d = h.Tick(t, me, done, new List<OutdoorHunt.Candidate>(), nav.Path);
+            if (d.Act == OutdoorHunt.Act.Walk && d.Corners != null)
+            {
+                me = d.Corners[^1];
+                ends.Add(me);
+                done = true;   // the next tick: arrived
+            }
+            else if (d.Act == OutdoorHunt.Act.Idle) break;
+        }
+        return ends;
+    }
+
+    private static void RoamWalks()
+    {
+        var start = V(1000, 1000);
+        var h = new OutdoorHunt { RadiusYd = 100 };
+        h.Start(T0, start);
+        var nav = new Nav();
+        var d = h.Tick(T0, start, true, new List<OutdoorHunt.Candidate>(), nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.Walk, "nothing in range: it walks on");
+        Check.True(h.Roaming && d.TargetId == 0, "roaming, no monster target");
+        Check.True(h.Note.Contains("roaming to"), "says so: " + h.Note);
+        Check.True(d.Corners![^1].FlatDistanceTo(start) <= h.RoamCellYd * 1.5, "to a part right next to the start (nearest first)");
+        int calls = nav.Calls;
+        d = h.Tick(T0.AddSeconds(0.4), start, false, new List<OutdoorHunt.Candidate>(), nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.None, "on the way: keeps walking (not stopped between picks)");
+        d = h.Tick(T0.AddSeconds(1.5), start, false, new List<OutdoorHunt.Candidate>(), nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.None, "a pick with still nothing in range: keeps walking, no new walk");
+        Check.Eq(nav.Calls, calls, "no path asked for while on the way");
+        var me = V(1010, 990);
+        d = h.Tick(T0.AddSeconds(3), me, false, Sorted(C(7, 1040, 990, me)), nav.Path);
+        Check.True(d.Act == OutdoorHunt.Act.Walk && d.TargetId == 7, $"a monster comes in range: hunted ({d.Act} {d.TargetId})");
+        Check.False(h.Roaming, "the roam is over");
+        Check.True(h.PendingNotes.Any(n => n.Contains("the roam ends")), "said so");
+    }
+
+    private static void RoamCoversArea()
+    {
+        var start = V(1000, 1000);
+        var h = new OutdoorHunt { RadiusYd = 100 };
+        h.Start(T0, start);
+        var nav = new Nav();
+        var me = start;
+        var t = T0;
+        var ends = RoamAll(h, nav, ref me, ref t);
+        Check.True(ends.Count >= 10, $"it walks round the area ({ends.Count} walks)");
+        Check.True(ends.All(e => e.FlatDistanceTo(start) <= h.RadiusYd), "never outside Hunt Radius");
+        var seen = new HashSet<(int, int)>(ends.Select(e => h.RoamSquareOf(e)));
+        seen.Add(h.RoamSquareOf(start));
+        Check.Eq(h.RoamSquaresToSee(t, me).Count, 0, "every part of the area seen");
+        Check.True(h.Note.Contains("whole area") && h.Note.Contains("waiting here"), "then waits, and says why: " + h.Note);
+        var d = h.Tick(t.AddSeconds(2), me, true, new List<OutdoorHunt.Candidate>(), nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.Idle, "all seen lately: stands");
+        t = t.AddSeconds(h.RoamRevisitSec + 5);
+        d = h.Tick(t, me, true, new List<OutdoorHunt.Candidate>(), nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.Walk, "5 min on: it looks round again (respawns)");
+    }
+
+    private static void RoamUnreachable()
+    {
+        var start = V(1000, 1000);
+        var h = new OutdoorHunt { RadiusYd = 60 };
+        h.Start(T0, start);
+        var nav = new Nav();
+        // The nearest part's centre: a wall in the way, every walk to it ends 30 yd short.
+        var first = h.RoamSquaresToSee(T0, start)[0];
+        var goal = h.RoamSquareCentre(first, start.Z + 30);
+        nav.Walls[(goal.X, goal.Y)] = (V(goal.X - 30, goal.Y), 30);
+        var d = h.Tick(T0, start, true, new List<OutdoorHunt.Candidate>(), nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.Walk, "it still roams");
+        Check.True(h.RoamSquareOf(d.Corners![^1]) != first, "but not to the part no walk gets to");
+        Check.False(h.RoamSquaresToSee(T0, start).Contains(first), "that part is left out");
+
+        // A walk that stops short (blocked on the way): its part is left out too.
+        var target = d.Corners[^1];
+        var sq = h.RoamSquareOf(target);
+        var shortOf = V(start.X + (target.X - start.X) * 0.1, start.Y + (target.Y - start.Y) * 0.1);
+        d = h.Tick(T0.AddSeconds(1.2), shortOf, true, new List<OutdoorHunt.Candidate>(), nav.Path);
+        Check.True(h.PendingNotes.Any(n => n.Contains("stopped") && n.Contains("left out")), "said: " + string.Join(" | ", h.PendingNotes));
+        Check.False(h.RoamSquaresToSee(T0.AddSeconds(1.2), shortOf).Contains(sq), "the part it couldn't get to is left out");
+        Check.Eq(d.Act, OutdoorHunt.Act.Walk, "and it goes on to another part");
+    }
+
+    private static void RoamFenceAndDefaults()
+    {
+        var start = V(1000, 1000);
+        var h = new OutdoorHunt { RadiusYd = 200, Fence = p => p.X >= 1000 };   // only the east half
+        h.Start(T0, start);
+        var nav = new Nav();
+        var me = start;
+        var t = T0;
+        var ends = RoamAll(h, nav, ref me, ref t);
+        Check.True(ends.Count > 0 && ends.All(e => e.X >= 1000 - h.RoamCellYd * 0.5), "only inside the fence");
+
+        var any = new OutdoorHunt { RadiusYd = 0, RangeYd = 150 };
+        any.Start(T0, start);
+        Check.Eq(any.RoamRadiusYd, 150.0, "Hunt Radius anywhere: it roams Hunt Range round the start");
+        me = start; t = T0;
+        ends = RoamAll(any, new Nav(), ref me, ref t);
+        Check.True(ends.Count > 0 && ends.All(e => e.FlatDistanceTo(start) <= 150), "and never farther");
+
+        var big = new OutdoorHunt { RadiusYd = 2000 };
+        Check.True(big.RoamCellYd > big.RoamCellMinYd, $"a big area has bigger parts ({big.RoamCellYd:0} yd), not thousands of them");
+
+        Check.True(new OutdoorHunt().Roam, "roaming is on by default");
+        Check.True(new LegacyUiSettings().OutdoorHuntRoam, "and so is the setting");
     }
 
     // Tom 10-23: "/mt opt set" gave no answer, and "/ra hunt status" toggled the hunt (the command read

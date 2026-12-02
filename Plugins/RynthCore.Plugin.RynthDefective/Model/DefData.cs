@@ -118,6 +118,13 @@ internal sealed class DefSettings
     /// </summary>
     public bool QuantityBox = true;
     /// <summary>
+    /// The Day/Night timer's dark box (2026-12-01: a clear background, so it takes no
+    /// room of its own). Off (the default, and what a file from before reads as): the timer
+    /// is drawn on a clear background, its sun or moon and text shadowed so they read over the radar,
+    /// the arrow or the world. On: the dark box as before. /rdef daynight clear | box.
+    /// </summary>
+    public bool DayNightBox;
+    /// <summary>
     /// Shortcuts clear a stuck busy state (2026-11-04, a player's ask): a press held only by the client's
     /// busy count (nothing of ours or RynthAi's in flight, no gesture, no "You're too busy" just now) resets
     /// the count as RynthAi's /ra clearbusy does (the engine's ForceResetBusyCount), then goes, once per

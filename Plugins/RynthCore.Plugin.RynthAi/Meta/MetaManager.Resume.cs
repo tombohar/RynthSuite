@@ -53,6 +53,7 @@ internal sealed partial class MetaManager
         s.RouteLines = _settings.CurrentRoute != null && _settings.CurrentRoute.Points.Count > 0
             ? new List<string>(_settings.CurrentRoute.ToLines())
             : new List<string>();
+        s.RouteMadeBy = _settings.CurrentRoute?.MadeBy ?? "";
         s.NavIndex = _settings.ActiveNavIndex;
         s.NavEnabled = _settings.EnableNavigation;
     }
@@ -107,6 +108,7 @@ internal sealed partial class MetaManager
 
         _settings.CurrentNavPath = s.NavPath;
         _settings.CurrentRoute = s.RouteLines.Count > 0 ? NavRouteParser.LoadFromLines(s.RouteLines) : new NavRouteParser();
+        _settings.CurrentRoute.MadeBy = s.RouteMadeBy ?? "";
         _settings.ActiveNavIndex = Math.Clamp(s.NavIndex, 0, Math.Max(0, _settings.CurrentRoute.Points.Count));
         _settings.EnableNavigation = s.NavEnabled;
     }

@@ -144,9 +144,9 @@ internal static class VitalWandGateTests
         SetVitals(b, 54, 100, 100);
         Check.True(b.BuffsWaitForFight(), "54% under Heal At 60% in a fight: buffs wait");
         Check.True(b.BuffsWaitForFight(), "still waiting");
-        // Since 2026-11-20 the fight alone holds them ("clear the mobs nearby before we rebuff").
+        // 2026-11-20 to 12-01 the fight alone held them; since 2026-12-01 only Heal At does ("rebuff starts regardless").
         SetVitals(b, 70, 100, 100);
-        Check.True(b.BuffsWaitForFight(), "back over Heal At, the fight still on: buffs still wait");
+        Check.False(b.BuffsWaitForFight(), "back over Heal At, the fight still on: buffs go");
         SetVitals(b, 40, 100, 100);
         b.InCombatOverride = () => false;
         Check.False(b.BuffsWaitForFight(), "out of a fight: buffs go on even under Heal At");

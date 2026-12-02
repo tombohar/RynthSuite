@@ -124,6 +124,14 @@ public sealed class NavRouteParser
     public bool NavmeshCorners { get; set; }
 
     /// <summary>
+    /// What built this route in memory when no one recorded or loaded it (the dungeon patrol, a hunt's
+    /// walk, Camp, a go-to...): the Meta panel's "Embed loaded" refuses it, so a meta never freezes a
+    /// generated path (MetaNavEmbedding.DescribeLoaded, 2026-11-30). Empty for files, metas, the nav
+    /// editor and recording. Never saved with the route.
+    /// </summary>
+    public string MadeBy { get; set; } = string.Empty;
+
+    /// <summary>
     /// Non-null if the last load hit an unknown waypoint type or a malformed
     /// line. The route still holds whatever points parsed cleanly before that.
     /// </summary>

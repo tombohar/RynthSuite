@@ -1262,6 +1262,7 @@ internal sealed class LegacyMetaUi
                 : $"Loaded {loaded.Rules.Count} rules / {stateCount} states from {name} — {loaded.Warnings.Count} warning(s): {loaded.Warnings[0]}";
             _statusTime = RynthClock.Now;
             NoteCallStates(filePath, loaded.Rules);
+            EmbedFileRoutes("load");
             return true;
         }
         catch (Exception ex)
@@ -1270,6 +1271,29 @@ internal sealed class LegacyMetaUi
             _statusTime = RynthClock.Now;
             return false;
         }
+    }
+
+    /// <summary>
+    /// The loaded meta's Embedded Nav Routes that it doesn't carry (it named a NavProfiles file) are
+    /// copied in, and a .af is written with them once, so the meta stops needing the files
+    /// (MetaNavEmbedding). A .met keeps them in memory (its first edit saves the .af); a read-only
+    /// file isn't written. <paramref name="when"/> names the load for the log.
+    /// </summary>
+    internal void EmbedFileRoutes(string when)
+    {
+        string path = _settings.CurrentMetaPath ?? string.Empty;
+        List<string> added;
+        lock (_settings.MetaRulesLock)
+            added = MetaNavEmbedding.EmbedMissing(_settings.MetaRules, _settings.EmbeddedNavs, Saver.NavFolder(), Log);
+        if (added.Count == 0 || path.Length == 0) return;
+        if (!Path.GetExtension(path).Equals(".af", StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0) return;
+        }
+        catch { return; }
+        Saver.SaveTo(path, $"{when}: routes embedded from NavProfiles",
+            $"; route{(added.Count == 1 ? "" : "s")} {string.Join(", ", added)} now inside the meta");
     }
 
     /// <summary>The status line of the last load (why it failed, or what it loaded).</summary>

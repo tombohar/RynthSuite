@@ -267,21 +267,41 @@ internal sealed partial class LegacyDashboardRenderer
                 break;
 
             case "trailToRoute":
-            {
-                NavCrumb[] trail = NavBreadcrumbs?.Trail ?? Array.Empty<NavCrumb>();
-                List<NavPoint> pts = NavBreadcrumbTracker.TrailToPoints(trail, _settings.NavOverlay.RecordSpacingYards, cmd.Reverse);
-                if (pts.Count < 2) { SetNavEditStatus("The trail is too short to make a route."); return; }
-                _settings.IsRecordingNav = false;
-                // A new unsaved route: the loaded file on disk is not changed (Save As keeps it).
-                _settings.CurrentRoute = new NavRouteParser { RouteType = NavRouteType.Once, Points = pts };
-                _settings.CurrentNavPath = string.Empty;
-                _settings.ActiveNavIndex = 0;
-                RefreshNavFiles();
-                SaveSettings();
-                SetNavEditStatus($"{(cmd.Reverse ? "Backtrack" : "Trail")} route created: {pts.Count} points (unsaved).");
+                SetNavEditStatus(TrailToRoute(cmd.Reverse, null, out _));
                 break;
-            }
         }
+    }
+
+    /// <summary>
+    /// The breadcrumb trail (its newest unbroken stretch) becomes the current route, walked again or
+    /// backwards (<paramref name="reverse"/>), and with <paramref name="saveAs"/> it is saved as
+    /// NavProfiles\&lt;name&gt;.nav (report R-20261129-210845-0574: "a nav route made from your
+    /// breadcrumbs"; the Nav panel's Tools menu had it, /ra navtrail route|back gives it a name too).
+    /// Returns the line to show; <paramref name="made"/> is false when no route was made.
+    /// </summary>
+    internal string TrailToRoute(bool reverse, string? saveAs, out bool made)
+    {
+        made = false;
+        NavCrumb[] trail = NavBreadcrumbs?.Trail ?? Array.Empty<NavCrumb>();
+        List<NavPoint> pts = NavBreadcrumbTracker.TrailToPoints(trail, _settings.NavOverlay.RecordSpacingYards, reverse);
+        if (pts.Count < 2)
+            return _settings.NavOverlay.TrackBreadcrumbs
+                ? "The trail is too short to make a route: walk a while first."
+                : "No trail to make a route from: turn Breadcrumbs on (/ra navtrail on) and walk a while.";
+        _settings.IsRecordingNav = false;
+        // A new unsaved route: the loaded file on disk is not changed (Save As keeps it).
+        _settings.CurrentRoute = new NavRouteParser { RouteType = NavRouteType.Once, Points = pts };
+        _settings.CurrentNavPath = string.Empty;
+        _settings.ActiveNavIndex = 0;
+        made = true;
+        string what = $"{(reverse ? "Backtrack" : "Trail")} route created: {pts.Count} points";
+        if (string.IsNullOrWhiteSpace(saveAs))
+        {
+            RefreshNavFiles();
+            SaveSettings();
+            return what + " (unsaved).";
+        }
+        return what + ". " + SaveRoute(saveAs).Replace("[RynthAi] ", "");
     }
 
     /// <summary>Copy-on-write route edit, then the route file autosave.</summary>

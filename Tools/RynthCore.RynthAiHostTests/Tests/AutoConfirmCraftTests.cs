@@ -37,7 +37,7 @@ internal static unsafe class AutoConfirmCraftTests
         r.Add("autoconfirm: logout releases the arm", Logout);
         r.Add("autoconfirm: settings - off at 100 by default, saved, copied, sent to the engine face as nullable fields", Settings);
         r.Add("autoconfirm: /ra autoconfirm on|off|<percent>|status always answers", Command);
-        r.Add("/ub prepclick yes [ms] arms a Yes for the next yes/no prompt (5-60 s); no disarms (R-20261125-144721-b49a)", UbPrepClick);
+        r.Add("/ub prepclick yes [seconds] arms a Yes for the next yes/no prompt (15 s by default, 5 s-5 min); no and stop disarm (R-20261125-144721-b49a, 12-01 audit)", UbPrepClick);
     }
 
     // ── The fake engine's confirmation calls (static: function pointers can't capture) ──────────
@@ -146,15 +146,22 @@ internal static unsafe class AutoConfirmCraftTests
 
             Check.True(Run("/ub prepclick yes 100"), "taken");
             Check.Eq(ArmCalls.Count, 1, "one arm");
-            Check.Eq(ArmCalls[0], (RynthCoreHost.ConfirmationKind.YesNo, 0, RynthAiPlugin.PrepClickMinMs), "a Yes for the next yes/no prompt, 100 ms raised to 5 s");
+            Check.Eq(ArmCalls[0], (RynthCoreHost.ConfirmationKind.YesNo, 0, 100_000), "a Yes for the next yes/no prompt within 100 s (UtilityBelt's seconds)");
             Check.Eq(Prompt(0, RynthCoreHost.ConfirmationKind.YesNo), RynthCoreHost.ConfirmationOutcome.Accepted, "the prompt is answered Yes");
             Check.False(FakeHost.Logs.Any(l => l.Contains("no RynthAi equivalent")), "no longer 'ignored'");
 
+            Run("/ub prepclick yes");
+            Check.Eq(ArmCalls[^1].Timeout, RynthAiPlugin.PrepClickDefaultMs, "no number: 15 s");
+            Run("/ub prepclick yes 2");
+            Check.Eq(ArmCalls[^1].Timeout, RynthAiPlugin.PrepClickMinMs, "2 s raised to 5 s (metas send it again before each hand-in)");
             Run("/ub prepclick yes 999999");
-            Check.Eq(ArmCalls[^1].Timeout, RynthAiPlugin.PrepClickMaxMs, "at most 60 s");
+            Check.Eq(ArmCalls[^1].Timeout, RynthAiPlugin.PrepClickMaxMs, "at most 5 min");
             Run("/ub prepclick no");
             Check.Eq(ArmCalls[^1].Timeout, 0, "no: disarmed");
             Check.Eq(Prompt(0, RynthCoreHost.ConfirmationKind.YesNo), RynthCoreHost.ConfirmationOutcome.Shown, "the next prompt is left to the client");
+            Run("/ub prepclick yes 30");
+            Check.True(Run("/ub prepclick stop"), "stop: taken (it answered with the usage before)");
+            Check.Eq(ArmCalls[^1].Timeout, 0, "stop: disarmed");
         }
         finally { TickIsolationTests.Done(); FakeHost.ConfigureApi = null; }
     }

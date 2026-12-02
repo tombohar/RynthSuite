@@ -235,6 +235,14 @@ public sealed partial class RynthDefectivePlugin : RynthPluginBase
                 break;
             case DefVerb.DayNight:
             {
+                if (c.Text is "clear" or "box")
+                {
+                    // The timer's background (2026-12-01): kept with the character's settings.
+                    _session.Settings.DayNightBox = c.Text == "box";
+                    RequestSave();
+                    Answer(DefReplies.DayNightLook(_session.Settings.DayNightBox));
+                    break;
+                }
                 // The window shown or hidden, and the time now in the reply (an engine without the window: the time only).
                 RynthPanelOpen mode = c.Text == "show" ? RynthPanelOpen.Open : c.Text == "hide" ? RynthPanelOpen.Close : RynthPanelOpen.Toggle;
                 int state = UsesShortcutBar ? Host.SetPanelOpen(Clock.DayNightWindow.Title, mode) : -1;

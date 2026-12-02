@@ -390,71 +390,55 @@ public partial class BuffManager : IDisposable
         return _healthFellAt != DateTime.MinValue && (now - _healthFellAt).TotalMilliseconds < HealthFellCountsMs;
     }
 
-    // ── Buffs wait for the fight (2026-11-07, every buff since 2026-11-20) ──
+    // ── Buffs in a fight (2026-11-07; 2026-11-20; the rule since 2026-12-01) ──
     // 2026-11-07: a character cast four weapon auras (2.4 s each) one after another with a golem's Force Bolts
     // hitting him and his health under Heal At; the emergency heal then waited for the last aura's cast and
-    // he died. Then only health under Heal At held the buffs back.
-    // 2026-11-20, DreamWeave Thread 0x5C47: a Virindi dispelled Robustify and Executor's Blessing in the
-    // middle of a fight. RynthAi put his hand wraps away for the staff and cast them with a Rager on him and
-    // five monsters in range, and he died 4 s later. The owner: "dispel makes sense... but i think we should
-    // clear the mobs nearby before we rebuff". So in a fight (a monster within Monster Range, or health
-    // falling: InCombatNow) no new buff cast starts, whatever the health; one already sent finishes. The
-    // arbiter doesn't give Buffing the tick for buffs, so combat goes first, and the heals (a vital recharge
-    // keeps its slot). A rebuff run under way stops between two casts and carries on once the fight is over.
-    // The same for a dispelled buff and one at Rebuff With. A Force Rebuff the player asked for still goes in a
-    // fight (their own ask), except under Heal At, as before.
+    // he died. Since then no buff cast starts in a fight while health is under Heal At: the heals go first.
+    // 2026-11-20 (DreamWeave Thread 0x5C47, two buffs dispelled mid-fight and recast with a Rager on him):
+    // every buff waited for the fight's end. At a spot that never empties that never came (2026-11-25,
+    // R-20261125-130039-e3bc: buffs waited almost 7 hours, ran out, the character died); a 2-minute cap
+    // followed. Since 2026-12-01: once a buff is under the set timer, the rebuff starts regardless; the idle
+    // rebuff is the higher timer and picks quiet moments, and when a monster comes the fight goes on until a
+    // buff reaches the regular timer.
+    // So: a buff at or under Rebuff With (RebuffSecondsRemaining), or gone, is rebuffed now, fight or not;
+    // a run it starts carries on in a fight. Only health under Heal At in a fight holds a cast back. The
+    // earlier line (Rebuff When Idle's margin) is used only while idle (IdleTopOffNow); an early run stops
+    // when a monster comes (EndIdleTopOffRun), and in a fight a buff is due only at Rebuff With again.
+    // Dispels (2026-12-01, an option): with Recast dispelled buffs in a fight
+    // (RecastDispelledInFight) off, a fight with only gone buffs due (none present and at Rebuff With) waits
+    // for its end, as 2026-11-20; a run under way, or one a buff at Rebuff With starts, still goes.
     private bool _buffFightWaitOn;                         // a wait with buffs to cast was logged
     private DateTime _buffFightWaitSince = DateTime.MinValue;
     private DateTime _buffFightNeedCheckedAt = DateTime.MinValue;
+    private bool _buffFightRunLogged;                      // "rebuffing in the fight" logged for this fight
 
-    // ── A fight that never ends (2026-11-25, R-20261125-130039-e3bc) ──
-    // Conquest, a spot that respawns constantly with Monster Range 10: never more than ~15 s without a
-    // monster in range, so the wait above never ended. Buffs waited 24,811 s (almost 7 hours), ran out,
-    // and the character died several times; Force Rebuff (cast in the fight) worked. Now once buffs
-    // have waited BuffFightWaitMaxSec through one unbroken fight, a full pass goes in it, the way a Force
-    // Rebuff does: never while health is under Heal At, and it stops once nothing is due. A short fight
-    // (the 11-20 Thread dispel case) is over long before that and still waits.
-    internal const int BuffFightWaitMaxSec = 120;
-    private bool _buffFightPass;                           // a pass let through a fight that doesn't end
-    private bool _buffFightPassNeed;                       // NeedsAnyBuff, asked at most once a second during a pass
-    private DateTime _buffFightPassCheckedAt = DateTime.MinValue;
-
-    /// <summary>True in a fight: no new buff cast. A Force Rebuff the player asked for waits only while health
-    /// is under Heal At. Logs the start (when there are buffs to cast) and the end of each wait.</summary>
+    /// <summary>True when no new buff cast may start: in a fight with health under Heal At. Logs the start
+    /// (when there are buffs to cast) and the end of each wait, and once per fight a rebuff that goes in it.</summary>
     public bool BuffsWaitForFight()
     {
         bool fight = InCombatNow();
         bool hurt = _settings.HealAt > 0 && _vitals.HealthPct > 0 && _vitals.HealthPct < _settings.HealAt;
-        bool playersOwn = _isForceRebuffing && !_isAutoBatchRebuff;
         DateTime now = RynthClock.Now;
-        if (_buffFightPass)
-        {
-            // The pass ends with the fight or once nothing is due.
-            if ((now - _buffFightPassCheckedAt).TotalMilliseconds >= 1000)
-            {
-                _buffFightPassCheckedAt = now;
-                _buffFightPassNeed = NeedsAnyBuff();
-            }
-            if (!fight || !_buffFightPassNeed)
-            {
-                _buffFightPass = false;
-                _host.Log($"[Buff] the rebuff pass in the fight is done ({(fight ? "nothing left to cast" : "the fight is over")}).");
-            }
-        }
-        else if (fight && _buffFightWaitOn && (now - _buffFightWaitSince).TotalSeconds >= BuffFightWaitMaxSec)
-        {
-            _buffFightPass = true;
-            _buffFightPassNeed = true;
-            _buffFightPassCheckedAt = now;
-            _host.Log($"[Buff] buffs have waited {(now - _buffFightWaitSince).TotalSeconds:0} s for a fight that doesn't end (a monster always within range): " +
-                      "a full rebuff pass goes now, in the fight, as Force Rebuff does (never under Heal At).");
-        }
-        bool wait = fight && (!(playersOwn || _buffFightPass) || hurt);
+        if (!fight) _buffFightRunLogged = false;
+        bool dispelWait = fight && !hurt && !_settings.RecastDispelledInFight && !_isForceRebuffing
+                          && NeedsAnyBuff() && !AnyBuffOnTimer(BuildDynamicBuffList(), _settings.RebuffSecondsRemaining);
+        bool wait = fight && (hurt || dispelWait);
         if (!wait)
         {
             if (_buffFightWaitOn)
-                _host.Log($"[Buff] buffs go on: {(!fight ? "the fight is over" : _buffFightPass ? "the fight doesn't end, so they go in it" : $"health {_vitals.HealthPct}%, back over Heal At, for the Force Rebuff you asked for")} (they waited {(now - _buffFightWaitSince).TotalSeconds:0} s).");
+                _host.Log($"[Buff] buffs go on: {(!fight ? "the fight is over" : $"health {_vitals.HealthPct}%, back over Heal At")} (they waited {(now - _buffFightWaitSince).TotalSeconds:0} s).");
             _buffFightWaitOn = false;
+            if (fight && !_buffFightRunLogged && (_isForceRebuffing || (now - _buffFightNeedCheckedAt).TotalMilliseconds >= 1000))
+            {
+                _buffFightNeedCheckedAt = now;
+                if (_isForceRebuffing || NeedsAnyBuff())
+                {
+                    _buffFightRunLogged = true;
+                    _host.Log(_isForceRebuffing && !_isAutoBatchRebuff
+                        ? $"[Buff] rebuffing in the fight ({FightWhy(false)}): the Force Rebuff you asked for."
+                        : $"[Buff] rebuffing in the fight ({FightWhy(false)}): a buff is at or under Rebuff With ({_settings.RebuffSecondsRemaining} s) or gone, so it goes now.");
+                }
+            }
             return false;
         }
         // Logged only when something is held back (a fight with every buff up isn't a wait); asked once a second.
@@ -465,7 +449,9 @@ public partial class BuffManager : IDisposable
             {
                 _buffFightWaitOn = true;
                 _buffFightWaitSince = now;
-                _host.Log($"[Buff] buffs wait: {FightWhy(hurt)}; they go on once the fight is over (combat and the heals first).");
+                _host.Log(dispelWait
+                    ? $"[Buff] buffs wait: {FightWhy(false)}; a dispelled buff waits for the fight's end (Recast dispelled buffs in a fight is off)."
+                    : $"[Buff] buffs wait: {FightWhy(hurt)}; the heals first, the buffs once health is back over Heal At or the fight is over.");
             }
         }
         return true;
@@ -484,8 +470,8 @@ public partial class BuffManager : IDisposable
     // The checkbox was saved and shown since the first version but nothing read it (a player asked,
     // 2026-10-30, whether "buff only when idle" was implemented). What it means (the owner): an earlier
     // timer for idle moments. The regular rebuff is unchanged: a buff at or under Rebuff With
-    // (RebuffSecondsRemaining), or dispelled, is recast as always, once a fight is over (BuffsWaitForFight,
-    // since 2026-11-20; before that in a fight too). With the option
+    // (RebuffSecondsRemaining), or dispelled, is recast at once, fight or not (2026-11-20 to 12-01 it waited
+    // for the fight's end; now only health under Heal At in a fight holds it, BuffsWaitForFight). With the option
     // on and the bot idle (IdleForTopOff: no fight target, no monster within Monster Range, no corpse
     // to loot, no salvage), a rebuff run also starts once a buff is at or under Rebuff With plus the
     // margin (default 2 minutes). Such an early run never starts in a fight, and one under way stops
@@ -3356,6 +3342,27 @@ public partial class BuffManager : IDisposable
     // Families currently parked in _buffFailCooldownUntil are skipped so a parked
     // family can't keep retriggering the batch (which would otherwise loop:
     // batch starts → clears cooldown → cast again → silent no-show → re-park).
+    /// <summary>A buff that is on but at or under <paramref name="thresholdSec"/> (a gone one doesn't count): due
+    /// by its timer, not by a dispel. The shield's count when all of them are on and one is under the line.</summary>
+    private bool AnyBuffOnTimer(List<string> desiredBuffs, int thresholdSec)
+    {
+        DateTime now = RynthClock.Now;
+        foreach (string buffBaseName in desiredBuffs)
+        {
+            AcSkillType castSkill = SkillFor(buffBaseName);
+            if (!IsSkillUsable(castSkill)) continue;
+            int spellId = FindBestSpellId(buffBaseName, castSkill);
+            if (spellId == 0) continue;
+            int family = SpellTableStub.GetById(spellId)?.Family ?? 0;
+            if (family != 0
+                && _buffFailCooldownUntil.TryGetValue(family, out DateTime coolUntil)
+                && now < coolUntil)
+                continue;
+            if (IsBuffActive(spellId, 0) && !IsBuffActive(spellId, thresholdSec)) return true;
+        }
+        return ShieldBuffBelowThreshold(desiredBuffs, thresholdSec) && !ShieldBuffBelowThreshold(desiredBuffs, 0);
+    }
+
     private bool AnyBuffBelowThreshold(List<string> desiredBuffs, int thresholdSec)
     {
         DateTime now = RynthClock.Now;

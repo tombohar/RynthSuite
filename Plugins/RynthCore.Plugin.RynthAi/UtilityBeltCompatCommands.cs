@@ -32,7 +32,7 @@ public sealed partial class RynthAiPlugin
     /// </summary>
     private static readonly HashSet<string> UbNoEquivalentVerbs = new(StringComparer.OrdinalIgnoreCase)
     {
-        "acobject", "autologin", "autoloot", "autosalvage", "autosalvagedebug", "autosalvagereload",
+        "acobject", "autologin", "autoloot", "autosalvagedebug", "autosalvagereload",
         "bankparse", "breakallegiance", "bridge", "calcdamage", "chat", "chatfilter", "chunkaeth",
         "chunkaetheria", "chunkdebug", "chunkreset", "chunkstatus", "clapstatus", "dispel", "dispeltool",
         "egg", "element", "enlighten", "enlightenment", "getjob", "getui", "invcache", "joke", "keystore",
@@ -200,7 +200,16 @@ public sealed partial class RynthAiPlugin
     // "yes" arms a Yes for the next yes/no prompt (ConfirmationRequest YesNo) within the time given in
     // ms, never under PrepClickMinMs (metas send it again before each hand-in), at most PrepClickMaxMs.
     // "no" disarms (the engine can't say No to a prompt without a percent: the client shows it).
-    internal const int PrepClickMinMs = 5000, PrepClickMaxMs = 60000;
+    // 2026-12-01 command audit: UtilityBelt's number is seconds ("yes 100" is 100 s), read here as ms and
+    // raised to 5 s, so a long hand-in run lost its Yes; "stop" wasn't known. Now seconds, 15 s when none
+    // is given, 5 s to 5 min; stop and no disarm.
+    internal const int PrepClickMinMs = 5000, PrepClickMaxMs = 300_000, PrepClickDefaultMs = 15_000;
+
+    /// <summary>The Yes window for /ub prepclick's number of seconds (15 s when none), 5 s to 5 min.</summary>
+    internal static int PrepClickMs(string? seconds) =>
+        double.TryParse(seconds, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sec)
+            ? (int)Math.Clamp(sec * 1000, PrepClickMinMs, PrepClickMaxMs)
+            : PrepClickDefaultMs;
 
     private void UbPrepClick(string answer, string number)
     {
@@ -209,20 +218,21 @@ public sealed partial class RynthAiPlugin
             UbNoEquivalent("prepclick", "this RynthCore can't answer prompts (it needs a newer core)");
             return;
         }
-        if (answer is "no" or "n" or "off" or "cancel")
+        if (answer is "no" or "n" or "off" or "cancel" or "stop")
         {
             Host.ArmConfirmation(RynthCoreHost.ConfirmationKind.YesNo, 0, 0);
             Reply.Answered();
-            Host.Log("[RynthAi] /ub prepclick no: disarmed; the next yes/no prompt is left to you.");
+            Host.Log(answer == "stop"
+                ? "[RynthAi] /ub prepclick stop: disarmed; the next yes/no prompt is left to you."
+                : "[RynthAi] /ub prepclick no: disarmed; the next yes/no prompt is left to you (RynthCore can only answer Yes to it).");
             return;
         }
         if (answer is not ("yes" or "y" or ""))
         {
-            ReplyFail("[RynthAi] Usage: /ub prepclick yes|no [ms]");
+            ReplyFail("[RynthAi] Usage: /ub prepclick yes|no|stop [seconds]");
             return;
         }
-        int ms = int.TryParse(number, out int n) ? n : 0;
-        ms = Math.Clamp(ms, PrepClickMinMs, PrepClickMaxMs);
+        int ms = PrepClickMs(number);
         int r = Host.ArmConfirmation(RynthCoreHost.ConfirmationKind.YesNo, 0, ms);
         if (r == 1)
         {

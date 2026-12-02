@@ -148,6 +148,8 @@ public sealed class LegacyUiSettings
     // What the next monster is chosen by (2026-11-08, OutdoorHunt.PickMode): 0 the nearest (the hunt as
     // it was), 1 the biggest pack, 2 the pack worth the most experience (learned XP per kill).
     public int OutdoorHuntPick = 0;
+    /// <summary>With nothing in range, walk round the parts of Hunt Radius not looked at lately (2026-12-01; on by default).</summary>
+    public bool OutdoorHuntRoam = true;
     // On: macro start, loading a Circular or Linear route, and nav taking over again after a
     // pause that moved the character (combat, looting, buffing, doors) all head for the closest
     // waypoint on the route. Off: a pause carries on to the waypoint it was heading for, a macro
@@ -616,6 +618,14 @@ public sealed class LegacyUiSettings
     /// listed weapons. A mastery for an untrained skill is never cast, whatever this says.
     /// </summary>
     public bool SkipUnusableBuffs = true;
+    /// <summary>
+    /// Buffing > Recast dispelled buffs in a fight (on by default; 2026-12-01: recasting dispels is
+    /// an option). On: a buff a monster dispels is recast at once, fight or not, like any buff at Rebuff With.
+    /// Off: in a fight a dispelled (gone) buff waits until no monster is within Monster Range; a buff at or
+    /// under Rebuff With still goes in the fight, and the run it starts takes the dispelled one along.
+    /// A profile saved before the setting loads it on. Read by BuffManager.BuffsWaitForFight.
+    /// </summary>
+    public bool RecastDispelledInFight = true;
     /// <summary>
     /// Buffing > Use fellowship buffs in a fellowship (off by default): in a fellowship, a buff with a
     /// fellowship version (the Conclave attributes, the Clutch defenses, the Chants masteries, the Wards
@@ -1726,6 +1736,7 @@ public sealed class SettingsBridgePayload
     // Settings face must leave the setting alone rather than force it either way.
     public bool? CastBuffsOverItemBuffs { get; set; }
     public bool? SkipUnusableBuffs { get; set; }
+    public bool? RecastDispelledInFight { get; set; }   // Recast dispelled buffs in a fight (2026-12-01); absent = unchanged
     public bool? UseFellowshipBuffs { get; set; }   // Use fellowship buffs in a fellowship (2026-11-27); absent = unchanged
     // Null (absent) likewise leaves the unticked prots/banes alone; an empty list ticks them all.
     public List<string>? DisabledBuffs { get; set; }

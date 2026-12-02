@@ -662,10 +662,22 @@ public sealed partial class RynthAiPlugin
         ReplyOk($"[RynthAi] Nav HUD {(o.ShowHud ? "shown" : "hidden")}.");
     }
 
-    /// <summary>/ra navtrail [on|off|toggle|clear] — breadcrumb tracking switch, wipe, or a status report.</summary>
+    /// <summary>
+    /// /ra navtrail [on|off|toggle|clear|route [name]|back [name]] — breadcrumb tracking switch, wipe,
+    /// the trail as the route (walked again, or back) and saved as name.nav when a name is given,
+    /// or a status report.
+    /// </summary>
     private void HandleNavTrailCommand(string[] parts)
     {
         string arg = parts.Length > 2 ? parts[2].ToLowerInvariant() : "";
+        if (arg is "route" or "back")
+        {
+            if (_dashboard == null) { ReplyFail("[RynthAi] Settings not ready (log in first)."); return; }
+            string? name = parts.Length > 3 ? string.Join(" ", parts, 3, parts.Length - 3).Trim() : null;
+            string line = _dashboard.TrailToRoute(arg == "back", name, out bool made);
+            if (made) ReplyOk("[RynthAi] " + line); else ReplyFail("[RynthAi] " + line);
+            return;
+        }
         if (arg == "clear")
         {
             _navBreadcrumbs?.RequestClear();
@@ -684,7 +696,8 @@ public sealed partial class RynthAiPlugin
         bool tracking = _dashboard?.Settings.NavOverlay.TrackBreadcrumbs ?? false;
         int n = _navBreadcrumbs?.Trail.Length ?? 0;
         double yd = _navBreadcrumbs?.TrailYards ?? 0;
-        ChatLine($"[RynthAi] Breadcrumbs {(tracking ? "on" : "off")}: {n} points, {yd:F0} yd. Use /ra navtrail on|off|clear.");
+        ChatLine($"[RynthAi] Breadcrumbs {(tracking ? "on" : "off")}: {n} points, {yd:F0} yd. Use /ra navtrail on|off|clear, " +
+                 "or /ra navtrail route [name] (back [name] to walk it backwards) to make the trail your route.");
     }
 
     /// <summary>/ra navoverlay [on|off] — route overlay (rings / lines, waypoint labels, guide line); no argument toggles.</summary>

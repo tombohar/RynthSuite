@@ -45,7 +45,8 @@ internal sealed record DashboardFiles(
     string[] Metas, int MetaIdx,
     string[] Buffs, int BuffIdx,
     string ProfileName, string NavName, string LootName, string MetaName, string BuffName,
-    int LootMode = 0);
+    int LootMode = 0,
+    string[]? Layouts = null, int LayoutIdx = -1, string LayoutName = "None");
 
 internal sealed partial class LegacyDashboardRenderer
 {
@@ -76,7 +77,7 @@ internal sealed partial class LegacyDashboardRenderer
     /// <summary>The five pickers' lists (copied under the lists' lock) and the entry in use. Any thread.</summary>
     internal DashboardFiles ReadDashboardFiles()
     {
-        string[] profiles, navs, loots, metas, buffs;
+        string[] profiles, navs, loots, metas, buffs, layouts;
         lock (_profileListsLock)
         {
             profiles = _profiles.ToArray();
@@ -84,7 +85,10 @@ internal sealed partial class LegacyDashboardRenderer
             loots = _lootFiles.ToArray();
             metas = _metaFiles.ToArray();
             buffs = _buffFiles.ToArray();
+            layouts = _layoutFiles.ToArray();
         }
+        string layoutName = _layoutName;
+        int layoutIdx = layoutName.Length > 0 ? Array.FindIndex(layouts, n => n.Equals(layoutName, StringComparison.OrdinalIgnoreCase)) : -1;
         string profile = _settings.SelectedProfile ?? "Default";
         return new DashboardFiles(
             profiles, Math.Max(0, Array.IndexOf(profiles, profile)),
@@ -97,7 +101,8 @@ internal sealed partial class LegacyDashboardRenderer
             LootLineName(),
             string.IsNullOrEmpty(_settings.CurrentMetaPath) ? "None" : Path.GetFileNameWithoutExtension(_settings.CurrentMetaPath),
             string.IsNullOrEmpty(_settings.CurrentBuffProfilePath) ? BuiltInBuffProfileLabel : Path.GetFileNameWithoutExtension(_settings.CurrentBuffProfilePath),
-            Loot.LootModes.Clamp(_settings.LootMode));
+            Loot.LootModes.Clamp(_settings.LootMode),
+            layouts, layoutIdx, layoutName.Length > 0 ? layoutName : "None");
     }
 
     /// <summary>

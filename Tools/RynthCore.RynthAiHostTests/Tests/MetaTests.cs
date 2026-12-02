@@ -46,6 +46,7 @@ internal static class MetaTests
         r.Add("meta: need-to-buff with no buff manager, unknown condition types", NeedToBuffAndUnknown);
         r.Add("meta action: chat commands, /ra, /vt and /mt", ChatCommands);
         r.Add("meta action: the /vt verbs and options the metas use that were missing (2026-10-17)", VtPortedVerbs);
+        r.Add("meta action (12-01 command audit): reverseroute true|false sets the direction, query says it; addnavjump; SwitchWandToDebuff leaves dispel items alone", VtCommandAudit);
         r.Add("meta action: SetMetaState, CallMetaState and ReturnFromCall", CallReturn);
         r.Add("meta action: All runs every child in order", AllAction);
         r.Add("meta action: embedded nav route", EmbeddedNav);
@@ -922,6 +923,43 @@ internal static class MetaTests
         RunAction(reversed, A.ChatCommand, "/vt reverseroute");
         Check.Near(reversed.S.CurrentRoute.Points[0].EW, 3, 1e-9, "route reversed");
         Check.Eq(reversed.S.ActiveNavIndex, 2, "index mirrored");
+    }
+
+    // 2026-12-01 command audit (every command a meta sends must work, or metas break): commands taken
+    // but done wrong. reverseroute flipped on every call whatever its true/false; addnavjump wasn't known;
+    // SwitchWandToDebuff switched dispel items on.
+    private static void VtCommandAudit()
+    {
+        FakeHost.Reset();
+        var rig = new Rig(FakeHost.Create(), Player);
+        rig.S.CurrentRoute = NavRouteParser.LoadFromLines(NavLines(2,
+            (0, 1, 1, NoTrailer), (0, 2, 2, NoTrailer), (0, 3, 3, NoTrailer)));
+        rig.S.ActiveNavIndex = 0;
+        RunAction(rig, A.ChatCommand, "/vt reverseroute true");
+        Check.Near(rig.S.CurrentRoute.Points[0].EW, 3, 1e-9, "true: reversed");
+        RunAction(rig, A.ChatCommand, "/vt reverseroute true");
+        Check.Near(rig.S.CurrentRoute.Points[0].EW, 3, 1e-9, "true again (each state entry): still reversed, not flipped back");
+        Check.True(rig.M.RouteReversed, "it knows it is reversed");
+        RunAction(rig, A.ChatCommand, "/vt reverseroute false");
+        Check.Near(rig.S.CurrentRoute.Points[0].EW, 1, 1e-9, "false: the file's own order");
+        RunAction(rig, A.ChatCommand, "/vt reverseroute false");
+        Check.Near(rig.S.CurrentRoute.Points[0].EW, 1, 1e-9, "false again: unchanged");
+        RunAction(rig, A.ChatCommand, "/vt reverseroute");
+        Check.Near(rig.S.CurrentRoute.Points[0].EW, 3, 1e-9, "no argument: the other way");
+        Check.True(rig.M.TryHandleVtCommand("/vt reverseroutequery"), "reverseroutequery is taken");
+        rig.S.CurrentRoute = NavRouteParser.LoadFromLines(NavLines(2, (0, 5, 5, NoTrailer), (0, 6, 6, NoTrailer)));
+        Check.False(rig.M.RouteReversed, "a route newly loaded is in its own order");
+        RunAction(rig, A.ChatCommand, "/vt reverseroute false");
+        Check.Near(rig.S.CurrentRoute.Points[0].EW, 5, 1e-9, "false on the new route: left as it is");
+
+        RunAction(rig, A.ChatCommand, "/vt addnavjump 270 true 650");
+        Check.True(rig.Ra.Contains("/ra nav addjump 650 shift heading 270"), "/vt addnavjump -> /ra nav addjump with the heading: " + string.Join(" | ", rig.Ra));
+        RunAction(rig, A.ChatCommand, "/vt addnavjump 90 false 2000");
+        Check.True(rig.Ra.Contains("/ra nav addjump 1000 heading 90"), "held 1000 ms at most, no shift");
+
+        rig.S.UseDispelItems = false;
+        RunAction(rig, A.ChatCommand, "/vt opt set SwitchWandToDebuff true");
+        Check.False(rig.S.UseDispelItems, "SwitchWandToDebuff no longer turns dispel items on");
     }
 
     // /vt verbs and options found in ub-IT and the metas on disk (universalremote.met, SASocietyTasks.met,

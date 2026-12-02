@@ -16,7 +16,8 @@ namespace RynthCore.Plugin.RynthAi;
 /// in a straight line. A monster with no walkable way to it (on a cliff, in water, inside a closed
 /// building) is left out for <see cref="SkipSec"/>. Monsters are looked for out to <see cref="RangeYd"/>
 /// (Hunt Range); <see cref="RadiusYd"/> (Hunt Radius) keeps the picks within that far of where it started
-/// (0 = anywhere). With nothing in range it waits where it is. That is <see cref="PickMode.Nearest"/>;
+/// (0 = anywhere). With nothing in range it roams (<see cref="Roam"/>, 2026-12-01), else waits where it is.
+/// That is <see cref="PickMode.Nearest"/>;
 /// since 2026-11-08 the setting can go for the biggest pack or the most experience instead (PickPack).
 ///
 /// Buildings (2026-10-25, Tom: "the entire radar range, also going inside houses"): RynthNav's map ends
@@ -217,6 +218,33 @@ internal sealed class OutdoorHunt
     private Func<Vec, Vec, PathResult> _path = (_, _) => new PathResult(PathStatus.Unavailable, Array.Empty<Vec>(), 0, 0);
     private IBuildings? _buildings;
     private int _meBuilding;   // the building the character is in this tick (0: outdoors)
+    private uint _meCellNow;   // the character's cell this tick (the roam's walks)
+
+    // ── Roaming (2026-12-01, report R-20261127-181056-32e4: "it starts to run around but only when mobs are
+    //    there ... would be ideal to map out the area and continue running around the place for more mobs
+    //    not just stop when it cant see any"; it should move around the Hunt Radius) ──
+    // The area (Hunt Radius round where it started; Hunt Range when the radius is "anywhere") is cut into
+    // squares. Every square the character passes through is seen; with no monster to go for, the hunt walks to
+    // the nearest square not seen for RoamRevisitSec (respawns), and on from there. A square it can't get to is
+    // left out for RoamSkipSec. A monster in range ends the roam at the next pick, as before.
+    /// <summary>Roam the area when nothing is in range (the setting OutdoorHuntRoam, on by default).</summary>
+    public bool Roam { get; set; } = true;
+    /// <summary>The squares' side, at least this; bigger in a big area so there are at most about RoamMaxSquares.</summary>
+    public double RoamCellMinYd { get; set; } = 40;
+    public const int RoamMaxSquares = 400;
+    /// <summary>A square seen this long ago is worth a look again (monsters respawn).</summary>
+    public double RoamRevisitSec { get; set; } = 300;
+    /// <summary>A square no walk gets to is left out this long.</summary>
+    public double RoamSkipSec { get; set; } = 600;
+    /// <summary>How many of the nearest unseen squares get a path asked for, per pick.</summary>
+    public int RoamTries { get; set; } = 4;
+    private readonly Dictionary<(int, int), DateTime> _roamSeen = new();
+    private readonly Dictionary<(int, int), DateTime> _roamSkip = new();
+    private bool _roaming;
+    private (int, int) _roamSquare;
+    private Vec _roamTo;
+    /// <summary>Walking to a square of the area not seen lately (no monster in range).</summary>
+    public bool Roaming => _roaming;
 
     public void Start(DateTime now, Vec at)
     {
@@ -226,6 +254,9 @@ internal sealed class OutdoorHunt
         _skip.Clear();
         _skipCells.Clear();
         _snags.Clear();
+        _roamSeen.Clear();
+        _roamSkip.Clear();
+        _roaming = false;
         _lastPlan = _lastPick = _arrivedSince = DateTime.MinValue;
         Note = $"started at {at.X:0},{at.Y:0}";
     }
@@ -234,6 +265,7 @@ internal sealed class OutdoorHunt
     {
         Active = false;
         TargetId = 0;
+        _roaming = false;
         WalkingOut = false;
         _outTries = 0;
     }
@@ -287,7 +319,9 @@ internal sealed class OutdoorHunt
         _buildings = buildings;
         _now = now;
         _meNow = me;
+        _meCellNow = meCell;
         _meBuilding = 0;
+        if (!IsIndoorCell(meCell)) _roamSeen[RoamSquareOf(me)] = now;   // where it stands is seen
         if (IsIndoorCell(meCell))
         {
             int inB = buildings?.BuildingOf(meCell) ?? 0;
@@ -372,9 +406,12 @@ internal sealed class OutdoorHunt
             NewTarget();
         }
 
+        // A roam walk that ran out: its square is seen (got there) or left out (didn't).
+        if (_roaming && routeDone) EndRoamWalk(now, me);
+
         // Choosing (at most once every PickEverySec): the few nearest, by the walk to them.
         if ((now - _lastPick).TotalSeconds < PickEverySec)
-            return new Decision(Act.Idle);
+            return new Decision(_roaming ? Act.None : Act.Idle);
         _lastPick = now;
         if (Pick != PickMode.Nearest) return PickPack(now, me, meCell, candidates, routeDone);
         _viable.Clear();
@@ -414,6 +451,7 @@ internal sealed class OutdoorHunt
     private Decision Go(DateTime now, Candidate c, HuntWalk w, string pack = "")
     {
         if (TargetId != c.Id) NewTarget();
+        if (_roaming) { _roaming = false; Note = $"'{c.Name}' in range: the roam ends"; }
         TargetId = c.Id;
         _targetName = c.Name;
         _plannedTo = c.Pos;
@@ -428,12 +466,121 @@ internal sealed class OutdoorHunt
         return new Decision(Act.Idle, TargetId: c.Id, Why: Note);
     }
 
-    /// <summary>Nothing to hunt: wait where it is (no walk back to the start: Tom 10-23, "it shouldn't bother").</summary>
+    /// <summary>
+    /// Nothing to hunt: roam the area (<see cref="Roam"/>), else wait where it is (no walk back to the start:
+    /// 2026-10-23, not worth it).
+    /// </summary>
     private Decision Waiting()
     {
+        if (Roam && _meBuilding == 0 && !IsIndoorCell(_meCellNow))
+        {
+            if (_roaming) return new Decision(Act.None);   // still on the way
+            Decision? walk = RoamOn(_now, _meNow);
+            if (walk is Decision d) return d;
+        }
         string wait = $"nothing within Hunt Range ({RangeYd:0} yd){(RadiusYd > 0 ? $" inside Hunt Radius ({RadiusYd:0} yd)" : "")}{(Fence != null ? " inside the fence" : "")}: waiting here";
         if (_note != wait) Note = wait;
         return new Decision(Act.Idle);
+    }
+
+    // ── Roaming ───────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>The area roamed: Hunt Radius round the start, else Hunt Range round it.</summary>
+    internal double RoamRadiusYd => RadiusYd > 0 ? RadiusYd : RangeYd;
+
+    /// <summary>The squares' side for the area: <see cref="RoamCellMinYd"/>, or more so there are at most about <see cref="RoamMaxSquares"/>.</summary>
+    internal double RoamCellYd
+    {
+        get
+        {
+            double r = RoamRadiusYd;
+            double forCount = 2 * r / Math.Sqrt(RoamMaxSquares);
+            return Math.Max(RoamCellMinYd, forCount);
+        }
+    }
+
+    internal (int, int) RoamSquareOf(Vec p)
+    {
+        double c = RoamCellYd;
+        return ((int)Math.Floor((p.X - Anchor.X) / c), (int)Math.Floor((p.Y - Anchor.Y) / c));
+    }
+
+    internal Vec RoamSquareCentre((int I, int J) sq, double z)
+    {
+        double c = RoamCellYd;
+        return new Vec(Anchor.X + (sq.I + 0.5) * c, Anchor.Y + (sq.J + 0.5) * c, z);
+    }
+
+    /// <summary>The squares inside the area (and the fence) not seen for <see cref="RoamRevisitSec"/> and not left out, nearest first.</summary>
+    internal List<(int, int)> RoamSquaresToSee(DateTime now, Vec me)
+    {
+        double c = RoamCellYd, r = RoamRadiusYd;
+        int n = (int)Math.Ceiling(r / c);
+        var list = new List<((int, int) Sq, double D)>();
+        for (int i = -n; i < n; i++)
+            for (int j = -n; j < n; j++)
+            {
+                var sq = (i, j);
+                Vec at = RoamSquareCentre(sq, me.Z);
+                if (at.FlatDistanceTo(Anchor) > r) continue;
+                if (Fence != null && !Fence(at)) continue;
+                if (_roamSkip.TryGetValue(sq, out var until) && now < until) continue;
+                if (_roamSeen.TryGetValue(sq, out var seen) && (now - seen).TotalSeconds < RoamRevisitSec) continue;
+                list.Add((sq, at.FlatDistanceTo(me)));
+            }
+        list.Sort((a, b) => a.D.CompareTo(b.D));
+        var squares = new List<(int, int)>(list.Count);
+        foreach (var e in list) squares.Add(e.Sq);
+        return squares;
+    }
+
+    /// <summary>The walk to the nearest square worth a look, or null when there is none (all seen lately, or none reachable).</summary>
+    private Decision? RoamOn(DateTime now, Vec me)
+    {
+        var squares = RoamSquaresToSee(now, me);
+        double c = RoamCellYd;
+        int tried = 0;
+        foreach (var sq in squares)
+        {
+            if (tried >= RoamTries) break;
+            tried++;
+            // The goal a little above: the path finder looks for the ground under a goal, and a square up a
+            // hill would be missed at the character's own height.
+            Vec goal = RoamSquareCentre(sq, me.Z + 30);
+            var w = PlanWalk(me, _meCellNow, goal, 0);
+            var p = w.P;
+            if (p.Status == PathStatus.Unavailable) return null;
+            bool gets = p.Corners.Count > 0 && p.Corners[^1].FlatDistanceTo(goal) <= c * 0.5 && WalkInFence(p);
+            if (!gets)
+            {
+                _roamSkip[sq] = now.AddSeconds(RoamSkipSec);
+                continue;
+            }
+            if (p.Length <= ArrivedYd) { _roamSeen[sq] = now; continue; }
+            _roaming = true;
+            _roamSquare = sq;
+            _roamTo = p.Corners[^1];
+            Note = $"nothing within Hunt Range ({RangeYd:0} yd): roaming to {_roamTo.X:0},{_roamTo.Y:0} ({p.Length:0} yd; "
+                 + $"{squares.Count} of the area's {c:0} yd squares not seen in {RoamRevisitSec / 60:0} min)";
+            return new Decision(Act.Walk, p.Corners, 0, Note);
+        }
+        string done = squares.Count == 0
+            ? $"nothing within Hunt Range, and the whole area ({RoamRadiusYd:0} yd) was looked at in the last {RoamRevisitSec / 60:0} min: waiting here for respawns"
+            : $"nothing within Hunt Range, and no way found to the {squares.Count} part(s) of the area not looked at yet: waiting here";
+        if (_note != done) Note = done;
+        return new Decision(Act.Idle);
+    }
+
+    /// <summary>A roam walk ran out: its square is seen when it got there, else left out for <see cref="RoamSkipSec"/>.</summary>
+    private void EndRoamWalk(DateTime now, Vec me)
+    {
+        _roaming = false;
+        if (me.FlatDistanceTo(_roamTo) <= RoamCellYd * 0.5) _roamSeen[_roamSquare] = now;
+        else
+        {
+            _roamSkip[_roamSquare] = now.AddSeconds(RoamSkipSec);
+            Note = $"the roam walk to {_roamTo.X:0},{_roamTo.Y:0} stopped {me.FlatDistanceTo(_roamTo):0} yd short: that part is left out for {RoamSkipSec / 60:0} min";
+        }
     }
 
     // ── Biggest pack / Most XP (2026-11-08) ────────────────────────────────────────────────────────

@@ -387,6 +387,7 @@ internal sealed partial class ExpressionEngine
 
             // ── List functions ────────────────────────────────────────────────
             "listcreate"      => EvalListCreate(rawArgs),
+            "createlist"      => EvalListCreate(rawArgs),   // UtilityBelt's own name (R-20261201-211257-d2be)
             // These change the list (the reference: "Returns the list object"). A list is text
             // here, so the changed list is written back to the variable it came from.
             "listadd"         => ListOp(rawArgs, A(0), l => EvalListAdd(l, A(1))),
@@ -3728,6 +3729,12 @@ internal sealed partial class ExpressionEngine
             ["StopMacroWhenPackFull"] = (() => B(s.StopMacroWhenPackFull), v => s.StopMacroWhenPackFull = ToDouble(v) != 0),
             ["SummonPets"]          = (() => B(s.SummonPets),          v => s.SummonPets          = ToDouble(v) != 0),
             ["MineOnly"]            = (() => B(s.MineOnly),            v => s.MineOnly            = ToDouble(v) != 0),
+            // 2026-12-01 command audit: settings VTank options map onto (MetaManager.VtOptionMap).
+            ["LootOnlyRareCorpses"] = (() => B(s.LootOnlyRareCorpses), v => s.LootOnlyRareCorpses = ToDouble(v) != 0),
+            ["BlacklistAttempts"]   = (() => I(s.BlacklistAttempts),   v => { if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && double.IsFinite(d)) s.BlacklistAttempts = Math.Clamp((int)Math.Round(d), 1, 20); }),
+            ["ManaTapMinMana"]      = (() => I(s.ManaTapMinMana),      v => { if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && double.IsFinite(d)) s.ManaTapMinMana = Math.Clamp((int)Math.Round(d), 0, 1_000_000); }),
+            ["RestamOthersAt"]      = (() => I(s.RestamOthersAt),      v => { if (int.TryParse(v, out int i)) s.RestamOthersAt = Math.Clamp(i, 0, 100); }),
+            ["InfuseOthersAt"]      = (() => I(s.InfuseOthersAt),      v => { if (int.TryParse(v, out int i)) s.InfuseOthersAt = Math.Clamp(i, 0, 100); }),
             ["UseDispelItems"]      = (() => B(s.UseDispelItems),      v => s.UseDispelItems      = ToDouble(v) != 0),
             ["CastDispelSelf"]      = (() => B(s.CastDispelSelf),      v => s.CastDispelSelf      = ToDouble(v) != 0),
             ["AutoFellowMgmt"]      = (() => B(s.AutoFellowMgmt),      v => s.AutoFellowMgmt      = ToDouble(v) != 0),
@@ -3796,6 +3803,7 @@ internal sealed partial class ExpressionEngine
             ["CastBuffsOverItemBuffs"]       = (() => B(s.CastBuffsOverItemBuffs),       v => s.CastBuffsOverItemBuffs       = ToDouble(v) != 0),
             ["FastBuffChain"]                = (() => B(s.FastBuffChain),                v => s.FastBuffChain                = ToDouble(v) != 0),
             ["SkipUnusableBuffs"]            = (() => B(s.SkipUnusableBuffs),            v => s.SkipUnusableBuffs            = ToDouble(v) != 0),
+            ["RecastDispelledInFight"]       = (() => B(s.RecastDispelledInFight),       v => s.RecastDispelledInFight       = ToDouble(v) != 0),
             ["UseFellowshipBuffs"]           = (() => B(s.UseFellowshipBuffs),           v => s.UseFellowshipBuffs           = ToDouble(v) != 0),
             ["BuffShield"]                   = (() => B(s.BuffShield),                   v => s.BuffShield                   = ToDouble(v) != 0),
             // AutoVendor (UB names map here through /ub opt: AutoVendor.Enabled -> AutoVendorEnabled, ...)

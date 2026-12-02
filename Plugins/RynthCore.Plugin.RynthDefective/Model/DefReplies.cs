@@ -41,6 +41,11 @@ internal static class DefReplies
             : (true, CommandReply.Shown("Day/Night timer", state == 1) + time);
     }
 
+    /// <summary>/rdef daynight clear | box: the timer's background after it.</summary>
+    public static (bool Ok, string Text) DayNightLook(bool box) => (true, box
+        ? "Day/Night timer: on its dark box (/rdef daynight clear for no background)."
+        : "Day/Night timer: on a clear background (/rdef daynight box brings the dark box back).");
+
     /// <summary>A slot's use started (the result shows on the bar; a problem is said in chat).</summary>
     public static string UseSlot(DefSlot slot, int number) => slot.IsSpell
         ? $"Casting {slot.SpellLabel} (slot {number})."

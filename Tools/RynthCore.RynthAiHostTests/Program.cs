@@ -55,6 +55,8 @@ internal static class Program
         // Appraised creatures are saved to C:\Games\RynthSuite\RynthAi\CreatureData\creatures.json.
         LiveCreatureFolder = RynthCore.Plugin.RynthAi.CreatureData.CreatureProfileStore.Folder;
         RynthCore.Plugin.RynthAi.CreatureData.CreatureProfileStore.Folder = Path.Combine(TempRoot, "CreatureData");
+        // /ub equip create writes an equipment profile into C:\Games\RynthSuite\RynthAi\LootProfiles.
+        RynthCore.Plugin.RynthAi.RynthAiPlugin.UbEquipFolder = Path.Combine(TempRoot, "UbEquip");
 
         // Spell names (item spells, spell expiry by name) come from the plugin's embedded table.
         SpellDatabase.Load();
@@ -77,6 +79,7 @@ internal static class Program
         MagItemDescriberTests.Register(runner);
         ExpressionTests.Register(runner);
         MetaTests.Register(runner);
+        MetaCommandAuditTests.Register(runner);
         SelfTestMetaTests.Register(runner);
         NoKillTests.Register(runner);
         MetaSchedulerTests.Register(runner);
@@ -161,6 +164,7 @@ internal static class Program
         LootAddItemTests.Register(runner);
         GiveTests.Register(runner);
         UbCompatTests.Register(runner);
+        UbInventoryTests.Register(runner);
         MetaAuditTests.Register(runner);
         MetaSampleCompatTests.Register(runner);
         IdRefusalTests.Register(runner);
@@ -240,6 +244,7 @@ internal static class Program
         ProfileButtonTests.Register(runner);
         MonsterProfileTests.Register(runner);
         ProfileStartTests.Register(runner);
+        NamedLayoutRowTests.Register(runner);
         GiveProfileTests.Register(runner);
         TinkerTests.Register(runner);
         KitRunnerTests.Register(runner);
@@ -258,6 +263,7 @@ AmmoAutoPluginTests.Register(runner);
         CommandReplyTests.Register(runner);
         MonsterStatsTests.Register(runner);
         MetaSaveTests.Register(runner);
+        MetaEmbedNavTests.Register(runner);
         MetaResumeTests.Register(runner);
         FellowOpenTests.Register(runner);
         WieldBanTests.Register(runner);

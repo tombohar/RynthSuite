@@ -554,6 +554,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ResetGiveState();
         // A /ub delay armed before logout must not fire into the next character's session.
         _delayedCommands.Clear();
+        ResetUbInventoryJobs();   // /ub equip load, /ub autosalvage
         ClearPropertyDump();
         // Where the character came into its dungeon: the next login's spot is not an arrival.
         ForgetDunArrival();
@@ -1931,7 +1932,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                                     && (_buffManager.PendingSpellId != 0
                                         || _buffManager.WantsVitalRecharge
                                         || (settings.EnableBuffing && _buffManager.NeedsAnyBuff()
-                                            && !_buffManager.BuffsWaitForFight()));   // in a fight: combat first, buffs after (2026-11-20)
+                                            && !_buffManager.BuffsWaitForFight()));   // a fight under Heal At: the heals first (since 2026-12-01 only then)
                     bool wantBuff = wantBuffRaw;
 
                     // ── Buffing-coma watchdog (STEP 5: decides, no longer falls through) ──

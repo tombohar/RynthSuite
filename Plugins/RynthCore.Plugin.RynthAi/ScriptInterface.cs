@@ -252,6 +252,7 @@ public sealed partial class RynthAiPlugin
             route.Points.Add(new NavPoint { Type = NavPointType.Point, NS = ns, EW = ew, Z = z / 240.0 });
         }
         Host.Log(string.Create(CultureInfo.InvariantCulture, $"[RynthAi] GoTo: NS {ns:0.0000} EW {ew:0.0000}, {how}"));
+        route.MadeBy = "a script's GoTo";
         st.CurrentRoute = route;
         st.CurrentNavPath = string.Empty;
         st.ActiveNavIndex = 0;

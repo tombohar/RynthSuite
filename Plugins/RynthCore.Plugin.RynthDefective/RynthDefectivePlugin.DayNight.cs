@@ -34,7 +34,7 @@ public sealed partial class RynthDefectivePlugin
         try
         {
             _dayNightWindow ??= new DayNightWindow(Host);
-            wantHeight = _dayNightWindow.Draw(_dayNightView);
+            wantHeight = _dayNightWindow.Draw(_dayNightView, _session.Settings.DayNightBox);
             _dayNightFailures = 0;
             return 1;
         }
