@@ -7,7 +7,7 @@ namespace RynthCore.Plugin.RynthChat;
 public sealed class RynthChatPlugin : RynthPluginBase
 {
     internal static readonly IntPtr NamePointer    = Marshal.StringToHGlobalAnsi("RynthChat");
-    internal static readonly IntPtr VersionPointer = Marshal.StringToHGlobalAnsi("0.4.0");
+    internal static readonly IntPtr VersionPointer = Marshal.StringToHGlobalAnsi("0.4.1");
 
     private readonly ChatBuffer _buffer = new();
 

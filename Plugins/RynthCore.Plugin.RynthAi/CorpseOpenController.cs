@@ -467,6 +467,10 @@ public sealed partial class RynthAiPlugin
     // lifetime by a wide margin (so an aged-out entry's corpse is provably gone and
     // can never be re-looted) while staying well under server GUID-reuse timescales.
     private const long CompletedCorpseRetentionMs = 30 * 60_000; // 30 min
+    /// <summary>An open container the client shows farther than this is stale, never claimed (SyncCorpseContainerState).</summary>
+    internal const double ReconcileOpenMaxMeters = 20.0;
+    /// <summary>The stale open container last logged as not claimed (one line per container).</summary>
+    private int _staleOpenNoted;
 
     private void PruneCorpseCollections()
     {
@@ -4893,6 +4897,23 @@ public sealed partial class RynthAiPlugin
             // open the next corpse or move away.
             if (_completedCorpses.ContainsKey(rawOpen))
                 return;
+
+            // The engine's open container is the last ViewContents until its StopViewing: a corpse
+            // that rotted or was left behind without one stays "open" for hours. Only one near the
+            // character is really open (R-20261204-051349-d8d0: a corpse from 6 h before was claimed
+            // again each time its completed mark aged out, every 30 min, and ended "Nothing to loot").
+            double openDist = _objectCache?.Distance(unchecked((int)_playerId), rawOpen) ?? double.MaxValue;
+            if (openDist > ReconcileOpenMaxMeters)
+            {
+                if (_staleOpenNoted != rawOpen)
+                {
+                    _staleOpenNoted = rawOpen;
+                    LootDiag($"[RynthAi] Corpse loot: the client still shows 0x{(uint)rawOpen:X8} open, but it is "
+                             + (openDist < 100_000 ? $"{openDist:0} m away" : "nowhere near")
+                             + ": not claimed.");
+                }
+                return;
+            }
 
             bool switchedTarget = _targetCorpseId != 0 && _targetCorpseId != rawOpen;
             _openedContainerId = rawOpen;

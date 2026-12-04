@@ -57,6 +57,15 @@ internal static class ChatClassifierTests
         Check.False(Player("[RynthAi] Bob says, \"x\"", 0x02), "plugin output, whatever it says");
         Check.False(Player("[RynthAi Item] Bob's Sword", 0x00), "item info");
         Check.False(Player("You have killed 50 Drudges! Your task is complete!", 0x00), "a kill task line");
+
+        // 0.4.1: an NPC's tell comes with the same type as a player's, but with no name link.
+        Check.False(Player("Town Crier tells you, \"Hear ye\"", 0x03), "a tell from an NPC");
+        Check.True(ChatClassifier.IsNpcTell(0x03, "Agent of the Arcanum tells you, \"Well met.\""), "IsNpcTell: no link");
+        Check.False(ChatClassifier.IsNpcTell(0x03, Link + " tells you, \"hi\""), "IsNpcTell: a player's (linked) tell");
+        Check.False(ChatClassifier.IsNpcTell(0x04, "You tell Town Crier, \"hi\""), "IsNpcTell: a tell you send");
+        Check.False(ChatClassifier.IsNpcTell(0x1F, "Admin tells you, \"hello\""), "IsNpcTell: an admin tell (0x1F)");
+        Check.False(ChatClassifier.IsNpcTell(0x03, "You think, \"hmm\""), "IsNpcTell: a tell to yourself");
+        Check.Eq(ChatClassifier.ChannelFor("Town Crier tells you, \"Hear ye\"", 0x03), ChatClassifier.Chat, "an NPC's tell stays on Chat");
     }
 
     private static string[] TextsIn(string json)

@@ -816,7 +816,10 @@ internal sealed class CacheItemPropertySource : IItemPropertySource
         if (n <= 0) return Array.Empty<int>();
         int take = Math.Min(n, buf.Length);
         var list = new List<int>(take);
-        for (int i = 0; i < take; i++) list.Add(unchecked((int)buf[i]));
+        // An enchantment cast on the item (ACE flags it 0x80000000: a worn shirt's banes) isn't one
+        // of its spells, for the item lines and the loot rules alike (#rynth-issues 2026-12-01).
+        for (int i = 0; i < take; i++)
+            if ((buf[i] & 0x80000000u) == 0) list.Add(unchecked((int)buf[i]));
         return list;
     }
 }

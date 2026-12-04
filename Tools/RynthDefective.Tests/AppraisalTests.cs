@@ -65,6 +65,16 @@ namespace RynthDefective.Tests
             Check(Lines(d, "Requirements").Contains("Activation requires Arcane Lore: 300"), "arcane lore");
             Check(Lines(d, "Properties").Contains("Properties: Bonded, Attuned (can't be given), Retained, Unenchantable"), "flags: " + string.Join(" | ", Lines(d, "Properties")));
             Check(d.Bars.Count == 1 && d.Bars[0].Kind == AppraiseBarKind.Mana && d.Bars[0].Current == 1234 && d.Bars[0].Max == 2000, "the mana bar");
+
+            // #rynth-issues 2026-12-01: a worn shirt's banes (ACE flags enchantments 0x80000000) are buffs, not its spells.
+            var shirt = Item(0x4);
+            shirt.Spells.Add(2149);
+            shirt.Spells.Add(4407u | AppraisalText.CastOnItemFlag);
+            var sm = Lines(AppraisalText.Build(shirt), "Magic");
+            string own = sm.FirstOrDefault(l => l.StartsWith("Spells: ")) ?? "";
+            string buffs = sm.FirstOrDefault(l => l.StartsWith("Buffs on it: ")) ?? "";
+            Check(own.Length > 0 && buffs.Length > 0 && !own.Contains(shirt.SpellName(4407)) && buffs.Contains(shirt.SpellName(4407)),
+                "buffs cast on an item get their own line: " + string.Join(" | ", sm));
         }
 
         private static void AppraiseCaster()

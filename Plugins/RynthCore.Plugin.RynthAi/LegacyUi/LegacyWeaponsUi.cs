@@ -202,7 +202,7 @@ internal sealed class LegacyWeaponsUi
             case AcObjectClass.Lockpick:   return "Lockpick";
             case AcObjectClass.Misc:
             case AcObjectClass.CombatPet:
-                return wo.Name.Contains("Essence", StringComparison.OrdinalIgnoreCase) ? "Pet" : null;
+                return IsPetEssenceName(wo.Name) ? "Pet" : null;
             default: return null;
         }
     }
@@ -259,9 +259,27 @@ internal sealed class LegacyWeaponsUi
             return "Lockpick";
 
         // Combat-pet summoning essences (PetDevices) — consumed by PetManager.
-        if (name.Contains("Essence", StringComparison.OrdinalIgnoreCase))
+        if (IsPetEssenceName(name))
             return "Pet";
 
         return "General";
+    }
+
+    /// <summary>
+    /// A pet essence's name: "... Essence", or "... Essence (50)" with its level. Not an item that only
+    /// has the word in it: "Essence of ..." (R-20261204-141918-4808: one typed Pet by "Essence" anywhere
+    /// in its name was used as a pet essence about every minute) or "Scroll of Gift of Essence".
+    /// </summary>
+    internal static bool IsPetEssenceName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string n = name.Trim();
+        if (n.EndsWith(")", StringComparison.Ordinal))
+        {
+            int open = n.LastIndexOf(" (", StringComparison.Ordinal);
+            if (open > 0 && int.TryParse(n.AsSpan(open + 2, n.Length - open - 3), out _)) n = n[..open].TrimEnd();
+        }
+        return n.EndsWith(" Essence", StringComparison.OrdinalIgnoreCase)
+               && !n.StartsWith("Scroll of ", StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -26,6 +26,7 @@ internal static class CommandReplyTests
     public static void Register(Runner r)
     {
         r.Add("command replies: CommandReply - typed always answers, a script's success is quiet, errors once a minute", HelperRules);
+        r.Add("leave game on death (R-20261202-160920-52c7): armed at a death with the macro on; at the respawn /logout (1) or /rc quit (2); off or macro off: nothing; the setting saves, bridges, maps", LogOutOnDeath);
         r.Add("day/night timer (R-20261202-122606-0b16): RynthAi's now - its window in the manifest, /ra daynight show|hide|clear|box, /rdef's hand-over", DayNightInRynthAi);
         r.Add("command replies: every typed command answers in chat, never with the catch-all line", TypedAlwaysAnswers);
         r.Add("command replies: a typed command's wrong form answers with a failure line (the failure colour)", TypedWrongFormsFail);
@@ -523,6 +524,66 @@ internal static class CommandReplyTests
         Check.False(rig.S.DayNightBox, "and clear");
         }
         finally { RynthAiPlugin.GameClockOverride = null; }
+    }
+
+    // R-20261202-160920-52c7: "need another program or feature or something to be able to log out when death happens".
+    // It became a RynthAi setting, Leave Game On Death.
+    private static void LogOutOnDeath()
+    {
+        static void Die(Rig rig)
+        {
+            var v = (PlayerVitalsCache)rig.Get("_vitals")!;
+            v.MaxHealth = 100;
+            v.CurrentHealth = 0;
+            rig.Call("CheckPlayerDeath", rig.S);
+        }
+
+        // 1 = log out, 2 = exit the game.
+        foreach (var (mode, cmd, said) in new[] { (1, "/logout", "logging out"), (2, "/rc quit", "closing the game") })
+        {
+            using var rig = new Rig();
+            rig.S.LeaveGameOnDeath = mode;
+            rig.S.IsMacroRunning = true;
+            Die(rig);
+            Check.True((bool)rig.Get("_logOutOnRespawn")!, $"mode {mode}: died with the macro on: armed");
+            Check.False(FakeHost.ChatCommands.Contains(cmd), $"mode {mode}: nothing at the death (AC is going to the lifestone)");
+            var lines = Rig.Lines(() => Check.True((bool)rig.Call("LogOutAfterDeath")!, $"mode {mode}: the respawn: leaves"));
+            Check.True(FakeHost.ChatCommands.Contains(cmd), $"mode {mode}: {cmd} sent: " + string.Join(" | ", FakeHost.ChatCommands));
+            Check.Eq(FakeHost.ChatCommands.Count(c => c is "/logout" or "/rc quit"), 1, $"mode {mode}: only that one");
+            Check.False(rig.S.IsMacroRunning, $"mode {mode}: the macro stopped");
+            Check.True(lines.Any(l => l.Text.Contains(said, StringComparison.Ordinal)), $"mode {mode}: said in chat");
+            Check.False((bool)rig.Call("LogOutAfterDeath")!, $"mode {mode}: once only");
+        }
+        using (var off = new Rig())
+        {
+            off.S.IsMacroRunning = true;
+            Die(off);
+            Check.False((bool)off.Call("LogOutAfterDeath")!, "off (the default): nothing");
+            Check.False(FakeHost.ChatCommands.Any(c => c is "/logout" or "/rc quit"), "nothing sent");
+        }
+        using (var idle = new Rig())
+        {
+            idle.S.LeaveGameOnDeath = 1;
+            idle.S.IsMacroRunning = false;
+            Die(idle);
+            Check.False((bool)idle.Call("LogOutAfterDeath")!, "the macro wasn't running (you were playing): stays");
+        }
+
+        // The setting: off by default, an older profile loads off; saved, bridged (absent = unchanged), in the settings map.
+        Check.Eq(new LegacyUiSettings().LeaveGameOnDeath, 0, "off by default");
+        var old = System.Text.Json.JsonSerializer.Deserialize("{\"StopMacroOnDeath\":true}", RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(old != null && old.LeaveGameOnDeath == 0, "an older profile: off");
+        var saved = System.Text.Json.JsonSerializer.Deserialize(
+            System.Text.Json.JsonSerializer.Serialize(new LegacyUiSettings { LeaveGameOnDeath = 2 }, RynthAiJsonContext.Default.LegacyUiSettings),
+            RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(saved != null && saved.LeaveGameOnDeath == 2, "exit the game is saved and loaded");
+        var payload = System.Text.Json.JsonSerializer.Deserialize("{\"PatrolOnLogin\":false}", RynthAiJsonContext.Default.SettingsBridgePayload);
+        Check.True(payload != null && payload.LeaveGameOnDeath == null, "an older engine's payload has no value (left alone)");
+        var live = new LegacyUiSettings();
+        var map = ExpressionTests.Engine(settings: live).BuildSettingsMapPublic();
+        Check.True(map.TryGetValue("LeaveGameOnDeath", out var entry), "in the settings map");
+        entry.Set("9");
+        Check.Eq(live.LeaveGameOnDeath, 2, "set through the map, held to 0-2");
     }
 
     private sealed class Rig : IDisposable

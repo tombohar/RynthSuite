@@ -250,6 +250,24 @@ internal static class ActionPacer
         }
     }
 
+    /// <summary>
+    /// The server refused the use of <paramref name="id"/> with a chat line and no UseDone ("The ...
+    /// cannot be used"): that line is its answer, so the use stops holding the others
+    /// (R-20261204-162443-5c2b: each refused summon held combat for the 3.5 s answer wait). True
+    /// when it was the use waiting.
+    /// </summary>
+    public static bool NoteRefused(uint id)
+    {
+        lock (Gate)
+        {
+            if (_cur == null || id == 0 || _cur.Id != id) return false;
+            if (_cur.Kind != PacedKind.ItemUse && _cur.Kind != PacedKind.WorldUse) return false;
+            _cur = null;
+            _answered++;
+            return true;
+        }
+    }
+
     /// <summary>Forget the outstanding action (logout, death, portal): the server dropped it.</summary>
     public static void Forget(string why)
     {

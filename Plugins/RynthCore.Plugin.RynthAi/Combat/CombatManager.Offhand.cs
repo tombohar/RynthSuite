@@ -241,14 +241,26 @@ public partial class CombatManager
             _host.HasWieldItem, pick, source, mainElement, explicitIsDefault: source == DefaultOffhandSource);
 
         // Nothing listed planned: put back what RynthAi took off itself, when the hands allow it.
-        if (plan.Id == 0 && mode != OffhandMode.None && _stowedOffhandId != 0 && _stowedOffhandId != mainId)
+        // Report "offhand not always being equipped after buffing/dying" (#rynth-issues, 11-28):
+        //  - Dual wield: buffing's wand (or a death mid-swap) put both weapons in the pack, and only
+        //    the off hand's was remembered. With neither in hand the weapon choice can pick that one
+        //    for the main hand; the old main weapon then never came back. It goes in the off hand now.
+        //  - Offhand None on the rule (hands off) kept buffing's stowed shield in the pack for good:
+        //    buffing goes by the global setting, so it took it off. What RynthAi took off itself
+        //    goes back on whatever the mode; under None only into an empty off hand (it never takes
+        //    anything off then).
+        int putBack = _stowedOffhandId;
+        if (putBack != 0 && putBack == mainId && _fightOffId == mainId
+            && _fightMainId != 0 && _fightMainId != mainId && _fightMainId != off)
+            putBack = _fightMainId;
+        if (plan.Id == 0 && putBack != 0 && putBack != mainId && (mode != OffhandMode.None || off == 0 || off == putBack))
         {
-            var stowed = _worldFilter[_stowedOffhandId];
-            if (stowed == null || _stowedOffhandId == off) _stowedOffhandId = 0;
+            var stowed = _worldFilter[putBack];
+            if (stowed == null || putBack == off) _stowedOffhandId = 0;
             else if ((kind == MainHandKind.OneHandedMelee
                       && (IsShieldItem(stowed) || (IsOffhandWeaponItem(stowed) && _host.HasWieldItem)))
                      || (kind == MainHandKind.Thrown && IsShieldItem(stowed)))   // a thrown weapon keeps a shield
-                plan = new OffhandPlan(_stowedOffhandId, "putting back what was taken off");
+                plan = new OffhandPlan(putBack, "putting back what was taken off");
         }
         return plan;
     }

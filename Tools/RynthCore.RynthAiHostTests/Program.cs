@@ -173,6 +173,7 @@ internal static class Program
         InstallPathsTests.Register(runner);
         PetRefillTests.Register(runner);
         PetSummonStopsTests.Register(runner);
+        PetNotAnEssenceTests.Register(runner);
         PetSelectionTests.Register(runner);
         PetElementTests.Register(runner);
         AutoStackTests.Register(runner);

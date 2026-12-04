@@ -357,14 +357,25 @@ internal static class AppraisalText
         if (s.Lines.Count > 0) doc.Sections.Add(s);
     }
 
+    /// <summary>ACE's flag on an appraisal spell id that is an enchantment cast on the item.</summary>
+    internal const uint CastOnItemFlag = 0x80000000;
+
     private static void Magic(AppraisalInput o, AppraisalDoc doc)
     {
         var s = new AppraiseSection("Magic");
         if (o.Spells.Count > 0)
         {
+            // ACE flags the enchantments cast on an item (0x80000000): a shirt worn under armor
+            // listed the player's banes as its own spells (#rynth-issues 2026-12-01).
             var names = new List<string>(o.Spells.Count);
-            foreach (uint id in o.Spells) names.Add(o.SpellName(id));
-            s.Add("Spells: " + string.Join(", ", names), AppraiseTone.Magic);
+            var buffs = new List<string>();
+            foreach (uint id in o.Spells)
+            {
+                if ((id & CastOnItemFlag) != 0) buffs.Add(o.SpellName(id & 0xFFFF));
+                else names.Add(o.SpellName(id));
+            }
+            if (names.Count > 0) s.Add("Spells: " + string.Join(", ", names), AppraiseTone.Magic);
+            if (buffs.Count > 0) s.Add("Buffs on it: " + string.Join(", ", buffs), AppraiseTone.Dim);
         }
         if (o.DataIds.TryGetValue(DSpell, out uint spell) && spell != 0 && !o.Spells.Contains(spell))
             s.Add("Spell: " + o.SpellName(spell), AppraiseTone.Magic);

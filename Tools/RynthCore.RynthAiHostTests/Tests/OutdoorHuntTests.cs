@@ -40,6 +40,8 @@ internal static class OutdoorHuntTests
         r.Add("hunt fence (2026-11-17 Thread 32D9): combat fights beside the character and no farther out than it, even outside the fence", FenceSkipsRule);
         r.Add("hunt (2026-11-17 fort Thread 3073): stuck again and again at a spot: that monster left out, and no walk by the spot", SnaggedSpot);
         r.Add("hunt: a monster right beside it that combat doesn't take: stands, then leaves it out", RightHere);
+        r.Add("hunt (12-03 Yanshi doorway): every walk from one spot fails: back a few yards the way it came, the ones left out looked at again", StepsBackOffABadSpot);
+        r.Add("hunt (12-03): a spot no walk leaves, twice: then it waits; no trail: it waits; one walk that works and it never steps back", StepBackLimits);
         r.Add("hunt (test 10-23): in a building it walks back out the way it went in (the loops it made cut out)", WayBackOut);
         r.Add("hunt: in a building with no way in known, or the walks out ending still inside: it waits", IndoorsWaits);
         r.Add("hunt pick (11-08): Nearest is the hunt as it was (the lone one 10 yd off, not the pack)", PickNearestUnchanged);
@@ -529,6 +531,99 @@ internal static class OutdoorHuntTests
         }
         Check.Eq(d.Act, OutdoorHunt.Act.Idle, $"after {h.OutTriesMax} walks out ending inside: waits");
         Check.True(h.Note.Contains("ended still inside"), h.Note);
+    }
+
+    // 12-03, a Yanshi Thread: the hunt stood in a doorway with thirty monsters round it, every walk from there
+    // failing; two steps back it hunted again. Walks fail from within 2 yd of the doorway, work from anywhere else.
+    private static readonly OutdoorHunt.Vec Doorway = new(1010, 1000, 0);
+    private static OutdoorHunt.PathResult FromDoorwayNoWay(OutdoorHunt.Vec a, OutdoorHunt.Vec b)
+        => a.FlatDistanceTo(Doorway) <= 2
+            ? new(OutdoorHunt.PathStatus.NoPath, Array.Empty<OutdoorHunt.Vec>(), 0, 0)
+            : new(OutdoorHunt.PathStatus.Ok, new[] { b }, a.DistanceTo(b), 0);
+
+    /// <summary>The hunt walked east along a street to the doorway, a yard at a time.</summary>
+    private static OutdoorHunt WalkedToTheDoorway()
+    {
+        var h = new OutdoorHunt();
+        h.Start(T0, V(990, 1000));
+        for (int x = 990; x <= 1010; x++) h.Track(V(x, 1000), indoors: false);
+        return h;
+    }
+
+    private static List<OutdoorHunt.Candidate> RoundTheDoorway(OutdoorHunt.Vec me) =>
+        Sorted(C(1, 1030, 1010, me), C(2, 1025, 985, me), C(3, 1040, 1000, me), C(4, 1000, 1030, me));
+
+    private static void StepsBackOffABadSpot()
+    {
+        var h = WalkedToTheDoorway();
+        var me = Doorway;
+        var d = h.Tick(T0, me, true, RoundTheDoorway(me), FromDoorwayNoWay);
+        Check.Eq(d.Act, OutdoorHunt.Act.Walk, "it doesn't stand there: it walks");
+        Check.Eq(d.TargetId, 0, "to no monster");
+        var end = d.Corners!.Last();
+        Check.True(end.FlatDistanceTo(me) >= h.StepBackYd && end.X < me.X && Math.Abs(end.Y - 1000) < 0.01,
+                   $"back west along the street it came by, {h.StepBackYd:0} yd ({end.X},{end.Y})");
+        Check.True(d.Corners!.All(c => Math.Abs(c.Y - 1000) < 0.01 && c.X < me.X), "every step of it on the way it came");
+        Check.True(h.SteppingBack, "stepping back");
+        Check.True(h.PendingNotes.Any(n => n.Contains("no walk from 1010,1000 gets anywhere") && n.Contains("4 monsters left out")),
+                   "logged: " + string.Join(" | ", h.PendingNotes));
+        for (int id = 1; id <= 4; id++) Check.False(h.IsSkipped(id, T0.AddSeconds(1)), $"monster {id} is looked at again");
+
+        // On the way back: nothing new until the step back runs out.
+        var mid = V(1008, 1000);
+        h.Track(mid, false);
+        d = h.Tick(T0.AddSeconds(1), mid, false, RoundTheDoorway(mid), FromDoorwayNoWay);
+        Check.Eq(d.Act, OutdoorHunt.Act.None, "on the way back: carries on");
+        // Back on the street: it hunts again at once.
+        var back = end;
+        h.Track(back, false);
+        d = h.Tick(T0.AddSeconds(2.5), back, true, RoundTheDoorway(back), FromDoorwayNoWay);
+        Check.Eq(d.Act, OutdoorHunt.Act.Walk, "from there it hunts");
+        Check.True(d.TargetId != 0, "a monster this time");
+        Check.False(h.SteppingBack, "the step back is over");
+    }
+
+    private static void StepBackLimits()
+    {
+        // Every spot is bad (a nav with no way from anywhere): two step backs, then it waits.
+        var h = WalkedToTheDoorway();
+        h.Roam = false;
+        OutdoorHunt.PathResult None(OutdoorHunt.Vec a, OutdoorHunt.Vec b) => new(OutdoorHunt.PathStatus.NoPath, Array.Empty<OutdoorHunt.Vec>(), 0, 0);
+        var me = Doorway;
+        var t = T0;
+        int backs = 0;
+        for (int round = 0; round < 8; round++)
+        {
+            // Each tick 2 s on, the last walk over (a step back runs out at its end).
+            var d = h.Tick(t, me, true, RoundTheDoorway(me), None);
+            if (d.Act == OutdoorHunt.Act.Walk && d.TargetId == 0)
+            {
+                backs++;
+                me = d.Corners!.Last();
+                h.Track(me, false);
+            }
+            t = t.AddSeconds(2);
+        }
+        Check.Eq(backs, h.StepBackMax, $"{h.StepBackMax} step backs, no more");
+        var last = h.Tick(t.AddSeconds(200), me, true, RoundTheDoorway(me), None);
+        Check.Eq(last.Act, OutdoorHunt.Act.Idle, "then it waits, as before");
+
+        // No trail (it never walked: started right there): it waits, as before.
+        var h2 = new OutdoorHunt();
+        h2.Start(T0, Doorway);
+        h2.Roam = false;
+        var d2 = h2.Tick(T0, Doorway, true, RoundTheDoorway(Doorway), FromDoorwayNoWay);
+        Check.Eq(d2.Act, OutdoorHunt.Act.Idle, "no way back known: it waits");
+
+        // Two left out but one walk works: it hunts that one; no step back.
+        var h3 = WalkedToTheDoorway();
+        var nav = new Nav();
+        nav.Overrides[(1030, 1010)] = new(OutdoorHunt.PathStatus.NoPath, Array.Empty<OutdoorHunt.Vec>(), 0, 0);
+        nav.Overrides[(1025, 985)] = new(OutdoorHunt.PathStatus.NoPath, Array.Empty<OutdoorHunt.Vec>(), 0, 0);
+        nav.Overrides[(1040, 1000)] = new(OutdoorHunt.PathStatus.NoPath, Array.Empty<OutdoorHunt.Vec>(), 0, 0);
+        var d3 = h3.Tick(T0, Doorway, true, RoundTheDoorway(Doorway), nav.Path);
+        Check.Eq(d3.TargetId, 4, "the one a walk gets to");
+        Check.False(h3.SteppingBack, "no step back");
     }
 
     private static readonly DateTime T0 = new(2026, 10, 23, 16, 0, 0);

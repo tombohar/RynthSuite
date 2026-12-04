@@ -206,8 +206,10 @@ public unsafe struct RynthAiHubApiV1
     /// <summary>
     /// BackAwayFrom(objectId, radiusYards, holdMs): a server plugin's "get out of this radius now" (RynthILT:
     /// the Empyrean Handler's lethal ring). RynthAi stops attacking, faces directly away from the object and
-    /// runs until outside the radius plus a margin (re-aiming as it goes; at most a few seconds), holds its
-    /// attacks until then and re-engages the same target; the radius is at least the player's Ring Range.
+    /// runs until outside the radius plus a margin (re-aiming as it goes), stands clear there until 5 s
+    /// after the request (running again if the object comes closer), holds its attacks until then and
+    /// re-engages the same target; the radius is at least the player's Ring Range. The same object asked
+    /// about again while it holds starts the 5 s over (returns BackAwayStarted).
     /// On an engine without heading snap or autorun it run-back jumps instead (holdMs = the jump's charge,
     /// 100-3000). Only while RynthAi's macro runs with combat
     /// on. Returns <see cref="RynthAiHub.BackAwayStarted"/> and the other BackAway* results. Pump thread.

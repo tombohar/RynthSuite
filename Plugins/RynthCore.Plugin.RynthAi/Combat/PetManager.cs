@@ -197,6 +197,14 @@ internal sealed class PetManager
     private readonly HashSet<int> _holderNotReadyLogged = new();
     /// <summary>A listed essence not appraised yet waits this long for its appraisal, once.</summary>
     private const long AppraisalWaitMs = 3_000;
+    // Listed "essences" that are no pet essence at all (R-20261204-141918-4808: an "Essence of ..."
+    // item typed Pet in the Items list by its name, never appraised, was used about every minute; the
+    // server answered "The Essence of ... cannot be used"). Skipped for the session by name once the
+    // server says it cannot be used, or once EmptySummonsMax summons from it brought nothing and it
+    // shows no charges (every combat pet device has a charge count). Each said once in chat.
+    private readonly HashSet<string> _unusableNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _emptySummons = new(StringComparer.OrdinalIgnoreCase);
+    internal const int EmptySummonsMax = 2;
     /// <summary>After a summon lands, its essence is judged again this long (its appraisal may still come).</summary>
     private const long LandedCheckMs = 15_000;
 
@@ -265,6 +273,8 @@ internal sealed class PetManager
                 // (it waits only AppraisalWaitMs) may turn out no combat pet device.
                 _landedDeviceId = _activeDeviceId;
                 _landedCheckUntil = now + LandedCheckMs;
+                string? landedName = _objectCache[_activeDeviceId]?.Name;
+                if (!string.IsNullOrEmpty(landedName)) _emptySummons.Remove(landedName);
                 if (PetDeviceKind.Judge(_host, unchecked((uint)_activeDeviceId)) == PetDeviceKind.Verdict.Unknown && _host.HasRequestId)
                     _host.RequestId(unchecked((uint)_activeDeviceId));
                 GoIdle();
@@ -308,7 +318,10 @@ internal sealed class PetManager
                 AssumePetFor(now, AssumeActiveAfterSummonMs);
             }
             else if (_state == PetState.Summoning)
+            {
                 _assumePetActiveUntil = 0;
+                NoteEmptySummon(_activeDeviceId, _preActionCharges);
+            }
             Reset();
             return;
         }
@@ -376,6 +389,22 @@ internal sealed class PetManager
                         _deviceCooldownUntil.Remove(_activeDeviceId);
                 }
                 GoIdle();
+                return;
+            }
+            // "The <item> cannot be used": not a pet essence (or not one this character may use).
+            // Nothing started, so no essence waits on it; the rest of the list is tried now.
+            if (text.Contains("cannot be used", StringComparison.OrdinalIgnoreCase))
+            {
+                string name = _objectCache[_activeDeviceId]?.Name ?? "";
+                if (name.Length > 0 && text.Contains(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The refusal is the server's answer to the use (no UseDone comes): combat and
+                    // buffs stop waiting on it now (R-20261204-162443-5c2b: a 3.5 s pause each time).
+                    if (_activeDeviceId != 0) ActionPacer.NoteRefused(unchecked((uint)_activeDeviceId));
+                    if (_activeDeviceId != 0) _deviceCooldownUntil.Remove(_activeDeviceId);
+                    MarkUnusable(name, "the server says it cannot be used");
+                    GoIdle();
+                }
                 return;
             }
             return;
@@ -704,6 +733,40 @@ internal sealed class PetManager
         return true;
     }
 
+    /// <summary>
+    /// A summon timed out with no pet and no charge drop. From an item with no charge count at all
+    /// (not summoned with a read of charges, and nothing about it says combat pet device: a 0 the server
+    /// called full is summoned as -1 too) it counts; <see cref="EmptySummonsMax"/> of them in a row and
+    /// that name is skipped for the session (<see cref="MarkUnusable"/>).
+    /// </summary>
+    private void NoteEmptySummon(int deviceId, int charges)
+    {
+        if (deviceId == 0 || charges >= 0) return;
+        if (ReadCharges(deviceId) >= 0) return;
+        if (PetDeviceKind.Judge(_host, unchecked((uint)deviceId)) == PetDeviceKind.Verdict.Combat) return;
+        string name = _objectCache[deviceId]?.Name ?? "";
+        if (name.Length == 0) return;
+        int n = _emptySummons.TryGetValue(name, out int c) ? c + 1 : 1;
+        _emptySummons[name] = n;
+        if (n >= EmptySummonsMax)
+            MarkUnusable(name, $"{n} summons from it brought no pet and it shows no charges");
+    }
+
+    /// <summary>Skips every listed essence named <paramref name="name"/> for the session; says so once in chat.</summary>
+    private void MarkUnusable(string name, string why)
+    {
+        _emptySummons.Remove(name);
+        if (!_unusableNames.Add(name)) return;
+        string line = $"[RynthAi] Pet: '{name}' is listed as a Pet in the Items list, but {why}; the summoner skips it. " +
+                      "If it isn't a pet essence, remove it from the Items list.";
+        _host.Log(line);
+        RynthLog.Write(LogCat.Pets, line);
+        try { _host.WriteToChat(line, 2); } catch { }
+    }
+
+    /// <summary>Host tests: names the summoner skips for the session.</summary>
+    internal IReadOnlyCollection<string> UnusableNames => _unusableNames;
+
     private void GoIdle()
     {
         _state            = PetState.Idle;
@@ -960,6 +1023,9 @@ internal sealed class PetManager
         foreach (int id in ids)
         {
             uint uid = unchecked((uint)id);
+            // The server said it cannot be used, or it never brought a pet (MarkUnusable).
+            if (_unusableNames.Count > 0 && _objectCache[id]?.Name is string listedName && _unusableNames.Contains(listedName))
+                continue;
             // A server's holder that doesn't hold all its summons yet summons nothing (the server
             // refuses it, and the 45 s park would follow): skipped, logged once until it is full.
             if (PetElements.IsHolder(_host, uid, _objectCache[id]?.Name))

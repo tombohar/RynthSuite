@@ -1357,6 +1357,7 @@ internal sealed partial class LegacyDashboardRenderer
                 StaminaToHealthAt          = s.StaminaToHealthAt,
                 StaminaToHealthMinStamina  = s.StaminaToHealthMinStamina,
                 StopMacroOnDeath           = s.StopMacroOnDeath,
+                LeaveGameOnDeath           = s.LeaveGameOnDeath,
                 DeathRecallMode            = s.DeathRecallMode,
                 DeathRecallSpellId         = s.DeathRecallSpellId,
                 DeathRecallItem            = s.DeathRecallItem,
@@ -1653,6 +1654,7 @@ internal sealed partial class LegacyDashboardRenderer
             s.StaminaToHealthAt          = Math.Clamp(p.StaminaToHealthAt, 0, 100);
             s.StaminaToHealthMinStamina  = Math.Clamp(p.StaminaToHealthMinStamina, 0, 100);
             s.StopMacroOnDeath           = p.StopMacroOnDeath;
+            if (p.LeaveGameOnDeath is int leave) s.LeaveGameOnDeath = Math.Clamp(leave, 0, 2);   // absent = unchanged
             // Absent (older engine) = unchanged.
             if (p.DeathRecallMode is int recallMode) s.DeathRecallMode = Math.Clamp(recallMode, 0, 2);
             if (p.DeathRecallSpellId is int recallSpell && recallSpell > 0) s.DeathRecallSpellId = recallSpell;
@@ -2262,6 +2264,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.StaminaToHealthAt        = tmp.StaminaToHealthAt;
         dst.StaminaToHealthMinStamina= tmp.StaminaToHealthMinStamina;
         dst.StopMacroOnDeath         = tmp.StopMacroOnDeath;
+        dst.LeaveGameOnDeath         = Math.Clamp(tmp.LeaveGameOnDeath, 0, 2);
         dst.DeathRecallMode          = Math.Clamp(tmp.DeathRecallMode, 0, 2);
         dst.DeathRecallSpellId       = tmp.DeathRecallSpellId > 0 ? tmp.DeathRecallSpellId : 48;
         dst.DeathRecallItem          = tmp.DeathRecallItem ?? string.Empty;

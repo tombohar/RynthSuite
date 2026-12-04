@@ -286,8 +286,11 @@ internal sealed partial class InventoryView
         if (!drew) w.Dummy(size, size);
     }
 
+    /// <summary>" x25" for a stack; " (12 uses)" for a kit, lockpick or essence, as AC shows its uses left.</summary>
     private static string StackText(ItemRecord it) =>
-        it.Stack > 1 ? " x" + it.Stack.ToString("N0", CultureInfo.InvariantCulture) : string.Empty;
+        it.Stack > 1 ? " x" + it.Stack.ToString("N0", CultureInfo.InvariantCulture)
+        : it.MaxUses > 0 ? " (" + it.Uses.ToString("N0", CultureInfo.InvariantCulture) + (it.Uses == 1 ? " use)" : " uses)")
+        : string.Empty;
 
     private bool IsStale(DateTime seenUtc) =>
         seenUtc != default && (_c.UtcNow - seenUtc).TotalDays >= Math.Max(1, _c.Settings.StaleDays);

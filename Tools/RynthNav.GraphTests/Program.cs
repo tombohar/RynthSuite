@@ -60,6 +60,7 @@ internal static partial class Program
             Run(nameof(RealDungeons), RealDungeons);
             RunRouteMaker();   // RouteMakerTests.cs
             RunPortalFloors();   // PortalFloorTests.cs
+            RunStartSnaps();     // StartSnapTests.cs
         }
         finally { try { Directory.Delete(_root, true); } catch { } }
         Console.WriteLine();

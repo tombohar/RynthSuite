@@ -45,6 +45,7 @@ internal static class CorpseCloseTests
         r.Add("loot timeout: a pickup held for a cast's answer does not time the corpse out; the pickup goes on the answer", HeldPickupKeepsCorpseClock);
         r.Add("loot timeout: an unheld stall (nothing to take, nothing held) still times the corpse out", UnheldStallStillTimesOut);
         r.Add("corpse close: the close is held back only when the next corpse can be claimed now (not while buffing), and a hold that starts later ends the wait", DeferredCloseNeedsClaimableCorpse);
+        r.Add("corpse claim (R-20261204-051349-d8d0): a corpse the client still shows open but far off or nowhere is not claimed (logged once); one near is", StaleOpenNotClaimed);
     }
 
     private static long _now;
@@ -178,6 +179,34 @@ internal static class CorpseCloseTests
         for (int i = 0; i < 200 && !bot.Completed(CorpseA); i++) { _now += 20; bot.Tick(); }
         Check.True(bot.Completed(CorpseA), "corpse A is completed");
     }
+
+    // The engine's open container stays the last ViewContents until its StopViewing: a corpse from
+    // hours before was claimed again every time its completed mark aged out (30 min) and ended
+    // "Nothing to loot on ...".
+    private static void StaleOpenNotClaimed() => Clocked(() =>
+    {
+        World(twoCorpses: false);
+        FakeHost.Positions.Remove(CorpseA);   // long gone from the client's world
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host);
+        bot.Create(CorpseA, GemA);
+        FakeHost.GroundContainer = CorpseA;
+        bot.TickFor(200);
+        Check.Eq(bot.Get<int>("_openedContainerId"), 0, "no position: not claimed");
+        Check.False(Logged("reconciled open corpse"), "no reconcile");
+        Check.True(Logged($"the client still shows 0x{CorpseA:X8} open, but it is nowhere near: not claimed"), "logged");
+        Check.Eq(FakeHost.Logs.Count(l => l.Contains("not claimed")), 1, "once, not every tick");
+
+        FakeHost.Positions[CorpseA] = (Me0.Cell, Me0.X + 150f, Me0.Y, Me0.Z);   // 150 m off
+        bot.TickFor(200);
+        Check.Eq(bot.Get<int>("_openedContainerId"), 0, "150 m off: not claimed");
+        Check.False(FakeHost.Uses.Contains(CorpseA), "and not walked to");
+
+        FakeHost.Positions[CorpseA] = (Me0.Cell, Me0.X + 1f, Me0.Y, Me0.Z);     // really open, beside the character
+        bot.Tick();
+        Check.Eq(bot.Get<int>("_openedContainerId"), unchecked((int)CorpseA), "1 m off: claimed");
+        Check.True(Logged("reconciled open corpse"), "as a reconcile");
+    });
 
     private static void NextCorpseWithoutClose() => Clocked(() =>
     {

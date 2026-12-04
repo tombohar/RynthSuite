@@ -365,6 +365,11 @@ public sealed class LegacyUiSettings
     public int StaminaToHealthAt = 30;
     public int StaminaToHealthMinStamina = 20;
     public bool StopMacroOnDeath = false;
+    // Leave Game On Death (2026-12-02, R-20261202-160920-52c7; a RynthAi setting with two choices, log out or
+    // exit the game): after a death while the macro ran, once respawned
+    // and settled, the macro stops and 1 = the client logs out (/logout), 2 = the game closes (/rc quit).
+    // 0 = off (the default). Before Recall On Death and the corpse trip, which it skips.
+    public int LeaveGameOnDeath = 0;
     // Recall On Death (RynthAiPlugin.DeathRecall.cs): after a death while the macro ran, once
     // respawned: 0 off, 1 cast DeathRecallSpellId, 2 use the inventory item named DeathRecallItem
     // (exact name, else the first containing it). Travel Back To My Corpse starts after it.
@@ -1593,6 +1598,7 @@ public sealed class SettingsBridgePayload
     public int StaminaToHealthAt { get; set; } = 30;
     public int StaminaToHealthMinStamina { get; set; } = 20;
     public bool StopMacroOnDeath { get; set; }
+    public int? LeaveGameOnDeath { get; set; }   // Leave Game On Death 0/1/2 (2026-12-02); absent = unchanged
     public bool StopMacroOnNoComponents { get; set; }
     public bool? ShowNoComponentsWarning { get; set; }   // Show No Components Warning (2026-11-27); absent = unchanged
     // Absent from an older engine: null keeps the plugin's values.

@@ -12,6 +12,8 @@ namespace RynthCore.Plugin.RynthAi;
 public sealed partial class RynthAiPlugin
 {
     private bool _deathSeen;
+    // Leave Game On Death: armed at the death edge (the macro was running), done at the respawn edge.
+    private bool _logOutOnRespawn;
     private readonly Queue<long> _noComponentFails = new();
     private long _packFullCheckedAt;
     private bool _packFull;
@@ -32,6 +34,7 @@ public sealed partial class RynthAiPlugin
             try { RecordDeathSpot(); }   // where the corpse will be (RynthAiPlugin.OwnCorpse.cs)
             catch (Exception ex) { Log($"[RynthAi] Death spot not recorded: {ex.Message}"); }
             ArmDeathRecall(s);           // before Stop Macro On Death: it reads whether the macro ran
+            _logOutOnRespawn = s.LeaveGameOnDeath is 1 or 2 && s.IsMacroRunning;   // the same: before the stop below
             if (s.StopMacroOnDeath && s.IsMacroRunning)
             {
                 HandleMacroRunCommand("stop", Array.Empty<string>(), "Stop Macro On Death");
@@ -42,6 +45,32 @@ public sealed partial class RynthAiPlugin
         {
             _deathSeen = false;
         }
+    }
+
+    /// <summary>
+    /// The respawn edge with Leave Game On Death armed (R-20261202-160920-52c7): the macro stops, then the
+    /// client logs out (1: /logout, as /mt logout) or the game closes (2: /rc quit, as /mt quit). After the
+    /// respawn, not at the death: AC is in portal space to the lifestone until then. True when it left (or tried).
+    /// </summary>
+    private bool LogOutAfterDeath()
+    {
+        if (!_logOutOnRespawn) return false;
+        _logOutOnRespawn = false;
+        var s = _dashboard?.Settings;
+        if (s == null || s.LeaveGameOnDeath is not (1 or 2)) return false;
+        bool exit = s.LeaveGameOnDeath == 2;
+        _deathRecallArmed = false;
+        if (s.IsMacroRunning) HandleMacroRunCommand("stop", Array.Empty<string>(), "Leave Game On Death");
+        if (!Host.HasInvokeChatParser)
+        {
+            ChatLine($"[RynthAi] Leave Game On Death: this RynthCore can't {(exit ? "close the game" : "log out")} for you - macro stopped instead.");
+            return true;
+        }
+        ChatLine(exit ? "[RynthAi] You died - closing the game (Leave Game On Death: exit the game)."
+                      : "[RynthAi] You died - logging out (Leave Game On Death: log out).");
+        Log($"[RynthAi] Leave Game On Death: {(exit ? "/rc quit" : "/logout")} after the respawn.");
+        Host.InvokeChatParser(exit ? "/rc quit" : "/logout");
+        return true;
     }
 
     private long _deathHoldUntil;
@@ -128,6 +157,7 @@ public sealed partial class RynthAiPlugin
             else
             {
                 Log("[RynthAi] Respawned — resuming.");
+                if (LogOutAfterDeath()) return hold;   // Leave Game On Death: no recall, no corpse trip
                 try
                 {
                     // Recall On Death first; the corpse trip then starts from where it lands (EndDeathRecall).

@@ -2486,6 +2486,12 @@ public partial class CombatManager : IDisposable
     // the same target is re-engaged. It was a single run-back jump, which covers a yard or two: never
     // out of a 12-yard ring. The jump (face the object, Jumper "xs") stays only for an engine without
     // heading snap or autorun. Spotted by SilentKelpie (Forgejo rynth PR #12); re-implemented here.
+    //
+    // Clear is not over (2026-12-04): the danger the request names goes off a few seconds after the
+    // request (the Handler's ring about 4 s after its channel line), so attacks stay held for
+    // BackAwayStayOutMs from the request. Once clear it stands (autorun off) outside the radius and runs
+    // again if the danger comes closer. R-20261204-122802-7806 was clear after 1.5 s, re-engaged at once,
+    // walked back in and died in the ring at 4 s.
 
     /// <summary>BackAwayFrom results (RynthAi.Hub BackAwayFrom passes them on as they are).</summary>
     internal const int BackAwayStarted = 1, BackAwayNotNow = 0, BackAwayOutside = 2, BackAwayUnknownObject = 3, BackAwayJumpRefused = -1;
@@ -2499,7 +2505,11 @@ public partial class CombatManager : IDisposable
     /// <summary>Yards past the radius the run goes before it stops.</summary>
     internal const double BackAwayMarginYards = 4.0;
     /// <summary>The longest a run lasts (blocked, or the danger keeps up).</summary>
-    internal const double BackAwayRunMaxMs = 6_000;
+    internal const double BackAwayRunMaxMs = 8_000;
+    /// <summary>Attacks stay held this long from the request, even once clear (the danger has gone off by then).</summary>
+    internal const double BackAwayStayOutMs = 5_000;
+    /// <summary>Standing out, it runs again once the danger is this much inside the stop distance.</summary>
+    internal const double BackAwayRerunYards = 1.0;
     private const double BackAwayTurnRefreshMs = 250, BackAwayRunRefreshMs = 1_000;
     /// <summary>Think last drove the run this long ago (another activity has the tick): the combat poll drives it.</summary>
     private const double BackAwayOrphanMs = 150;
@@ -2510,6 +2520,7 @@ public partial class CombatManager : IDisposable
 
     // The run.
     private bool _backAwayRunning;
+    private bool _backAwayStanding;
     private int _backAwayId;
     private string _backAwayName = "";
     private double _backAwaySafeYards;
@@ -2542,6 +2553,8 @@ public partial class CombatManager : IDisposable
     {
         string why = string.IsNullOrWhiteSpace(reason) ? "a server plugin's request" : reason.Trim();
         if (!_settings.IsMacroRunning || !_settings.EnableCombat) return BackAwayNotNow;
+        if (_backAwayRunning && objectId == _backAwayId && objectId != 0)
+            return RenewBackAwayRun(radiusYards, why);
         if (BackAwayActive) return BackAwayNotNow;
         uint me = _host.GetPlayerId();
         if (me == 0 || objectId == 0) return BackAwayUnknownObject;
@@ -2609,6 +2622,7 @@ public partial class CombatManager : IDisposable
         _host.TurnToHeadingBy(BackAwaySource, away);
         bool running = _host.SetAutoRunBy(BackAwaySource, true);
         _backAwayRunning = true;
+        _backAwayStanding = false;
         _backAwayId = objectId;
         _backAwayName = name;
         _backAwaySafeYards = danger + BackAwayMarginYards;
@@ -2617,14 +2631,31 @@ public partial class CombatManager : IDisposable
         _backAwayUntil = DateTime.MinValue;
         _backAwayJumpStarted = false;
         _host.Log($"[CombatEvade] Back away ({why}): running away from '{name}' at {dist:0.0} m " +
-                  $"(danger {danger:0.#} m, stops at {_backAwaySafeYards:0.#} m), heading {away:0}" +
+                  $"(danger {danger:0.#} m, stops at {_backAwaySafeYards:0.#} m, stays out {BackAwayStayOutMs / 1000:0.#} s), heading {away:0}" +
                   (running ? "." : " (autorun held; trying again)."));
     }
 
     /// <summary>
-    /// One step of the run: stop when outside the radius plus the margin, when the danger is gone or
-    /// after <see cref="BackAwayRunMaxMs"/>; else re-aim away from it and keep autorun on. True while it
-    /// holds attacks.
+    /// The same danger asked about again while the run holds (it is going off again): the stay-out and
+    /// the run's limit start over from now, the radius grows if the new one is larger.
+    /// </summary>
+    private int RenewBackAwayRun(double radiusYards, string why)
+    {
+        DateTime now = RynthClock.Now;
+        double danger = Math.Max(double.IsNaN(radiusYards) ? 0 : radiusYards, Math.Max(1, _settings.RingRange));
+        _backAwaySafeYards = Math.Max(_backAwaySafeYards, danger + BackAwayMarginYards);
+        _backAwayRunStart = now;
+        _host.Log($"[CombatEvade] Back away ({why}): '{_backAwayName}' again - staying out {BackAwayStayOutMs / 1000:0.#} s more " +
+                  $"(stops at {_backAwaySafeYards:0.#} m).");
+        return BackAwayStarted;
+    }
+
+    /// <summary>
+    /// One step of the run. Outside the radius plus the margin it stands (autorun off) until
+    /// <see cref="BackAwayStayOutMs"/> from the request, then it is over; inside it re-aims away and keeps
+    /// autorun on (standing, only once the danger is <see cref="BackAwayRerunYards"/> inside). Over at once
+    /// when the danger is gone; after <see cref="BackAwayRunMaxMs"/> wherever it is. True while it holds
+    /// attacks.
     /// </summary>
     private bool StepBackAwayRun(DateTime now)
     {
@@ -2633,8 +2664,9 @@ public partial class CombatManager : IDisposable
         uint me = _host.GetPlayerId();
         double d = me != 0 && _backAwayId != 0 ? _worldFilter.Distance(unchecked((int)me), _backAwayId) : -1;
         bool gone = d < 0 || d == double.MaxValue || double.IsNaN(d);
+        bool outside = !gone && d >= (_backAwayStanding ? _backAwaySafeYards - BackAwayRerunYards : _backAwaySafeYards);
         string? done = gone ? "the danger is gone"
-            : d >= _backAwaySafeYards ? $"clear at {d:0.0} m"
+            : outside && elapsed >= BackAwayStayOutMs ? $"clear at {d:0.0} m"
             : elapsed >= BackAwayRunMaxMs ? $"run timed out at {d:0.0} m"
             : null;
         if (done != null)
@@ -2642,6 +2674,24 @@ public partial class CombatManager : IDisposable
             EndBackAwayRun();
             _host.Log($"[CombatEvade] Back away done after {elapsed:0} ms ({done}) - re-engaging.");
             return false;
+        }
+        if (outside)
+        {
+            if (!_backAwayStanding)
+            {
+                _backAwayStanding = true;
+                try { _host.SetAutoRunBy(BackAwaySource, false); } catch { }
+                _backAwayAutoRunAt = DateTime.MinValue;
+                _host.Log($"[CombatEvade] Back away: out at {d:0.0} m after {elapsed:0} ms - standing clear of '{_backAwayName}' " +
+                          $"until {BackAwayStayOutMs / 1000:0.#} s.");
+            }
+            return true;
+        }
+        if (_backAwayStanding)
+        {
+            _backAwayStanding = false;
+            _backAwayTurnAt = _backAwayAutoRunAt = DateTime.MinValue;
+            _host.Log($"[CombatEvade] Back away: '{_backAwayName}' closed to {d:0.0} m - running again.");
         }
         if ((now - _backAwayTurnAt).TotalMilliseconds >= BackAwayTurnRefreshMs && TryGetHeadingTo(_backAwayId, out double toward, out _))
         {
@@ -2657,6 +2707,7 @@ public partial class CombatManager : IDisposable
     {
         if (!_backAwayRunning) return;
         _backAwayRunning = false;
+        _backAwayStanding = false;
         _backAwayId = 0;
         _backAwayRunStart = _backAwayTurnAt = _backAwayAutoRunAt = _backAwayTickAt = DateTime.MinValue;
         try { _host.SetAutoRunBy(BackAwaySource, false); } catch { }
@@ -5839,6 +5890,18 @@ public partial class CombatManager : IDisposable
 
     // Listed weapons whose wield requirement isn't met (logged once each).
     private readonly HashSet<int> _wieldReqNoted = new();
+    // Monsters tab weapons left out of the plan, by weapon and reason (logged once each).
+    private readonly HashSet<string> _fixedLeftOutNoted = new();
+
+    /// <summary>
+    /// A weapon set on the Monsters tab can't be used, so the next pick (often the monster's
+    /// weakness) takes over: say once why (R-20261130-200251-9dff).
+    /// </summary>
+    private void NoteFixedLeftOut(int id, string noteAs, string why)
+    {
+        if (_fixedLeftOutNoted.Add($"{id}:{why}"))
+            _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' left out: {why}. The next weapon choice applies.");
+    }
     // Listed weapons found not to be ours (logged once each).
     private readonly HashSet<int> _notCarriedNoted = new();
     internal const double NotCarriedGraceMs = 5000;
@@ -5878,7 +5941,20 @@ public partial class CombatManager : IDisposable
                        && !rule.Name.Equals("Default", StringComparison.OrdinalIgnoreCase);
         bool TryFixed(int id, string source, string noteAs, bool isDefault, bool listOnly)
         {
-            if (fixedId != 0 || id == 0 || !CanWieldNow(id)) return false;
+            if (fixedId != 0 || id == 0) return false;
+            // The weapon in hand is wielded already: its requirement was met when it went on (the
+            // same exemption CandidateFor makes). A buffed skill that reads short now no longer
+            // swaps the player's own pick away for the weakness pick.
+            if (id != InHandWeaponId() && !CanWieldNow(id))
+            {
+                // R-20261130-200251-9dff: a Monsters rule's weapon left out here went unsaid, so the
+                // weakness pick took over with nothing in the log to say why.
+                if (!listOnly)
+                    NoteFixedLeftOut(id, noteAs, SkillTooLowFor(id)
+                        ? "the server refused it for too low a skill lately (left out for 30 min)"
+                        : "its wield requirement isn't met: " + (WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) ?? "?"));
+                return false;
+            }
             if (!listed.Any(c => c.Id == id))
             {
                 if (listOnly) { NoteUnlisted(id, noteAs); return false; }
@@ -5887,6 +5963,8 @@ public partial class CombatManager : IDisposable
                 {
                     if (caster && _unlistedNoted.Add(id))
                         _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' is a caster and the character can't fight with magic: {CanMagicDiag()}");
+                    else if (_worldFilter[id] == null)
+                        NoteFixedLeftOut(id, noteAs, "the game doesn't know that item (not carried, or its id changed: pick the weapon again on the Monsters tab)");
                     return false;
                 }
                 if (_unlistedNoted.Add(id))

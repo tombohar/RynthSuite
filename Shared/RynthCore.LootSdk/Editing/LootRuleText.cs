@@ -65,6 +65,9 @@ public static class LootRuleText
             (362, "SummoningMastery"), (364, "UseLevelRequirement"), (366, "UseRequiresSkill"),
             (368, "UseRequiresSkillSpec"), (369, "UseRequiresLevel"),
             (179, "ImbuedEffect"), (265, "EquipmentSetId (armor set)"),
+            // #rynth-issues 11-30 "some missing labels on loot rules": cloak rules showed "key 176" and
+            // "key 352" where VTank's editor names them. VTank's names first, ACE's after.
+            (176, "ActivationReqSkillId (AppraisalItemSkill)"), (352, "CloakChanceType (CloakWeaveProc)"),
             (218, "EquippedSlots"), (353, "WeaponType"), (370, "DamageRating"), (371, "DamageResistRating"),
             (372, "CritRating"), (373, "CritResistRating"), (374, "CritDamageRating"),
             (375, "CritDamageResistRating"), (376, "HealBoostRating"), (377, "NetherResistRating"), (379, "VitalityRating"),

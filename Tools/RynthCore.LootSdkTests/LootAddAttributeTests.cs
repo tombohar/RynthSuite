@@ -232,6 +232,9 @@ internal static partial class Program
         Check(LootRuleText.LongKeys.Any(k => k.Id == 9053) && LootRuleText.LongKeys.Any(k => k.Id == 9075), "vocab: pet keys named");
         Check(LootRuleText.LongKeys.Any(k => k.Id == 92 && k.Name.StartsWith("UsesRemaining")), "vocab: 92 is uses remaining");
         Check(LootRuleText.LongKeys.Any(k => k.Id == 107 && k.Name == "ItemCurMana") && LootRuleText.LongKeys.Any(k => k.Id == 108 && k.Name == "ItemMaxMana"), "vocab: current and max mana");
+        // #rynth-issues 11-30: cloak rules showed "key 176" / "key 352".
+        Check(LootRuleText.LongKeys.Any(k => k.Id == 176 && k.Name.StartsWith("ActivationReqSkillId"))
+              && LootRuleText.LongKeys.Any(k => k.Id == 352 && k.Name.StartsWith("CloakChanceType")), "vocab: cloak keys named as VTank names them");
         var ids = LootRuleText.LongKeys.Select(k => k.Id).ToList();
         Eq(ids.Count, ids.Distinct().Count(), "vocab: no long key named twice");
     }

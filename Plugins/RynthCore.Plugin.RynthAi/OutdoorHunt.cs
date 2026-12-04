@@ -257,6 +257,8 @@ internal sealed class OutdoorHunt
         _roamSeen.Clear();
         _roamSkip.Clear();
         _roaming = false;
+        SpotFine();
+        _steppingBack = false;
         _lastPlan = _lastPick = _arrivedSince = DateTime.MinValue;
         Note = $"started at {at.X:0},{at.Y:0}";
     }
@@ -266,6 +268,7 @@ internal sealed class OutdoorHunt
         Active = false;
         TargetId = 0;
         _roaming = false;
+        _steppingBack = false;
         WalkingOut = false;
         _outTries = 0;
     }
@@ -380,6 +383,7 @@ internal sealed class OutdoorHunt
                 var p = w.P;
                 if (Reaches(p, target.Pos))
                 {
+                    SpotFine();
                     _plannedTo = target.Pos;
                     _lastPlan = now;
                     if (p.Length > ArrivedYd && !EndsHere(p, me))
@@ -398,12 +402,22 @@ internal sealed class OutdoorHunt
                 else
                 {
                     Skip(target.Id, now);
+                    LeftOutHere(me, target.Id);
                     Note = $"'{target.Name}' can't be reached any more ({Describe(p, w.Why, target.Pos)}): left out for {SkipSec:0} s";
                 }
             }
             TargetId = 0;
             _arrivedSince = DateTime.MinValue;
             NewTarget();
+        }
+
+        // Stepping back off a spot no walk left (StepBack): let it finish, then look again at once.
+        if (_steppingBack)
+        {
+            double since = (now - _stepBackAt).TotalSeconds;
+            if ((!routeDone || since < 1) && since < StepBackMaxSec) return new Decision(Act.None);
+            _steppingBack = false;
+            _lastPick = DateTime.MinValue;
         }
 
         // A roam walk that ran out: its square is seen (got there) or left out (didn't).
@@ -430,6 +444,7 @@ internal sealed class OutdoorHunt
             else
             {
                 Skip(c.Id, now);
+                LeftOutHere(me, c.Id);
                 Note = $"'{c.Name}' left out for {SkipSec:0} s: {Describe(p, w.Why, c.Pos)}";
             }
         }
@@ -450,6 +465,7 @@ internal sealed class OutdoorHunt
     /// <summary>The chosen monster becomes the target: walked to, or stood by when the walk's end is already here.</summary>
     private Decision Go(DateTime now, Candidate c, HuntWalk w, string pack = "")
     {
+        SpotFine();
         if (TargetId != c.Id) NewTarget();
         if (_roaming) { _roaming = false; Note = $"'{c.Name}' in range: the roam ends"; }
         TargetId = c.Id;
@@ -472,6 +488,7 @@ internal sealed class OutdoorHunt
     /// </summary>
     private Decision Waiting()
     {
+        if (StepBack() is Decision back) return back;
         if (Roam && _meBuilding == 0 && !IsIndoorCell(_meCellNow))
         {
             if (_roaming) return new Decision(Act.None);   // still on the way
@@ -557,6 +574,7 @@ internal sealed class OutdoorHunt
                 continue;
             }
             if (p.Length <= ArrivedYd) { _roamSeen[sq] = now; continue; }
+            SpotFine();
             _roaming = true;
             _roamSquare = sq;
             _roamTo = p.Corners[^1];
@@ -670,6 +688,7 @@ internal sealed class OutdoorHunt
             else
             {
                 Skip(c.Id, now);
+                LeftOutHere(me, c.Id);
                 Note = $"'{c.Name}' left out for {SkipSec:0} s: {Describe(w.P, w.Why, c.Pos)}";
             }
         }
@@ -706,6 +725,102 @@ internal sealed class OutdoorHunt
         return Go(now, _eligible[target], walks[target], pack);
     }
 
+    // ── A spot no walk leaves (2026-12-03, a Yanshi Thread) ─────────────────────────────────────────
+    // The hunt stood for minutes in a doorway (building B470#3's) with thirty monsters round it: every walk
+    // planned from there failed (the doorstep was a crumb of RynthNav's map, cut off from the street; fixed
+    // there too), so one monster after another was left out, then the roam's squares, and it waited "for
+    // respawns". Two steps back and it hunted again. When BadSpotLeftOuts monsters have been left out from
+    // one spot and no walk from it reached anything, that is the spot, not the monsters: back a few yards the
+    // way it came (where it walked, so no wall between), and the ones left out from there are looked at again.
+    // At most StepBackMax times until a walk works again; then it waits, as before.
+
+    /// <summary>Monsters left out from one spot (no walk from it reaching anything) before the hunt steps back.</summary>
+    public int BadSpotLeftOuts { get; set; } = 3;
+    /// <summary>How far the step back goes, the way it came (yd, straight from the spot).</summary>
+    public double StepBackYd { get; set; } = 4;
+    /// <summary>Step backs until a walk works again; then it waits.</summary>
+    public int StepBackMax { get; set; } = 2;
+    /// <summary>A step back that hasn't run out by now is over anyway.</summary>
+    public double StepBackMaxSec { get; set; } = 8;
+    /// <summary>Within this of the spot the walks failed from, it is still there.</summary>
+    internal const double SpotYd = 2;
+    internal const int TrailMax = 64;
+
+    private readonly List<Vec> _trail = new();   // where it walked outdoors, every StepYd, newest last
+    private readonly HashSet<int> _leftOutHere = new();
+    private bool _hasBadSpot;
+    private Vec _badSpot;
+    private int _stepBacks;
+    private bool _steppingBack;
+    private DateTime _stepBackAt = DateTime.MinValue;
+    /// <summary>Stepping back off a spot no walk left.</summary>
+    public bool SteppingBack => _steppingBack;
+    internal int TrailSteps => _trail.Count;
+
+    private void KeepTrail(Vec me)
+    {
+        if (_trail.Count > 0 && _trail[^1].FlatDistanceTo(me) > 20) _trail.Clear();   // a portal, a recall: a new trail
+        // Back near a step already on the trail: the loop since is cut (as the way in).
+        for (int i = 0; i < _trail.Count - 1; i++)
+            if (_trail[i].FlatDistanceTo(me) < StepYd) { _trail.RemoveRange(i + 1, _trail.Count - i - 1); return; }
+        if (_trail.Count == 0 || _trail[^1].FlatDistanceTo(me) >= StepYd)
+        {
+            _trail.Add(me);
+            if (_trail.Count > TrailMax) _trail.RemoveAt(0);
+        }
+    }
+
+    /// <summary>A monster left out because no walk from where the character stands gets to it.</summary>
+    private void LeftOutHere(Vec me, int id)
+    {
+        if (!_hasBadSpot || me.FlatDistanceTo(_badSpot) > SpotYd)
+        {
+            _hasBadSpot = true;
+            _badSpot = me;
+            _leftOutHere.Clear();
+        }
+        _leftOutHere.Add(id);
+    }
+
+    /// <summary>A walk from here worked: the spot is fine, and the step backs start again.</summary>
+    private void SpotFine()
+    {
+        _hasBadSpot = false;
+        _leftOutHere.Clear();
+        _stepBacks = 0;
+    }
+
+    /// <summary>The way back: the trail, newest first, until <see cref="StepBackYd"/> from here; null when there is none to speak of.</summary>
+    internal List<Vec>? WayBack(Vec me)
+    {
+        var way = new List<Vec>();
+        for (int i = _trail.Count - 1; i >= 0; i--)
+        {
+            if (_trail[i].FlatDistanceTo(me) < 1.0 && way.Count == 0) continue;
+            way.Add(_trail[i]);
+            if (_trail[i].FlatDistanceTo(me) >= StepBackYd) break;
+        }
+        return way.Count > 0 && way[^1].FlatDistanceTo(me) > SpotYd ? way : null;
+    }
+
+    private Decision? StepBack()
+    {
+        if (!_hasBadSpot || _leftOutHere.Count < BadSpotLeftOuts || _meNow.FlatDistanceTo(_badSpot) > SpotYd) return null;
+        if (_stepBacks >= StepBackMax || _meBuilding != 0 || IsIndoorCell(_meCellNow)) return null;
+        var way = WayBack(_meNow);
+        if (way == null) return null;
+        _stepBacks++;
+        int n = _leftOutHere.Count;
+        foreach (int id in _leftOutHere) _skip.Remove(id);
+        _leftOutHere.Clear();
+        _hasBadSpot = false;
+        _steppingBack = true;
+        _stepBackAt = _now;
+        Note = $"no walk from {_meNow.X:0},{_meNow.Y:0} gets anywhere ({n} monsters left out from there): back {way[^1].FlatDistanceTo(_meNow):0} yd "
+             + $"the way it came, and those {n} looked at again ({_stepBacks} of {StepBackMax})";
+        return new Decision(Act.Walk, way, 0, Note);
+    }
+
     // ── Indoors ──────────────────────────────────────────────────────────────────────────────────
     // A building's rooms are off RynthNav's landscape map: it plans no walk from in there, and every
     // monster came back "not on the map" (a test hunt 10-23, after combat chased one inside: the hunt left
@@ -736,6 +851,7 @@ internal sealed class OutdoorHunt
     {
         if (!indoors)
         {
+            KeepTrail(me);
             _wayIn.Clear();
             _lastOutdoors = me;
             _knowsOutdoors = true;
@@ -743,6 +859,7 @@ internal sealed class OutdoorHunt
             _outTries = 0;
             return;
         }
+        _trail.Clear();   // the way back starts again outside: never back through a building's walls
         if (_wayIn.Count == 0)
         {
             if (!_knowsOutdoors) return;

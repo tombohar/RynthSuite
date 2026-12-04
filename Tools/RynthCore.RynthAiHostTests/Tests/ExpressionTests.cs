@@ -45,6 +45,7 @@ internal static class ExpressionTests
         r.Add("expr: ub-IT's remaining functions answer (no-equivalent ones with ub-IT's empty values)", UbCompatFunctions);
         r.Add("expr: object type, options and unknown functions", TypesOptionsUnknown);
         r.Add("expr: RynthAi settings and meta state from expressions", SettingsAndState);
+        r.Add("expr: Patrol On Login and Hunt On Login read and set as one choice (12-01)", LoginStartSettings);
         r.Add("expr: character properties, skills, vitals through the host", CharacterFunctions);
         r.Add("expr: position and coordinate functions", Coordinates);
         r.Add("expr: spell expiration", SpellExpiration);
@@ -733,6 +734,23 @@ internal static class ExpressionTests
         Is(e, "setmetastate[``]", "0");
         s.CurrentMetaPath = @"X:\metas\Conquest 10.af";
         Is(e, "vtgetmeta[]", "Conquest 10");
+    }
+
+    private static void LoginStartSettings()
+    {
+        var s = new LegacyUiSettings();
+        var e = Engine(settings: s);
+        Is(e, "ragetsetting[PatrolOnLogin]", "0");
+        Is(e, "ragetsetting[HuntOnLogin]", "0");
+        Is(e, "rasetsetting[PatrolOnLogin, 1]", "1");
+        Check.True(s.PatrolOnLogin && !s.HuntOnLogin, "Patrol On Login on");
+        Is(e, "ragetsetting[patrolonlogin]", "1");
+        Is(e, "rasetsetting[HuntOnLogin, true]", "1");
+        Check.True(!s.PatrolOnLogin && s.HuntOnLogin, "Hunt On Login on clears Patrol On Login (one choice, as the boxes)");
+        Is(e, "rasetsetting[PatrolOnLogin, 0]", "1");
+        Check.True(!s.PatrolOnLogin && s.HuntOnLogin, "Patrol On Login off leaves Hunt On Login");
+        Is(e, "rasetsetting[HuntOnLogin, 0]", "1");
+        Check.True(!s.PatrolOnLogin && !s.HuntOnLogin, "both off");
     }
 
     private static void CharacterFunctions()

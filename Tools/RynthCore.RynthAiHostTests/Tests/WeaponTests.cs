@@ -999,7 +999,29 @@ internal static class WeaponTests
         const uint Unknown = 0x6000006F;
         p = rig.C.PlanFor(rig.Target, Own(Unknown));
         Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "an unknown rule weapon is skipped: the weakness pick");
+        // R-20261130-200251-9dff: that used to be silent. Now the log says why, once.
+        int UnknownNotes() => FakeHost.Logs.Count(l => l.Contains($"0x{Unknown:X8}") && l.Contains("left out: the game doesn't know that item"));
+        Check.Eq(UnknownNotes(), 1, "the unknown rule weapon is logged, with why");
+        rig.C.PlanFor(rig.Target, Own(Unknown));
+        Check.Eq(UnknownNotes(), 1, "once");
         rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+
+        // A rule weapon the server refused 'skill too low' lately sits out (said why); one already
+        // in hand stays the plan's weapon: it is wielded, so it can be (R-20261130-200251-9dff).
+        var tooLow = (Dictionary<int, DateTime>)typeof(CombatManager)
+            .GetField("_skillTooLowUntil", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rig.C)!;
+        tooLow[unchecked((int)FireWand)] = DateTime.UtcNow.AddDays(1);
+        rig.C.InHandOverride = () => unchecked((int)ListedWand);
+        p = rig.C.PlanFor(rig.Target, Own(FireWand));
+        Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "refused lately and not in hand: the weakness pick");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Monsters rule 'Ethereal' weapon") && l.Contains("left out: the server refused it for too low a skill")),
+            "the log says why: " + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains("left out")).Take(4)));
+        rig.C.InHandOverride = () => unchecked((int)FireWand);
+        p = rig.C.PlanFor(rig.Target, Own(FireWand));
+        Check.Eq(unchecked((uint)p.WeaponId), FireWand, "already in hand: the rule's weapon stays");
+        Check.Eq(p.Source, "Monsters rule weapon", "source");
+        tooLow.Clear();
+        rig.C.InHandOverride = null;
 
         // Through combat's equip pass: the rule matched by name drives the wield.
         rig.S.MonsterRules.Add(Own(FireWand));
