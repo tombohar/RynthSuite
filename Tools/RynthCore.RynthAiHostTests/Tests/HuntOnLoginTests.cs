@@ -21,6 +21,9 @@ internal static class HuntOnLoginTests
         r.Add("hunt on login: no position or no RynthNav at login: it doesn't start, says why (Hunt On Login), the macro stays off", LoginRefused);
         r.Add("hunt on login: /ra hunt login answers, sets it, clears Patrol On Login, and says why not with the usage", Command);
         r.Add("hunt on login: HuntOnLogin round-trips (saved, copied, engine payload); the engine ticking Patrol On Login clears it", Setting);
+        // R-20261205-211802-2eac: Pause (the macro off) and Pause again, and Hunt read as switched off.
+        r.Add("hunt resume: Wait / Start / DropRoute", ResumeDecide);
+        r.Add("hunt resume: a hunt the macro's stop ended starts again with the macro; the Hunt button's stop or another route doesn't", ResumeWithMacro);
     }
 
     private static void Choice()
@@ -85,7 +88,7 @@ internal static class HuntOnLoginTests
         var start = typeof(RynthAiPlugin).GetMethod("StartHunt", Any)!;
         FakeHost.HasPose = false;
         FakeHost.Chat.Clear();
-        start.Invoke(p, new object[] { true, false });
+        start.Invoke(p, new object[] { true, false, false });
         Check.False(p.HuntActive, "no position: not started");
         Check.True(All().Contains(RynthAiPlugin.HuntOnLoginRefusedPrefix.Trim()) && All().Contains("no position yet"), "says Hunt On Login and why: " + All());
 
@@ -93,14 +96,14 @@ internal static class HuntOnLoginTests
         FakeHost.HasPose = true;
         FakeHost.PlayerPose = (0xA9B40021u, 100f, 100f, 50f);
         FakeHost.Chat.Clear();
-        start.Invoke(p, new object[] { true, false });
+        start.Invoke(p, new object[] { true, false, false });
         Check.False(p.HuntActive, "no RynthNav: not started");
         Check.False(dash.Settings.IsMacroRunning, "and the macro isn't turned on");
         Check.True(All().Contains("Hunt On Login") && All().Contains("needs RynthNav"), "says why: " + All());
 
         // The Hunt button's own wording is unchanged.
         FakeHost.Chat.Clear();
-        start.Invoke(p, new object[] { false, false });
+        start.Invoke(p, new object[] { false, false, false });
         Check.True(All().StartsWith("[RynthAi] Outdoor hunt needs RynthNav") && !All().Contains("Hunt On Login"), "the button says it as before: " + All());
     }
 
@@ -157,5 +160,80 @@ internal static class HuntOnLoginTests
         Check.True(s.HuntOnLogin && !s.PatrolOnLogin, "HuntOnLogin sent: on, and Patrol On Login off");
         dash.ApplySettingsJson("{\"HuntOnLogin\":false}");
         Check.True(!s.HuntOnLogin && !s.PatrolOnLogin, "and off");
+    }
+
+    private static void ResumeDecide()
+    {
+        Check.Eq(HuntResume.Decide(false, false, false, false), HuntResume.Step.Wait, "the macro still off: wait");
+        Check.Eq(HuntResume.Decide(true, false, false, false), HuntResume.Step.Start, "the macro on: start");
+        Check.Eq(HuntResume.Decide(true, false, true, false), HuntResume.Step.Wait, "a death's steps running: wait");
+        Check.Eq(HuntResume.Decide(true, false, false, true), HuntResume.Step.Wait, "in portal space: wait");
+        Check.Eq(HuntResume.Decide(false, true, false, false), HuntResume.Step.DropRoute, "another route loaded: dropped, even with the macro off");
+        Check.Eq(HuntResume.Decide(true, true, false, false), HuntResume.Step.DropRoute, "another route loaded, macro on: dropped");
+    }
+
+    private static void ResumeWithMacro()
+    {
+        var (p, dash, _, All) = Rig();
+        var s = dash.Settings;
+        var t = typeof(RynthAiPlugin);
+        var tick = t.GetMethod("TickOutdoorHunt", Any)!;
+        var pending = t.GetField("_huntResumePending", Any)!;
+        var huntField = t.GetField("_hunt", Any)!;
+        var routeField = t.GetField("_huntRoute", Any)!;
+        void Hunting()
+        {
+            ((OutdoorHunt)huntField.GetValue(p)!).Start(DateTime.UtcNow, default);
+            var route = new NavRouteParser { RouteType = NavRouteType.Once, OutdoorHuntWalk = true, MadeBy = "the hunt" };
+            routeField.SetValue(p, route);
+            s.CurrentRoute = route;
+            s.CurrentNavPath = string.Empty;
+            s.SetMacroRunning(true, "test");
+        }
+        FakeHost.HasPose = false;   // the restart is refused here (no position): its chat line shows it was tried
+
+        // Pause: the macro off ends the hunt, and the macro on starts it again.
+        Hunting();
+        s.SetMacroRunning(false, "test");
+        tick.Invoke(p, null);
+        Check.False(p.HuntActive, "the macro off: the hunt ends");
+        Check.True((bool)pending.GetValue(p)!, "and waits for the macro");
+        tick.Invoke(p, null);
+        Check.True((bool)pending.GetValue(p)!, "still waiting while the macro is off");
+        FakeHost.Chat.Clear();
+        s.SetMacroRunning(true, "test");
+        tick.Invoke(p, null);
+        Check.True(All().Contains(RynthAiPlugin.HuntResumeRefusedPrefix.Trim()) && All().Contains("no position yet"),
+            "the macro on: the hunt is started again (refused here, and says why): " + All());
+        Check.False((bool)pending.GetValue(p)!, "tried once, not every tick");
+
+        // The Hunt button's stop is final.
+        Hunting();
+        p.ToggleHunt();
+        Check.False(p.HuntActive, "the button stops it");
+        s.SetMacroRunning(false, "test");
+        tick.Invoke(p, null);
+        FakeHost.Chat.Clear();
+        s.SetMacroRunning(true, "test");
+        tick.Invoke(p, null);
+        Check.False(All().Contains(RynthAiPlugin.HuntResumeRefusedPrefix.Trim()) || All().Contains("Outdoor hunt on"), "not started again: " + All());
+
+        // A route loaded while the macro was off: that route wins.
+        Hunting();
+        s.SetMacroRunning(false, "test");
+        tick.Invoke(p, null);
+        s.CurrentRoute = new NavRouteParser { RouteType = NavRouteType.Circular, MadeBy = "a meta" };
+        FakeHost.Chat.Clear();
+        s.SetMacroRunning(true, "test");
+        tick.Invoke(p, null);
+        Check.False((bool)pending.GetValue(p)!, "forgotten");
+        Check.False(All().Contains(RynthAiPlugin.HuntResumeRefusedPrefix.Trim()) || All().Contains("Outdoor hunt on"), "not started again: " + All());
+
+        // /ra hunt stop while it waits: forgotten.
+        Hunting();
+        s.SetMacroRunning(false, "test");
+        tick.Invoke(p, null);
+        t.GetMethod("StopHunt", Any)!.Invoke(p, new object[] { "stopped", true });
+        Check.False((bool)pending.GetValue(p)!, "an explicit stop while it waits: forgotten");
     }
 }

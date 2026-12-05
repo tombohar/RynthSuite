@@ -379,6 +379,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         Log("RynthAi: logout — tearing down session.");
         try { ForgetWalkTrip(); } catch { }        // a walk-only trip's switches back before they're saved
         try { _dashboard?.SaveSettings(); } catch { }
+        _huntResumePending = false;   // a new login starts clean (Hunt On Login is its own setting)
+        _huntResumeRoute = null;
         try { _sessionStats?.OnLogout(); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "session stats logout"); }
         try { OnLogoutMonsterStats(); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "monster stats logout"); }
         try { OnLogoutTimedCommands(); } catch (Exception ex) { RynthLog.Exception(LogCat.Commands, ex, "timed commands logout"); }

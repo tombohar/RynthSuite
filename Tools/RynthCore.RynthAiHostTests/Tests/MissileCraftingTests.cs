@@ -37,6 +37,11 @@ internal static class MissileCraftingTests
         r.Add("missile crafting: with the engine's tracker, a bow in hand whose client fields read blank is the launcher", WalkTrackerBowInHand);
         r.Add("missile crafting: with the engine's tracker, a stowed bow listed first that still reads wielded is not the launcher", WalkTrackerStowedBowNotLauncher);
         r.Add("missile crafting: a stowed bow in a side pack that still reads wielded is not the launcher (no tracker)", WalkSidePackBowNotLauncher);
+        // R-20261203-043816-51ab (Conquest, 2026-12-03): the arrows on, and crafting kept using them,
+        // which takes them off; combat put them back, crafting took them off again, then both gave up.
+        r.Add("missile crafting: arrows on after 70 used-up stacks the tracker still lists are on (no use that takes them off)", WalkTrackerAmmoPastUsedUpStacks);
+        // R-20261205-201024-4d2a: a weapon in hand cut off the end of the read, taken off at each macro start.
+        r.Add("wield read: the SDK reads every entry the engine has, 1000 of them, not the first 64 or 256", WieldReadHasNoCap);
     }
 
     /// <summary>Kelpie's state at 13:36: crossbow and quarrels in hand (slot 0), bow and arrows in the main pack.</summary>
@@ -348,6 +353,30 @@ internal static class MissileCraftingTests
     }
 
 
+    /// <summary>
+    /// R-20261203-043816-51ab (38 h of archery): the engine's tracker never dropped an arrow stack the
+    /// server used up, so its list grew past the 64 entries a plugin reads, and the stack really on
+    /// fell off the end. Crafting took the arrows as gone and used them, which takes arrows that are on
+    /// off; combat put them back, crafting took them off again, then both gave up. Every entry the
+    /// tracker has must be read.
+    /// </summary>
+    private static void WalkTrackerAmmoPastUsedUpStacks()
+    {
+        var cm = WalkRig(tracker: true, arrange: () =>
+        {
+            InHand(Bow, MissileSlot, tracker: true);
+            for (uint i = 0; i < 70; i++) FakeHost.Equipped[0x80001000 + i] = AmmoSlot;   // used-up stacks (the client has none of them)
+            InHand(Arrows, AmmoSlot, tracker: true);                                      // the stack on now, last in the list
+            FakeHost.Names.Remove(Crossbow); FakeHost.Names.Remove(Quarrels);
+        });
+
+        for (int i = 0; i < 3; i++) WalkStep(cm);
+        Check.Eq(cm.State, MissileCraftingManager.CraftState.Idle, "arrows on: nothing to do");
+        Check.Eq(FakeHost.Uses.Count(u => u == Arrows), 0, "no use of the arrows already on (it would take them off)");
+        Check.Eq(FakeHost.UsesOn.Count, 0, "no combine");
+        Check.False(FakeHost.Logs.Any(l => l.Contains("MissileCraft: no Arrow")), "no 'no Arrow wielded' evaluation");
+    }
+
     // ── The rig ─────────────────────────────────────────────────────────────
 
     private static WorldObjectCache? _cache;
@@ -455,5 +484,21 @@ internal static class MissileCraftingTests
         UseAudit.NowMs = () => Environment.TickCount64;
         MoveAudit.Reset();
         MoveAudit.NowMs = () => Environment.TickCount64;
+    }
+
+    private static void WieldReadHasNoCap()
+    {
+        FakeHost.Reset();
+        FakeHost.EquippedCalls = true;
+        for (uint i = 0; i < 1000; i++) FakeHost.Equipped[0x90000000u + i] = 0x00800000;   // stale ammo entries
+        const uint Claw = 0x801C4B8Cu;
+        FakeHost.Equipped[Claw] = 0x00100000;                                                // the weapon, listed last
+        var host = FakeHost.Create(0x500000ADu);
+        Check.True(host.TryGetWieldedItems(out var items), "the read works");
+        Check.Eq(items.Length, 1001, "every entry");
+        Check.True(items.Any(e => e.Id == Claw && e.Location == 0x00100000u), "the weapon at the end is in the read");
+        FakeHost.Equipped.Clear();
+        FakeHost.Equipped[Claw] = 0x00100000;
+        Check.True(host.TryGetWieldedItems(out items) && items.Length == 1, "a small record: one entry");
     }
 }
