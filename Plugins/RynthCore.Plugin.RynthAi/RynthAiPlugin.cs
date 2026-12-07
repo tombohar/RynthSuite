@@ -3375,6 +3375,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             if (_busyCount > 0 || (Host.HasIsPortaling && Host.IsPortaling())) return;
             var ids = new List<int>(rules.Count);
             foreach (var r in rules) if (r.Id != 0 && !WeaponList.IsShieldRule(r) && cache[r.Id] != null) ids.Add(r.Id);   // shields have no element to identify
+            // Monsters tab weapons too: the appraisal brings the wield requirements combat checks before a wield.
+            foreach (var m in settings.MonsterRules)
+                if (m.WeaponId != 0 && cache[m.WeaponId] != null && !ids.Contains(m.WeaponId)) ids.Add(m.WeaponId);
             int asked = cm.ElementTracker.Pump(ids);
             if (asked != 0) Host.Log($"[RynthAi] identifying weapon 0x{(uint)asked:X8} '{cache[asked]?.Name}' for its element");
         }

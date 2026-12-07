@@ -6,7 +6,7 @@ namespace RynthCore.Plugin.RynthAi;
 /// <summary>
 /// An item's wield requirements against the character (ACE: PropertyInt WieldRequirements 158 /
 /// WieldSkillType 159 / WieldDifficulty 160, and the 2nd-4th sets 270-278; WieldRequirement 1 Skill,
-/// 2 RawSkill, 7 Level, 8 Training). The client refuses a wield it can't meet without asking the
+/// 2 RawSkill, 3 Attrib, 4 RawAttrib, 7 Level, 8 Training, 12 HeritageType). The client refuses a wield it can't meet without asking the
 /// server, so a refused wield never got an answer and was retried: Drakkon's Tetsubo (Two Handed
 /// Combat, untrained) took the off-hand weapon off for every fight (2026-10-18), his Electric Baton
 /// and Acid Staff (War Magic) held up buffing. Read from the item's appraisal; unknown = not known
@@ -20,6 +20,7 @@ internal static class WieldRequirements
         (158, 159, 160), (270, 271, 272), (273, 274, 275), (276, 277, 278),
     };
     private const uint PropLevel = 25;
+    private const uint PropHeritageGroup = 188;
 
     /// <summary>The first requirement of <paramref name="itemId"/> the character doesn't meet, or null (met, none, or not known).</summary>
     public static string? Unmet(RynthCoreHost host, CharacterSkills? skills, uint itemId)
@@ -58,6 +59,24 @@ internal static class WieldRequirements
                     if (s.Buffed > 0 && s.Buffed < diff) return $"needs {name} {diff}, you have {s.Buffed}";
                     continue;
                 }
+                case 3: case 4:   // Attrib (buffed), RawAttrib (base, as RawSkill: no buffs)
+                {
+                    if (!host.HasGetObjectAttribute || !host.TryGetObjectIntProperty(itemId, pSkill, out int attr)) continue;
+                    string? attrName = AttributeName(attr);
+                    uint pid = host.GetPlayerId();
+                    if (attrName == null || pid == 0 || diff <= 0) continue;
+                    if (host.TryGetObjectAttribute(pid, (uint)attr, req == 4 ? 1 : 0, out uint have) && have > 0 && have < diff)
+                        return req == 4 ? $"needs base {attrName} {diff}, you have {have}" : $"needs {attrName} {diff}, you have {have}";
+                    continue;
+                }
+                case 12:   // HeritageType: WieldDifficulty is the heritage
+                {
+                    uint pid = host.GetPlayerId();
+                    if (pid != 0 && diff > 0 && host.TryGetObjectIntProperty(pid, PropHeritageGroup, out int heritage)
+                        && heritage > 0 && heritage != diff)
+                        return $"needs the {HeritageName(diff)} heritage";
+                    continue;
+                }
                 case 7:   // Level
                 {
                     uint pid = host.GetPlayerId();
@@ -78,6 +97,19 @@ internal static class WieldRequirements
             if (host.TryGetObjectIntProperty(itemId, pReq, out int req) && req != 0) return true;
         return false;
     }
+
+    private static string? AttributeName(int attr) => attr switch
+    {
+        1 => "Strength", 2 => "Endurance", 3 => "Quickness", 4 => "Coordination", 5 => "Focus", 6 => "Self",
+        _ => null,
+    };
+
+    private static string HeritageName(int heritage) => heritage switch
+    {
+        1 => "Aluvian", 2 => "Gharu'ndim", 3 => "Sho", 4 => "Viamontian", 5 => "Umbraen", 6 => "Gear Knight",
+        7 => "Tumerok", 8 => "Lugian", 9 => "Empyrean", 10 => "Penumbraen", 11 => "Undead", 12 => "Olthoi",
+        13 => "Olthoi (acid)", _ => $"#{heritage}",
+    };
 
     private static AcSkillType? SkillOf(uint stype)
     {

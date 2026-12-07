@@ -48,6 +48,8 @@ internal sealed class WeaponSwapTracker
     }
 
     public int MaxTries { get; set; } = 3;
+    // The base wait for a wield's answer. On a slow server it stretches with the landing time
+    // the server has lately shown, up to MaxResolveMs (see EffectiveResolveMs).
     public double ResolveMs { get; set; } = 2500;
     public double GiveUpMs { get; set; } = 120_000;
     public double MinDwellMs { get; set; } = 20_000;
@@ -71,6 +73,36 @@ internal sealed class WeaponSwapTracker
     // weapon that later stops reaching the hand is given up on again.
     private readonly HashSet<int> _seenWielded = new();
     private DateTime _lastSentAt = DateTime.MinValue;
+    // Weapons read in hand at any time since the last Reset (a portal or recall keeps it): a
+    // weapon that has worked this session and then doesn't land is far more likely a laggy or
+    // busy server than a wield the client refuses.
+    private readonly HashSet<int> _everInHand = new();
+    // Give-ups per weapon in a row (cleared when it reaches the hand): each rest is longer.
+    private readonly Dictionary<int, int> _giveUps = new();
+    // How long the server has been taking to land a wield (ms, smoothed; 0 = none seen yet).
+    private double _landLatencyMs;
+
+    /// <summary>The first rest after a give-up; it doubles on each give-up in a row, up to <see cref="GiveUpMs"/>.</summary>
+    public double FirstRestMs { get; set; } = 45_000;
+    /// <summary>The longest wait for a wield's answer, however slow the server has been. Kept low:
+    /// a weapon that never lands costs MaxTries of these standing still in a fight.</summary>
+    public double MaxResolveMs { get; set; } = 6000;
+
+    /// <summary>
+    /// How long a sent wield waits for the weapon in hand before it counts as a failed try:
+    /// <see cref="ResolveMs"/>, stretched to 1.5x the time the server has lately taken to land a
+    /// wield (up to <see cref="MaxResolveMs"/>). Seen on a laggy server: wields landed 3.3-3.9 s
+    /// after the send while each try was given 2.5 s, so the next try went out before the last
+    /// one landed and all three tries were spent in 10 s of lag.
+    /// </summary>
+    public double EffectiveResolveMs =>
+        ResolveMs <= 0 ? ResolveMs : Math.Min(Math.Max(ResolveMs, _landLatencyMs * 1.5), Math.Max(ResolveMs, MaxResolveMs));
+
+    /// <summary>The server's smoothed time to land a wield (ms; 0 = none seen yet).</summary>
+    public double LandLatencyMs => _landLatencyMs;
+
+    /// <summary><paramref name="id"/> has been read in hand since the last <see cref="Reset"/>.</summary>
+    public bool EverInHand(int id) => id != 0 && _everInHand.Contains(id);
 
     /// <summary>How long after the last send counted tries keep the equipment list sampled.</summary>
     public double AttemptWatchMs { get; set; } = 120_000;
@@ -103,11 +135,13 @@ internal sealed class WeaponSwapTracker
     {
         if (id == 0 || (_pendingId != id && !_tries.ContainsKey(id))) return;
         _seenWielded.Add(id);
+        _everInHand.Add(id);
+        _giveUps.Remove(id);
         _tries.Remove(id);
         _busyRefunds.Remove(id);
     }
     /// <summary>A wield was sent less than <see cref="ResolveMs"/> ago and hasn't been answered.</summary>
-    public bool InFlight(DateTime now) => _pendingId != 0 && (now - _pendingAt).TotalMilliseconds < ResolveMs;
+    public bool InFlight(DateTime now) => _pendingId != 0 && (now - _pendingAt).TotalMilliseconds < EffectiveResolveMs;
     /// <summary><paramref name="id"/> is resting after its failed tries.</summary>
     public bool Resting(int id, DateTime now) => _restUntil.TryGetValue(id, out DateTime rest) && now < rest;
     /// <summary>Wields sent for <paramref name="id"/> since it was last in hand.</summary>
@@ -131,6 +165,7 @@ internal sealed class WeaponSwapTracker
     {
         HoldReason = "";
         _askKey = forKey;
+        if (inHandId != 0) _everInHand.Add(inHandId);
         // The weapon in flight reached the hand although the choice has moved on (a new target
         // wants another one). It still landed: without this the swap timed out as "not seen in
         // hand", the A -> B landing was never recorded, and the swap straight back to A wasn't
@@ -147,12 +182,13 @@ internal sealed class WeaponSwapTracker
             if (_pendingId == chosenId) Land(now);
             _tries.Remove(chosenId);
             _busyRefunds.Remove(chosenId);
+            _giveUps.Remove(chosenId);
             return Step.InHand;
         }
 
         if (_pendingId != 0)
         {
-            if ((now - _pendingAt).TotalMilliseconds < ResolveMs) return Step.Wait;
+            if ((now - _pendingAt).TotalMilliseconds < EffectiveResolveMs) return Step.Wait;
             Fail(now, "not seen in hand", nameOf);
         }
 
@@ -236,6 +272,7 @@ internal sealed class WeaponSwapTracker
         _busyRefunds.Clear();
         _restUntil.Clear();
         _seenWielded.Clear();
+        _giveUps.Clear();
         _busyUntil = DateTime.MinValue;
     }
 
@@ -244,6 +281,8 @@ internal sealed class WeaponSwapTracker
     {
         if (_pendingId == id) Land(now);
         _tries.Remove(id);
+        _giveUps.Remove(id);
+        if (id != 0) _everInHand.Add(id);
     }
 
     public void Reset()
@@ -254,6 +293,9 @@ internal sealed class WeaponSwapTracker
         _busyUntil = DateTime.MinValue;
         _restUntil.Clear();
         _seenWielded.Clear();
+        _everInHand.Clear();
+        _giveUps.Clear();
+        _landLatencyMs = 0;
         _landed.Clear();
         _lastFrom = _lastTo = 0;
         _lastLandedAt = DateTime.MinValue;
@@ -265,6 +307,13 @@ internal sealed class WeaponSwapTracker
 
     private void Land(DateTime now)
     {
+        if (_pendingId != 0)
+        {
+            _everInHand.Add(_pendingId);
+            double ms = (now - _pendingAt).TotalMilliseconds;
+            if (ms >= 0 && ms < 30_000)
+                _landLatencyMs = _landLatencyMs <= 0 ? ms : _landLatencyMs * 0.7 + ms * 0.3;
+        }
         if (_pendingFrom != 0 && _pendingFrom != _pendingId)
         {
             _lastFrom = _pendingFrom;
@@ -276,15 +325,31 @@ internal sealed class WeaponSwapTracker
         _pendingId = _pendingFrom = 0;
     }
 
+    /// <summary>
+    /// The rest after the <paramref name="giveUps"/>-th give-up in a row: <see cref="FirstRestMs"/>,
+    /// doubling each time, never past <see cref="GiveUpMs"/>. A flat 2 min after one laggy burst
+    /// kept the weapon a damage probe wanted out of the fight it was wanted for.
+    /// </summary>
+    public double RestMsFor(int giveUps)
+    {
+        double first = Math.Min(FirstRestMs, GiveUpMs);
+        double ms = first * Math.Pow(2, Math.Max(0, giveUps - 1));
+        return Math.Min(ms, GiveUpMs);
+    }
+
     private void Fail(DateTime now, string why, Func<int, string>? nameOf)
     {
         int id = _pendingId;
         _pendingId = _pendingFrom = 0;
         if (!_tries.TryGetValue(id, out int tries) || tries < MaxTries) return;
         _tries.Remove(id);
-        _restUntil[id] = now.AddMilliseconds(GiveUpMs);
+        int giveUps = (_giveUps.TryGetValue(id, out int g) ? g : 0) + 1;
+        _giveUps[id] = giveUps;
+        double restMs = RestMsFor(giveUps);
+        _restUntil[id] = now.AddMilliseconds(restMs);
         GaveUpId = id;
         string name = nameOf?.Invoke(id) ?? "";
-        Notice = $"0x{(uint)id:X8} '{name}' didn't wield after {MaxTries} tries ({why}) — fighting with what's in hand for {GiveUpMs / 60000:0.#} min";
+        string rest = restMs >= 60_000 ? $"{restMs / 60000:0.#} min" : $"{restMs / 1000:0} s";
+        Notice = $"0x{(uint)id:X8} '{name}' didn't wield after {MaxTries} tries ({why}) — fighting with what's in hand for {rest}";
     }
 }

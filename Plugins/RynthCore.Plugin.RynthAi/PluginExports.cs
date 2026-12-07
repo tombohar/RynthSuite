@@ -226,7 +226,7 @@ public static unsafe class PluginExports
                 bool remote = name.SequenceEqual("miniremote-remote"u8);
                 bool window = remote || name.SequenceEqual("miniremote-window"u8);
                 if (!window && !name.SequenceEqual("miniremote"u8)) return 0;
-                if (!plugin.RenderEmbeddedMiniRemote(window, out want, tabs: !remote)) return 0;
+                if (!plugin.RenderEmbeddedMiniRemote(window, out want, tabs: !remote, popped: popped)) return 0;
             }
             if (wantWidth != null) *wantWidth = want.X;
             if (wantHeight != null) *wantHeight = want.Y;

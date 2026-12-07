@@ -31,15 +31,22 @@
 //               while the macro runs, the ring moving on with a burst when the
 //               state changes. The auto-sort key's is the Grid (SortGrid.cs): a
 //               pack's slots, an item arcing to its place while RynthSort moves items.
-//    launchers  a tray of window buttons (lit while open), labels when wide.
-//    footer     FPS (coloured by rate), RynthAi's version, bot and client uptime.
-//    report     a full-width "Report a problem" key: RynthCore's panel (/rc report).
+//    launchers  a tray of window buttons (lit while open), labels when wide. Left-click
+//               does what the icon shows, right-click opens the deeper view (Settings:
+//               Find a feature; Map: ACMAPS; Camp: its window; Patrol, Hunt: their
+//               settings; Char: the character windows); those carry a small dot in the
+//               corner.
+//    footer     FPS (coloured by rate), the session's XP/h and Lum/h, bot and client
+//               uptime. RynthAi's version is in the Mini Remote (2026-12-04, report
+//               R-20261201-172835-d875).
 //    bars       the vitals and the target (15 segments, coloured by health).
 //  Minimized keeps the header, the activity line, the controls and the bars.
 //  Drawers on the edges, docked or popped out: Ranges, Loaded files, Patrol and the Mini
-//  Remote on the left, My settings on the right; a tab's right-click moves its
-//  drawer to the other edge. Ranges, Patrol and My settings show the Settings
-//  panel's rows, which RynthCore draws into them (RenderSettingsDrawer, v90).
+//  Remote on the left, My settings and the Report tab on the right; a tab's right-click
+//  moves it to the other edge. Ranges, Patrol and My settings show the Settings
+//  panel's rows, which RynthCore draws into them (RenderSettingsDrawer, v90). The
+//  Report tab has no drawer: it opens RynthCore's Report a problem panel (/rc report),
+//  and replaces the full-width Report key that sat under the footer until 2026-12-04.
 //  Popped out the pickers are in the options as well.
 //
 //  Colours: the player's theme (GetUiColor v90: Background, KeyFace, Hairline,
@@ -69,8 +76,12 @@ internal interface IDashboardHost
     DashboardReadout Read();
     DashboardFiles ReadFiles();
     DashboardPrefs Prefs { get; }
-    string Version { get; }
     DateTime LoadedUtc { get; }
+    /// <summary>
+    /// The session's numbers (the Mini Remote's SessionStats, so the footer's XP/h and lum/h agree with it and the
+    /// Tracker); SessionStatsView.Empty before the session starts. Any thread.
+    /// </summary>
+    SessionStatsView Session { get; }
     /// <summary>Runs <paramref name="action"/> on the plugin tick.</summary>
     void Queue(Action action);
     /// <summary>A chat command, run on the tick (InvokeChatParser).</summary>
@@ -233,11 +244,6 @@ internal sealed unsafe class InstrumentDashboard
                     y += Px(Gap);
                     y = Footer(dl, x0, y, w);
                 }
-                if (prefs.ShowReport)
-                {
-                    y += Px(Gap);
-                    y = ReportKey(dl, x0, y, w);
-                }
             }
             if (prefs.ShowVitals || prefs.ShowTarget)
                 y = Bars(dl, prefs, origin.X, width, x0, y, w);
@@ -353,7 +359,7 @@ internal sealed unsafe class InstrumentDashboard
         cx += chip + chipGap;
         bool menuOpen = ImGui.IsPopupOpen(OptionsId);
         if (ChipButton("##c_menu", RynthIcons.DotsThree, new Vector2(cx, cy), menuOpen ? _text : _faint,
-                "Options: opacity, size, Find a feature, the Classic look, pop out.", menuOpen))
+                "Options: opacity and size, the look, fight switches, more windows, when it's stuck, what the dashboard shows.", menuOpen))
             OpenOptions(new Vector2(cx + chip, cy + chip + Px(4)), anchorRight: true);
         cx += chip + chipGap;
         if (ChipButton("##c_min", prefs.Minimized ? RynthIcons.ArrowsOutLineVertical : RynthIcons.ArrowsInLineVertical,
@@ -706,8 +712,8 @@ internal sealed unsafe class InstrumentDashboard
     private static readonly (string Icon, string Label, string Key, string Tip)[] LauncherDefs =
     {
         (RynthIcons.FileCode, "Lua", "Lua", "Lua scripts"),
-        (RynthIcons.Skull, "Monsters", "Monsters", "Monsters: weapons, spells and rules per monster (the Damage panel)"),
-        (RynthIcons.Gear, "Settings", "Settings", "Settings"),
+        (RynthIcons.Skull, "Monsters", "Monsters", "Monsters: weapons, spells and rules per monster"),
+        (RynthIcons.Gear, "Settings", "Settings", "Settings.\nRight-click: Find a feature, search every RynthSuite feature by a word (/ra find)."),
         (RynthIcons.MapPin, "Map", "Dungeon Map", "Dungeon Map (shows while you're in a dungeon).\nRight-click: ACMAPS Maps, your own ACMAPS map of this dungeon."),
         (RynthIcons.GlobeHemisphereWest, "World", "World Map", "World Map: Dereth, with your position, the route and places"),
         (RynthIcons.Backpack, "Items", "Items", "Items"),
@@ -765,6 +771,8 @@ internal sealed unsafe class InstrumentDashboard
                 DrawIcon(dl, l.Icon, p, s, Px(14), fg);
             }
             if (lit) dl.AddRectFilled(new Vector2(bx + s.X * 0.5f - Px(5), y + h - Px(4)), new Vector2(bx + s.X * 0.5f + Px(5), y + h - Px(2)), _accent, Px(1));
+            // A right-click does something here: a small dot in the top-right corner says so.
+            if (HasRightClick(l.Label)) dl.AddCircleFilled(new Vector2(ex - Px(4), y + Px(4)), Px(1.5f), hot ? _text : _faint);
 
             if (clicked) Launch(l.Label, l.Key);
             if (right) LaunchRight(l.Label, prefs);
@@ -789,8 +797,21 @@ internal sealed unsafe class InstrumentDashboard
         }
     }
 
+    /// <summary>The launcher has a right-click (LaunchRight): the deeper view of what its left-click opens.</summary>
+    // Camp (its window on right-click) is on the PC line only so far; it is listed here so its key keeps the
+    // dot when it goes live.
+    private static bool HasRightClick(string label) => label is "Settings" or "Map" or "Camp" or "Patrol" or "Hunt" or "Char";
+
     private void LaunchRight(string label, DashboardPrefs prefs)
     {
+        if (label == "Settings")
+        {
+            // Find a feature (RynthAiPlugin.FeatureSearch.cs): its home since 2026-12-04, when it left the
+            // options menu (report R-20261201-172835-d875: left-click does what the icon shows,
+            // right-click goes deeper).
+            _d.OpenFeatureSearch();
+            return;
+        }
         if (label == "Map")
         {
             // ACMAPS Maps (RynthAiPlugin.AcMaps.cs): the player's own ACMAPS map pack, beside the Dungeon Map.
@@ -818,6 +839,7 @@ internal sealed unsafe class InstrumentDashboard
     private string _fpsText = "— FPS";
     private long _upShown = -1;
     private string _botUp = "", _cliUp = "";
+    private string _xpRate = "", _lumRate = "";   // "1.2M" and "45k" (per hour), "" when not shown
     private static DateTime _clientStartedUtc = DateTime.MinValue;
     private static bool _clientStartRead;
 
@@ -845,6 +867,11 @@ internal sealed unsafe class InstrumentDashboard
                 catch { _clientStartedUtc = DateTime.MinValue; }
             }
             _cliUp = _clientStartedUtc != DateTime.MinValue ? Clock(now - _clientStartedUtc) : "";
+            // The session's rates, once a second: XP/h until max level, lum/h once any comes in.
+            SessionStatsView v = _d.Session;
+            bool running = !ReferenceEquals(v, SessionStatsView.Empty) && v.SessionSeconds > 0;
+            _xpRate = running && !v.MaxLevel ? Huds.HudDraw.Compact(v.XpPerHour) : "";
+            _lumRate = running && (v.LumPerHour > 0 || v.MaxLevel) ? Huds.HudDraw.Compact(v.LumPerHour) : "";
         }
 
         ImFontPtr f = Font(RynthUiFont.Dash9);
@@ -872,65 +899,50 @@ internal sealed unsafe class InstrumentDashboard
         }
         else ux = rx;
 
-        // The version between them: centred when there's room, else after FPS.
-        string version = _d.Version;
-        if (version.Length > 0)
+        // The session's rates between them (XP 1.2M/h · LUM 45k/h): centred when there's room, else after
+        // FPS; XP alone when both don't fit. The version moved to the Mini Remote (2026-12-04, report
+        // R-20261201-172835-d875: the player asked for the rates here).
+        float left = leftEnd, right = ux - Px(8);
+        float xpW = _xpRate.Length > 0 ? W("XP ") + W(_xpRate) + W("/h") : 0f;
+        float lumW = _lumRate.Length > 0 ? W("LUM ") + W(_lumRate) + W("/h") : 0f;
+        float sepW = xpW > 0 && lumW > 0 ? W(" · ") : 0f;
+        bool withLum = lumW > 0 && xpW + sepW + lumW <= right - left;
+        bool withXp = xpW > 0 && (withLum ? true : xpW <= right - left);
+        if (!withLum) sepW = 0f;
+        float ratesW = (withXp ? xpW : 0f) + sepW + (withLum ? lumW : 0f);
+        if (ratesW > 0)
         {
-            float left = leftEnd, right = ux - Px(8);
-            float vw = W(version);
-            if (right - left >= vw)
+            float cx = x0 + (w - ratesW) * 0.5f;
+            if (cx < left || cx + ratesW > right) cx = left;
+            cx = MathF.Round(cx);
+            if (withXp)
             {
-                float vx = x0 + (w - vw) * 0.5f;
-                if (vx < left || vx + vw > right) vx = left;
-                dl.AddText(f, f.FontSize, new Vector2(MathF.Round(vx), ty), _faint, version);
+                dl.AddText(f, f.FontSize, new Vector2(cx, ty), _faint, "XP "); cx += W("XP ");
+                dl.AddText(f, f.FontSize, new Vector2(cx, ty), _dim, _xpRate); cx += W(_xpRate);
+                dl.AddText(f, f.FontSize, new Vector2(cx, ty), _faint, "/h"); cx += W("/h");
+                if (withLum) { dl.AddText(f, f.FontSize, new Vector2(cx, ty), _faint, " · "); cx += sepW; }
+            }
+            if (withLum)
+            {
+                dl.AddText(f, f.FontSize, new Vector2(cx, ty), _faint, "LUM "); cx += W("LUM ");
+                dl.AddText(f, f.FontSize, new Vector2(cx, ty), _dim, _lumRate); cx += W(_lumRate);
+                dl.AddText(f, f.FontSize, new Vector2(cx, ty), _faint, "/h");
             }
         }
         _ = space;
         return y + Px(FootH);
     }
 
-    // ── Report a problem: one labelled key under the footer ─────────────
+    // ── Report a problem: a tab on the dashboard's edge (Drawers) ───────
 
     /// <summary>RynthCore's "Report a problem" panel (Report/ProblemReport.cs): alone, the command opens it.</summary>
     internal const string ReportCommand = "/rc report";
-    /// <summary>The engine panel's title (ProblemReport.PanelTitle), for the key's lit state.</summary>
+    /// <summary>The engine panel's title (ProblemReport.PanelTitle), for the tab's lit state.</summary>
     private const string ReportPanel = "Report a problem";
     private const string ReportTip =
-        "Something went wrong, or an idea for a feature? Tell the staff.\n" +
+        "Report a problem or a feature idea: tell the staff.\n" +
         "Opens RynthCore's Report a problem panel (/rc report): say what happened or what you'd\n" +
         "like, and your recent RynthCore log can go with it (View shows exactly what is sent).";
-    private const float ReportH = 20;
-
-    private float ReportKey(ImDrawListPtr dl, float x0, float y, float w)
-    {
-        Vector2 p = new(x0, y), s = new(w, Px(ReportH));
-        float r = Px(3);
-        ImGui.SetCursorScreenPos(p);
-        bool clicked = ImGui.InvisibleButton("##dash_report", s);
-        bool hot = ImGui.IsItemHovered();
-        SafeImGui.SetItemTooltip(ReportTip);
-        bool lit = _d.Host.SetPanelOpen(ReportPanel, RynthPanelOpen.Ask) == 1;
-        dl.AddRectFilled(p, p + s, hot || lit ? _key : A(_key, 0.55f), r);
-        dl.AddRect(p, p + s, hot ? A(Gold, 0.8f) : _line, r);
-
-        ImFontPtr f = Font(RynthUiFont.Narrow10);
-        // The short label only when the full one wouldn't fit a narrow dashboard.
-        string label = "REPORT A PROBLEM OR FEATURE";
-        float track = 0.14f * f.FontSize, iconBox = Px(14), gap = Px(5);
-        float lw = TrackedWidth(f, f.FontSize, label, track);
-        if (iconBox + gap + lw > w - Px(8))
-        {
-            label = "PROBLEM OR FEATURE";
-            lw = TrackedWidth(f, f.FontSize, label, track);
-        }
-        float cx = MathF.Round(x0 + (w - (iconBox + gap + lw)) * 0.5f);
-        DrawIcon(dl, RynthIcons.Warning, new Vector2(cx, y), new Vector2(iconBox, s.Y), Px(12), Gold);
-        Tracked(dl, f, f.FontSize, new Vector2(cx + iconBox + gap, MathF.Round(y + (s.Y - f.FontSize) * 0.5f)),
-            hot || lit ? _text : _dim, label, track);
-
-        if (clicked) _d.Command(ReportCommand);
-        return y + s.Y;
-    }
 
     // ── Bars: the vitals, then the target ───────────────────────────────
 
@@ -1145,18 +1157,9 @@ internal sealed unsafe class InstrumentDashboard
             p = StepRow(dl, p, w, "SIZE", size > 0 ? size + "%" : "—",
                 "##sz_dn", "Smaller (Ctrl+wheel on the header)", () => _d.Host.PanelTextSize(Title, -1),
                 "##sz_up", "Bigger (Ctrl+wheel on the header)", () => _d.Host.PanelTextSize(Title, 1));
-            p.Y += Px(4);
-            dl.AddLine(new Vector2(p.X, p.Y + 0.5f), new Vector2(p.X + w, p.Y + 0.5f), _line);
-            p.Y += Px(5);
-
-            // Search every feature (RynthAiPlugin.FeatureSearch.cs): its own window, no bar button.
-            if (MenuItem(dl, ref p, w, "##m_find", RynthIcons.MagnifyingGlass, "Find a feature", "/ra find",
-                    "Can't find something? Search every RynthSuite feature by a word (death, vendor, buffs...):\n" +
-                    "where it is, its command, and a button that opens it (the Find a Feature window)."))
-            {
-                ImGui.CloseCurrentPopup();
-                _d.OpenFeatureSearch();
-            }
+            // The menu's groups (2026-12-04, report R-20261201-172835-d875): one flat list was hard to scan.
+            // Find a feature is on Settings' right-click and Report is a tab on the dashboard's edge now.
+            MenuGroup(dl, ref p, w, "LOOK");
             if (MenuItem(dl, ref p, w, "##m_classic", RynthIcons.Scroll, "Classic look", "/rc dashboard classic",
                     "The retail-style window with tabs (Main, Monsters, Gear, Buffs, Route, Loot, Meta, Tuning)."))
             {
@@ -1170,13 +1173,7 @@ internal sealed unsafe class InstrumentDashboard
                 ImGui.CloseCurrentPopup();
                 _d.Host.SetPanelPopOut(Title, RynthPanelPopOut.Toggle);
             }
-            // When the bot seems stuck: what it is waiting for, and the hourglass reset.
-            if (MenuItem(dl, ref p, w, "##m_why", RynthIcons.Info, "Why is it doing that?", "/ra why",
-                    "A one-glance diagnosis in chat: why the bot is idle, or what it is attacking and why."))
-            {
-                ImGui.CloseCurrentPopup();
-                _d.Command("/ra why");
-            }
+            MenuGroup(dl, ref p, w, "FIGHT");
             // Fight the monster I select (also Settings > Combat > Targeting): a toggle, the
             // command's reply says the new state.
             bool fightSelected = _d.FightSelectedTarget;
@@ -1209,6 +1206,17 @@ internal sealed unsafe class InstrumentDashboard
                 ImGui.CloseCurrentPopup();
                 _d.SetRechargeHold(RechargeVital.All, rechargeHeld == RechargeVital.None);
             }
+            // Dirty Fighting rotation: opens its window (the checkbox, order and default height are there).
+            if (MenuItem(dl, ref p, w, "##m_dfheight", RynthIcons.Knife,
+                    "Dirty Fighting heights", _d.DfHeightRotation ? "ON" : "OFF",
+                    "Opens the Dirty Fighting window: attack at the height of the next Dirty Fighting\n" +
+                    "effect the target is missing (High, Medium, Low), then a height of your choice\n" +
+                    "(/ra dfheight). Needs Dirty Fighting trained."))
+            {
+                ImGui.CloseCurrentPopup();
+                _d.ToggleDfHeightPanel();
+            }
+            MenuGroup(dl, ref p, w, "WINDOWS");
             // Which worn items have their magic on (RynthAiPlugin.ActiveGear.cs): its own window, no bar button.
             if (MenuItem(dl, ref p, w, "##m_gear", RynthIcons.BatteryCharging, "Active gear", "/ra gear",
                     "Which worn items have their magic on, their mana and how long it lasts (the Active Gear window)."))
@@ -1248,15 +1256,13 @@ internal sealed unsafe class InstrumentDashboard
                 ImGui.CloseCurrentPopup();
                 _d.Command("/ra tradeshop");
             }
-            // Dirty Fighting rotation: opens its window (the checkbox, order and default height are there).
-            if (MenuItem(dl, ref p, w, "##m_dfheight", RynthIcons.Knife,
-                    "Dirty Fighting heights", _d.DfHeightRotation ? "ON" : "OFF",
-                    "Opens the Dirty Fighting window: attack at the height of the next Dirty Fighting\n" +
-                    "effect the target is missing (High, Medium, Low), then a height of your choice\n" +
-                    "(/ra dfheight). Needs Dirty Fighting trained."))
+            MenuGroup(dl, ref p, w, "WHEN STUCK");
+            // When the bot seems stuck: what it is waiting for, and the hourglass reset.
+            if (MenuItem(dl, ref p, w, "##m_why", RynthIcons.Info, "Why is it doing that?", "/ra why",
+                    "A one-glance diagnosis in chat: why the bot is idle, or what it is attacking and why."))
             {
                 ImGui.CloseCurrentPopup();
-                _d.ToggleDfHeightPanel();
+                _d.Command("/ra why");
             }
             if (MenuItem(dl, ref p, w, "##m_busy", RynthIcons.Hourglass, "Clear busy", "/ra clearbusy",
                     "The game thinks the character is still busy (the hourglass stays, nothing can be used): clear it."))
@@ -1264,29 +1270,16 @@ internal sealed unsafe class InstrumentDashboard
                 ImGui.CloseCurrentPopup();
                 _d.Command("/ra clearbusy");
             }
-            if (MenuItem(dl, ref p, w, "##m_report", RynthIcons.Warning, "Report a Problem or Feature", ReportCommand,
-                    "Something went wrong, or an idea for a feature? Tell the staff: RynthCore's Report a problem panel.\n" +
-                    "Your recent RynthCore log can go with it (View shows exactly what is sent)."))
-            {
-                ImGui.CloseCurrentPopup();
-                _d.Command(ReportCommand);
-            }
             // What the dashboard shows: each a switch, the menu stays open to flip several.
-            p.Y += Px(4);
-            dl.AddLine(new Vector2(p.X, p.Y + 0.5f), new Vector2(p.X + w, p.Y + 0.5f), _line);
-            p.Y += Px(5);
+            MenuGroup(dl, ref p, w, "SHOW");
             if (MenuItem(dl, ref p, w, "##m_showact", RynthIcons.Info, "Show bot activity", prefs.ShowActivity ? "ON" : "OFF",
                     "The line under the header with what the bot is doing and the meta's state. Click to " +
                     (prefs.ShowActivity ? "hide it." : "show it.")))
                 prefs.SetShowActivity(!prefs.ShowActivity);
-            if (MenuItem(dl, ref p, w, "##m_showfoot", RynthIcons.Hourglass, "Show FPS and timers", prefs.ShowFooter ? "ON" : "OFF",
-                    "The footer with the frame rate and the bot's timers. Click to " +
+            if (MenuItem(dl, ref p, w, "##m_showfoot", RynthIcons.Hourglass, "Show the footer", prefs.ShowFooter ? "ON" : "OFF",
+                    "The footer: the frame rate, XP and luminance per hour, and the bot's timers. Click to " +
                     (prefs.ShowFooter ? "hide it." : "show it.")))
                 prefs.SetShowFooter(!prefs.ShowFooter);
-            if (MenuItem(dl, ref p, w, "##m_showrep", RynthIcons.Warning, "Show Report button", prefs.ShowReport ? "ON" : "OFF",
-                    "The Report a Problem or Feature button under the footer. Hidden, the entry above still opens it.\nClick to " +
-                    (prefs.ShowReport ? "hide it." : "show it.")))
-                prefs.SetShowReport(!prefs.ShowReport);
             if (_popped)
             {
                 // Popped out the pickers are here as well (an older RynthCore's pop-out lets clicks
@@ -1352,6 +1345,17 @@ internal sealed unsafe class InstrumentDashboard
         dl.AddRect(pos, pos + new Vector2(size, size), _line, Px(3));
         DrawIcon(dl, icon, pos, new Vector2(size, size), Px(10), hot ? _text : _dim);
         return clicked;
+    }
+
+    /// <summary>An options menu group: a hairline, then its name, small and faint.</summary>
+    private void MenuGroup(ImDrawListPtr dl, ref Vector2 p, float w, string label)
+    {
+        p.Y += Px(4);
+        dl.AddLine(new Vector2(p.X, p.Y + 0.5f), new Vector2(p.X + w, p.Y + 0.5f), _line);
+        p.Y += Px(5);
+        ImFontPtr f = Font(RynthUiFont.Narrow9);
+        Tracked(dl, f, f.FontSize, new Vector2(p.X + Px(6), MathF.Round(p.Y)), _faint, label, 0.16f * f.FontSize);
+        p.Y += MathF.Round(f.FontSize + Px(3));
     }
 
     /// <summary>An options menu item: icon, label, a command hint on the right. True when clicked.</summary>
@@ -1472,13 +1476,18 @@ internal sealed unsafe class InstrumentDashboard
 
     // ── Drawers: tabs on both edges, one panel open per side ────────────
     //
-    // Ranges, Loaded files, Patrol and the Mini Remote start on the left edge, My settings on the
-    // right; a tab's right-click moves its drawer to the other edge (DashboardPrefs keeps the sides,
+    // Ranges, Loaded files, Patrol and the Mini Remote start on the left edge, My settings and the
+    // Report tab (no drawer, it opens the engine's panel) on the right; a tab's right-click moves its drawer to the other edge (DashboardPrefs keeps the sides,
     // starting from the engine dashboard's). Ranges, Patrol and My settings show the Settings
     // panel's rows, which are still RynthCore's: the engine draws those bodies (RenderSettingsDrawer,
     // v90) and this window their frame and title.
 
-    private sealed record DrawerDef(string Key, string Icon, string Title, string? Note, string Tip, string? EngineBody);
+    /// <summary>
+    /// A tab and its drawer. A tab with a <paramref name="Command"/> has no drawer: a click runs the command, and the
+    /// engine panel <paramref name="LitPanel"/> being open lights it (the Report tab).
+    /// </summary>
+    private sealed record DrawerDef(string Key, string Icon, string Title, string? Note, string Tip, string? EngineBody,
+        string? Command = null, string? LitPanel = null);
 
     private static readonly DrawerDef[] DrawerDefs =
     {
@@ -1493,9 +1502,10 @@ internal sealed unsafe class InstrumentDashboard
         new(DashboardPrefs.PinnedDrawer, RynthIcons.SlidersHorizontal, "MY SETTINGS", null,
             "My settings: the settings you pinned, to change them without opening Settings.\n" +
             "Pin one by right-clicking it in Settings, or with + in the drawer.", "pinned"),
+        new(DashboardPrefs.ReportTab, RynthIcons.Warning, "REPORT", null, ReportTip, null, ReportCommand, ReportPanel),
     };
 
-    private readonly float[] _bodyWant = new float[5];   // each drawer's body height last frame (pixels), 0 unknown
+    private readonly float[] _bodyWant = new float[DrawerDefs.Length];   // each drawer's body height last frame (pixels), 0 unknown
     private Vector2 _remoteWant;
     private bool _openPinList;                           // My settings' + was clicked: the engine opens its list
     private string _sideMenuKey = string.Empty;
@@ -1594,7 +1604,8 @@ internal sealed unsafe class InstrumentDashboard
                     if (!Available(t) || prefs.OnRight(t.Key) != right) continue;
                     Vector2 p = new(tabsPos.X, tabsPos.Y + slot * (tabH + tabGap)), s = new(tabW, tabH);
                     slot++;
-                    bool open = prefs.IsOpen(t.Key);
+                    bool command = t.Command != null;
+                    bool open = command ? _d.Host.SetPanelOpen(t.LitPanel!, RynthPanelOpen.Ask) == 1 : prefs.IsOpen(t.Key);
                     ImGui.SetCursorScreenPos(p);
                     bool clicked = ImGui.InvisibleButton(Id("##tab", i), s);
                     bool hot = ImGui.IsItemHovered();
@@ -1603,7 +1614,7 @@ internal sealed unsafe class InstrumentDashboard
                         _sideMenuKey = t.Key;
                         ImGui.OpenPopup(SideMenuId);
                     }
-                    SafeImGui.SetItemTooltip((open ? "Hide the drawer." : t.Tip + " Click to slide it out.")
+                    SafeImGui.SetItemTooltip((command ? t.Tip : open ? "Hide the drawer." : t.Tip + " Click to slide it out.")
                                              + "\nRight-click: move it to the " + (right ? "left" : "right") + " edge.");
                     float r = Px(3);
                     dl.AddRectFilled(p, p + s, A(_bg, Math.Clamp(_r.Opacity, 0.1f, 1f)), r, outer);
@@ -1614,8 +1625,14 @@ internal sealed unsafe class InstrumentDashboard
                         float ex = right ? p.X : p.X + s.X - Px(2);
                         dl.AddRectFilled(new Vector2(ex, p.Y + Px(3)), new Vector2(ex + Px(2), p.Y + s.Y - Px(3)), _accent);
                     }
-                    DrawIcon(dl, t.Icon, p, s, Px(12), open || hot ? _text : _faint);
-                    if (clicked) prefs.ToggleDrawer(t.Key);
+                    // The Report tab's warning stays gold, like the key it replaced.
+                    uint ic = command ? A(Gold, open || hot ? 1f : 0.7f) : open || hot ? _text : _faint;
+                    DrawIcon(dl, t.Icon, p, s, Px(12), ic);
+                    if (clicked)
+                    {
+                        if (command) _d.Command(t.Command!);
+                        else prefs.ToggleDrawer(t.Key);
+                    }
                 }
                 SideMenu(prefs, right);
             }

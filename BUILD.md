@@ -47,6 +47,14 @@ dotnet build -c Release
 ```
 
 ```powershell
+cd C:\Projects\RynthSuite\Tools\RynthNav.RouteEditor
+dotnet build -c Release            # bin\Release\net10.0\RynthNav.RouteEditor.exe
+.\bin\Release\net10.0\RynthNav.RouteEditor.exe --selftest   # dats + Atlas + .nav round trip, no window
+cd ..\RynthNav.RouteEditor.UiTests
+dotnet run -c Release              # drives the real window headlessly (load, draw, drag, undo, save)
+```
+
+```powershell
 cd C:\Projects\RynthSuite\Tools\RynthCore.LootSdkTests
 dotnet build -c Release
 dotnet run -c Release

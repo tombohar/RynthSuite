@@ -76,6 +76,7 @@ internal sealed class MiniRemoteHud
     private bool _columnOpen; // horizontal layout: a column was already started this frame (next one goes SameLine)
     private bool _embedded;   // true only inside RenderEmbedded (an engine surface)
     private bool _inWindow;   // with _embedded: the engine's Mini Remote window, not the dashboard drawer
+    private bool _popped;     // with _embedded: the engine popped that surface out into a floating window (":popout")
     // A tab switch asked for by a command or the engine (any thread), applied by the next tab bar;
     // null = none. Starts as the saved tab so the first tab bar restores it.
     private string? _pendingTab;
@@ -124,7 +125,7 @@ internal sealed class MiniRemoteHud
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(4, 3));
         bool visible = ImGui.Begin("Mini Remote##rynthminiremote", ref open, flags);
         ImGui.PopStyleVar();
-        if (!open) s.ShowMiniRemote = false;
+        if (!open) { s.ShowMiniRemote = false; _hud.RequestSave(); }
         if (!visible) { ImGui.End(); return; }
         UiPlacement.RescueOncePerShow(ref _rescueChecked);
 
@@ -146,12 +147,13 @@ internal sealed class MiniRemoteHud
     /// themselves from the result) instead of a window of their own. Returns the content size it
     /// wants: the selected tab's width, and the height drawn.
     /// </summary>
-    public Vector2 RenderEmbedded(bool window = false, bool tabs = true)
+    public Vector2 RenderEmbedded(bool window = false, bool tabs = true, bool popped = false)
     {
         var s = _hud.State;
         _slotMenuIndex = -1;
         _embedded = true;
         _inWindow = window;
+        _popped = popped;
         float startY = ImGui.GetCursorPosY();
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(4, 3));
         try
@@ -173,6 +175,7 @@ internal sealed class MiniRemoteHud
             _slotMenuIndex = -1;
             _embedded = false;
             _inWindow = false;
+            _popped = false;
         }
     }
 
@@ -326,16 +329,20 @@ internal sealed class MiniRemoteHud
     private void RenderHeaderRow(HudState s)
     {
         if (ImGui.Button((s.MiniRemoteHorizontal ? "H" : "V") + "##mrlayout", new Vector2(MiniRemoteHeader.LayoutButtonWidth, 0)))
+        {
             s.MiniRemoteHorizontal = !s.MiniRemoteHorizontal;
+            _hud.RequestSave();
+        }
         if (ImGui.IsItemHovered())
             SafeImGui.SetTooltip(s.MiniRemoteHorizontal ? "Horizontal: sections in columns. Click to stack them." : "Vertical: sections stacked. Click to lay them out in columns.");
         ImGui.SameLine();
-        // Left-click: RynthAi Settings (the engine's "Settings" panel); without a chat parser, and on a
-        // right-click, the Mini Remote popup (RenderOptions: this row sits inside the Remote tab, whose
-        // ID the popup must not get, so the popup opens at window level through _openOptions).
+        // Left-click: RynthAi Settings (the engine's "Settings" panel). Popped out, without a chat parser,
+        // and on a right-click: the Mini Remote popup (RenderOptions: this row sits inside the Remote tab,
+        // whose ID the popup must not get, so the popup opens at window level through _openOptions).
+        // Popped out, Settings is an entry inside the popup (Silentkelpie's Forgejo rynth/RynthSuite PR #12).
         if (ImGui.Button("Options##mropts", new Vector2(MiniRemoteHeader.OptionsButtonWidth, 0)))
         {
-            string? command = MiniRemoteHeader.OptionsLeftClickCommand(_hud.Host.HasInvokeChatParser);
+            string? command = MiniRemoteHeader.OptionsLeftClickCommand(_hud.Host.HasInvokeChatParser, undocked: _popped);
             if (command != null) _hud.RunEngineCommand(command);
             else _openOptions = true;
         }
@@ -343,9 +350,10 @@ internal sealed class MiniRemoteHud
         {
             _headerRightClick = true;   // the remote's right-click menu stays closed over this button
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Right)) _openOptions = true;
-            SafeImGui.SetTooltip(_hud.Host.HasInvokeChatParser
-                ? "Open RynthAi Settings (Advanced Settings).\nRight-click: Mini Remote sections, layout, slot size."
-                : "Mini Remote settings: sections, layout, slot size.");
+            SafeImGui.SetTooltip(_popped || !_hud.Host.HasInvokeChatParser
+                ? "Mini Remote settings: sections, layout, slot size."
+                    + (_hud.Host.HasInvokeChatParser ? "\n(RynthAi Settings is listed inside.)" : string.Empty)
+                : "Open RynthAi Settings (Advanced Settings).\nRight-click: Mini Remote sections, layout, slot size.");
         }
         ImGui.SameLine();
         if (ImGui.Button("##mrgear", new Vector2(MiniRemoteHeader.GearButtonWidth, 0))) _openOptions = true;
@@ -433,8 +441,13 @@ internal sealed class MiniRemoteHud
     /// Grows (+) or shrinks (-) the slot boxes within the saved range (huds.json picks it up on
     /// the next SaveIfDirty, like every other HUD setting).
     /// </summary>
-    private static void ResizeSlots(HudState s, float delta) =>
-        s.MiniRemoteSlotSize = Math.Clamp(SlotSize(s) + delta, HudState.MinMiniRemoteSlotSize, HudState.MaxMiniRemoteSlotSize);
+    private void ResizeSlots(HudState s, float delta)
+    {
+        float next = Math.Clamp(SlotSize(s) + delta, HudState.MinMiniRemoteSlotSize, HudState.MaxMiniRemoteSlotSize);
+        if (next == s.MiniRemoteSlotSize) return;
+        s.MiniRemoteSlotSize = next;
+        _hud.RequestSave();
+    }
 
     private void RenderStatusSections(HudState s, MiniRemoteController? remote)
     {
@@ -494,6 +507,9 @@ internal sealed class MiniRemoteHud
         }
         Stat("Kills:", HudDraw.Compact(v.KillsPerHour) + "/h");
         remote?.ServerHub.RenderSection(RynthServerHub.SectionRemoteStats);
+        // RynthAi's version: it was in the dashboard's footer, which shows the rates now (2026-12-04,
+        // report R-20261201-172835-d875).
+        SafeImGui.TextDisabled("RynthAi " + RynthPluginInfo.Version);
     }
 
     /// <summary>
@@ -889,6 +905,10 @@ internal sealed class MiniRemoteHud
         RenderSlotSizeSlider(s);
         if (embedded && _inWindow)
         {
+            // Popped out, a left-click on Options opens this popup, so RynthAi Settings is listed here.
+            if (_popped && _hud.Host.HasInvokeChatParser
+                && ImGui.MenuItem("RynthAi Settings...", MovedTabs.Settings))
+                _hud.RunEngineCommand(MovedTabs.Settings);
             if (ImGui.MenuItem("Inventory HUDs setup...")) s.ShowSetup = true;
         }
         else if (embedded)
@@ -901,23 +921,34 @@ internal sealed class MiniRemoteHud
         {
             Flag("Lock position", ref s.MiniRemoteLocked);
             if (ImGui.MenuItem("Inventory HUDs setup...")) s.ShowSetup = true;
-            if (ImGui.MenuItem("Hide Mini Remote")) s.ShowMiniRemote = false;
+            if (ImGui.MenuItem("Hide Mini Remote"))
+            {
+                s.ShowMiniRemote = false;
+                _hud.RequestSave();
+            }
         }
         ImGui.EndPopup();
     }
 
     /// <summary>"Slot size" slider plus a reset, the menu twin of Ctrl+wheel over the slots.</summary>
-    private static void RenderSlotSizeSlider(HudState s)
+    private void RenderSlotSizeSlider(HudState s)
     {
         float size = SlotSize(s);
         ImGui.SetNextItemWidth(120f);
         if (ImGui.SliderFloat("Slot size##mrslotsize", ref size, HudState.MinMiniRemoteSlotSize, HudState.MaxMiniRemoteSlotSize, "%.0f px"))
+        {
             s.MiniRemoteSlotSize = MathF.Round(size);
+            _hud.RequestSave();
+        }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Item slot box size (or Ctrl+wheel over the slots).");
         ImGui.SameLine();
         bool isDefault = s.MiniRemoteSlotSize == HudState.DefaultMiniRemoteSlotSize;
         if (isDefault) ImGui.BeginDisabled();
-        if (ImGui.SmallButton("Default##mrslotsize")) s.MiniRemoteSlotSize = HudState.DefaultMiniRemoteSlotSize;
+        if (ImGui.SmallButton("Default##mrslotsize"))
+        {
+            s.MiniRemoteSlotSize = HudState.DefaultMiniRemoteSlotSize;
+            _hud.RequestSave();
+        }
         if (isDefault) ImGui.EndDisabled();
     }
 
@@ -1050,9 +1081,12 @@ internal sealed class MiniRemoteHud
         return false;
     }
 
-    private static void Flag(string label, ref bool value)
+    private void Flag(string label, ref bool value)
     {
         bool v = value;
-        if (ImGui.Checkbox(label, ref v)) value = v;
+        if (!ImGui.Checkbox(label, ref v)) return;
+        value = v;
+        // Write huds.json now: the 5 s tick save is easy to miss on a quick relog or plugin reload.
+        _hud.RequestSave();
     }
 }

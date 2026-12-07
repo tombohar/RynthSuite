@@ -128,6 +128,9 @@ internal sealed class HudController
     /// <summary>Queues work for the next pump tick (safe from the render thread).</summary>
     public void Post(Action action) => _posted.Enqueue(action);
 
+    /// <summary>Writes huds.json on the next pump tick (any thread), not at the next 5 s save.</summary>
+    public void RequestSave() => Post(() => _store.SaveIfDirty(State));
+
     /// <summary>
     /// Runs a RynthCore "/rc ..." command through the engine's chat dispatcher on the next pump
     /// tick (any thread). Says so in chat when this RynthCore can't run it.
@@ -590,7 +593,7 @@ internal sealed class HudController
     /// Mini Remote drawer, or with <paramref name="window"/> the engine's Mini Remote window)
     /// and returns the content size it wants. Render thread.
     /// </summary>
-    public System.Numerics.Vector2 RenderEmbedded(bool window = false, bool tabs = true)
+    public System.Numerics.Vector2 RenderEmbedded(bool window = false, bool tabs = true, bool popped = false)
     {
         long now = NowMs;
         System.Threading.Interlocked.Exchange(ref _embeddedDrawnAt, now);
@@ -598,7 +601,7 @@ internal sealed class HudController
         int pushed = LegacyDashboardRenderer.PushDashboardStyle();
         try
         {
-            return _miniRemote.RenderEmbedded(window, tabs);
+            return _miniRemote.RenderEmbedded(window, tabs, popped);
         }
         finally
         {

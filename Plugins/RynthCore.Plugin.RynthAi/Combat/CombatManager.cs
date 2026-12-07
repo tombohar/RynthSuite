@@ -5884,9 +5884,9 @@ public partial class CombatManager : IDisposable
     }
 
     private (int TargetId, MonsterRule? Rule, List<ItemRule> List, int Count, int Hand, DateTime At, WeaponPlan Plan)? _planCache;
-    /// <summary>The character can wield <paramref name="id"/> now: no unmet requirement, not refused lately.</summary>
+    /// <summary>The character can wield <paramref name="id"/> now: requirements known and met, not refused lately.</summary>
     private bool CanWieldNow(int id) =>
-        !SkillTooLowFor(id) && WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) == null;
+        !SkillTooLowFor(id) && !ElementTracker.AwaitingAppraisal(id) && WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) == null;
 
     // Listed weapons whose wield requirement isn't met (logged once each).
     private readonly HashSet<int> _wieldReqNoted = new();
@@ -5951,8 +5951,10 @@ public partial class CombatManager : IDisposable
                 // weakness pick took over with nothing in the log to say why.
                 if (!listOnly)
                     NoteFixedLeftOut(id, noteAs, SkillTooLowFor(id)
-                        ? "the server refused it for too low a skill lately (left out for 30 min)"
-                        : "its wield requirement isn't met: " + (WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) ?? "?"));
+                        ? "the server refused it lately (left out for a while)"
+                        : ElementTracker.AwaitingAppraisal(id)
+                            ? "its wield requirements aren't known yet (it is being appraised)"
+                            : "its wield requirement isn't met: " + (WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) ?? "?"));
                 return false;
             }
             if (!listed.Any(c => c.Id == id))
@@ -6171,6 +6173,9 @@ public partial class CombatManager : IDisposable
             }
             return null;
         }
+        // Its requirements come with its appraisal (asked for within seconds of login): until then they
+        // aren't known, so it waits rather than send a wield the client may refuse unasked.
+        if (id != inHand && ElementTracker.AwaitingAppraisal(id)) return null;
         if (wo.ObjectClass == AcObjectClass.MissileWeapon && IsAmmoItem(wo)) return null;   // listed arrows are the ammo choice, never a weapon to wield
         if (IsShieldItem(wo)) return null;                                                  // listed shields are the off hand's (CombatManager.Offhand.cs)
         var info = ElementTracker.Read(id, wo.Name);
@@ -6694,6 +6699,27 @@ public partial class CombatManager : IDisposable
     private readonly Dictionary<int, DateTime> _skillTooLowUntil = new();
 
     /// <summary>
+    /// "It never reached your hand", for a weapon read in hand earlier this session: left out this
+    /// many minutes the first time (it has been wielded, and its requirements are checked before
+    /// every wield, so a laggy or busy server is the likely cause), 3x longer on each give-up in a
+    /// row, never past <see cref="SkillTooLowSkipMin"/>. A flat 30 min took a weapon that had worked
+    /// all session out of the fight after one burst of lag (Silentkelpie's Forgejo rynth/RynthSuite
+    /// PR #12). A weapon never seen in hand keeps the full 30 min (the Tetsubo, 2026-10-18).
+    /// </summary>
+    internal const double NeverReachedWorkedSkipMin = 3;
+    // "Never reached" give-ups in a row per weapon (cleared when it is read in hand).
+    private readonly Dictionary<int, int> _neverReachedStrikes = new();
+
+    /// <summary>Minutes to leave <paramref name="id"/> out after a "never reached your hand" give-up; counts the strike.</summary>
+    internal double NeverReachedSkipMinFor(int id)
+    {
+        int strikes = (_neverReachedStrikes.TryGetValue(id, out int s) ? s : 0) + 1;
+        _neverReachedStrikes[id] = strikes;
+        if (!SwapTracker.EverInHand(id)) return SkillTooLowSkipMin;
+        return Math.Min(SkillTooLowSkipMin, NeverReachedWorkedSkipMin * Math.Pow(3, strikes - 1));
+    }
+
+    /// <summary>
     /// True while <paramref name="id"/> sits out a SkillTooLow refusal. Drakkon (2026-10-16) was
     /// sent to a Nodachi he lacked the skill for whenever a monster was weak to Slash: the off hand
     /// went into the pack for it, three wields were refused, and it began again two minutes later.
@@ -6706,15 +6732,15 @@ public partial class CombatManager : IDisposable
         return false;
     }
 
-    private void NoteSkillTooLow(int id, string? why = null)
+    private void NoteSkillTooLow(int id, string? why = null, double minutes = SkillTooLowSkipMin)
     {
         if (id == 0) return;
-        bool first = !_skillTooLowUntil.ContainsKey(id);
-        _skillTooLowUntil[id] = RynthClock.Now.AddMinutes(SkillTooLowSkipMin);
+        bool first = !_skillTooLowUntil.ContainsKey(id) || RynthClock.Now >= _skillTooLowUntil[id];
+        _skillTooLowUntil[id] = RynthClock.Now.AddMinutes(minutes);
         _planCache = null;
         if (first)
         {
-            string msg = $"0x{(uint)id:X8} '{WeaponName(id)}': {why ?? "the server says your skill is too low to wield it"} - left out of the weapon choice for {SkillTooLowSkipMin:0} min";
+            string msg = $"0x{(uint)id:X8} '{WeaponName(id)}': {why ?? "the server says your skill is too low to wield it"} - left out of the weapon choice for {minutes:0} min";
             _host.Log($"[EquipDiag] {msg}");
             _host.WriteToChat($"[RynthAi] {msg}.", 1);
         }
@@ -6745,10 +6771,19 @@ public partial class CombatManager : IDisposable
             // not retried every 2 minutes with the off hand taken off each time (the Tetsubo, 2026-10-18).
             // Only when the list shows it missing now AND it was never seen in a main-hand slot while
             // its wields were under way (NeverReachedHand).
+            // A weapon that worked this session sits out NeverReachedWorkedSkipMin, 3x longer on each
+            // repeat; one never seen in hand the full SkillTooLowSkipMin.
             if (SwapTracker.GaveUpId is int gaveUp && NeverReachedHand(gaveUp))
-                NoteSkillTooLow(gaveUp, "it never reached your hand (the client refused the wield)");
+            {
+                bool worked = SwapTracker.EverInHand(gaveUp);
+                NoteSkillTooLow(gaveUp, worked
+                        ? "it never reached your hand (no answer from the server; it was in hand earlier)"
+                        : "it never reached your hand (the client refused the wield)",
+                    NeverReachedSkipMinFor(gaveUp));
+            }
         }
         SwapTracker.GaveUpId = null;
+        if (step == WeaponSwapTracker.Step.InHand && chosenId != 0) _neverReachedStrikes.Remove(chosenId);
         if (step == WeaponSwapTracker.Step.Hold && (RynthClock.Now - _lastSwapHoldLogAt).TotalSeconds > 10)
         {
             _lastSwapHoldLogAt = RynthClock.Now;

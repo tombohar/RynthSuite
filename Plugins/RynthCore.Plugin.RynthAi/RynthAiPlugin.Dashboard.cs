@@ -305,8 +305,9 @@ internal sealed class DashboardBridge : IDashboardHost
     public DashboardReadout Read() => _p.WithFightTarget(Renderer.ReadDashboard());
     public DashboardFiles ReadFiles() => Renderer.ReadDashboardFiles();
     public DashboardPrefs Prefs => _p.DashPrefs;
-    public string Version => RynthPluginInfo.Version;
     public DateTime LoadedUtc => _p.DashLoadedUtc;
+    public RynthCore.Plugin.Shared.SessionStatsView Session =>
+        _p.SessionStatsForIlt?.View ?? RynthCore.Plugin.Shared.SessionStatsView.Empty;
 
     public void Queue(Action action) => _p.QueueDashAction(action);
     public void Command(string command) => _p.QueueDashCommand(command);

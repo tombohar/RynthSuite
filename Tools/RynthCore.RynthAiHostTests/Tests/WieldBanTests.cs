@@ -34,6 +34,10 @@ internal static class WieldBanTests
         r.Add("wield ban: the plugin's sampler call alone resets the tries (no heartbeat)", DirectSamplerResetsTries);
         r.Add("wield ban: RynthAiPlugin's tick samples wields before the buffing hold returns", PluginSamplesBeforeBuffHold);
         r.Add("wield ban: a stale try count stops the equipment list sampling", StaleCountStopsSampling);
+        r.Add("wield ban: a weapon in hand earlier this session is left out 3 min, not 30", WorkedEarlierShortBan);
+        r.Add("wield ban: a weapon never in hand is left out the full 30 min; one that worked 3, 9, 27, then 30", NeverReachedBanGrows);
+        r.Add("weapon swap: a slow server stretches the wait for a wield's answer (no try sent before the last lands)", SlowServerStretchesResolve);
+        r.Add("weapon swap: the rest after a give-up starts at 45 s and doubles, up to 2 min; a landing clears it", RestGrowsAndClears);
     }
 
     private sealed class Rig
@@ -259,5 +263,116 @@ internal static class WieldBanTests
         Check.False(tr.HasAttemptsAt(t.AddMinutes(3)), "3 min after the last send: not sampled");
         tr.Sent(5, 1, t.AddMinutes(3));
         Check.True(tr.HasAttemptsAt(t.AddMinutes(3)), "a new send: sampled again");
+    }
+
+    /// <summary>
+    /// A weapon wielded earlier in the session got no answer to three wields while the server sat
+    /// on a stuck buff animation, and was left out of the weapon choice for 30 min. A weapon read
+    /// in hand earlier sits out 3 min.
+    /// </summary>
+    private static void WorkedEarlierShortBan()
+    {
+        var rig = new Rig();
+        try
+        {
+            rig.Hold(Blade, MeleeSlot);
+            rig.Step(Blade, Blade);                          // combat reads it in hand: it works
+            Check.True(rig.C.SwapTracker.EverInHand(unchecked((int)Blade)), "read in hand: remembered");
+            rig.Hold(Wand, HeldSlot);
+            for (int i = 1; i <= 3; i++)
+            {
+                rig.Send(Blade, Wand);
+                rig.C.OnHeartbeat();                         // never lands: no answer from the server
+                rig.Step(Blade, Wand);
+            }
+            Check.True(rig.Banned(Blade), "three unanswered wields: still left out for a while");
+            string line = FakeHost.Logs.FirstOrDefault(l => l.Contains("never reached your hand")) ?? "";
+            Check.True(line.Contains("for 3 min"), $"left out 3 min: {line}");
+            Check.False(line.Contains("for 30 min"), "not 30 min");
+            Check.True(line.Contains("in hand earlier"), "says it was in hand earlier");
+        }
+        finally { EquippedState.Invalidate(); }
+    }
+
+    /// <summary>A weapon never read in hand: 30 min every time (the Tetsubo). One that worked: 3, 9, 27, 30.</summary>
+    private static void NeverReachedBanGrows()
+    {
+        var rig = new Rig();
+        try
+        {
+            int never = unchecked((int)Nodachi), worked = unchecked((int)Blade);
+            rig.Hold(Blade, MeleeSlot);
+            rig.Step(Blade, Blade);
+            Check.Eq(rig.C.NeverReachedSkipMinFor(never), 30.0, "never in hand, first: the full 30 min");
+            Check.Eq(rig.C.NeverReachedSkipMinFor(never), 30.0, "never in hand, again: 30 min");
+            Check.Eq(rig.C.NeverReachedSkipMinFor(worked), 3.0, "worked, first: 3 min");
+            Check.Eq(rig.C.NeverReachedSkipMinFor(worked), 9.0, "worked, second: 9 min");
+            Check.Eq(rig.C.NeverReachedSkipMinFor(worked), 27.0, "worked, third: 27 min");
+            Check.Eq(rig.C.NeverReachedSkipMinFor(worked), 30.0, "worked, fourth: capped at 30");
+            rig.Step(Blade, Blade);                          // in hand again: the strikes start over
+            Check.Eq(rig.C.NeverReachedSkipMinFor(worked), 3.0, "in hand again: back to 3 min");
+        }
+        finally { EquippedState.Invalidate(); }
+    }
+
+    /// <summary>Wields landing 3.8 s after the send: the next wield waits 5.7 s for its answer (1.5x latency), not the 2.5 s base alone.</summary>
+    private static void SlowServerStretchesResolve()
+    {
+        var tr = new WeaponSwapTracker();
+        var t = new DateTime(2026, 12, 3, 15, 35, 0);
+        Check.Eq(tr.EffectiveResolveMs, 2500.0, "no landing seen yet: 2.5 s base");
+        Check.Eq(tr.Next(2, 1, t), WeaponSwapTracker.Step.Swap, "A in hand, B wanted: swap");
+        tr.Sent(2, 1, t);
+        Check.Eq(tr.Next(2, 2, t.AddMilliseconds(3800)), WeaponSwapTracker.Step.InHand, "B lands after 3.8 s");
+        Check.True(Math.Abs(tr.EffectiveResolveMs - 5700) < 1, $"the wait stretches to 1.5x: {tr.EffectiveResolveMs}");
+        var u = t.AddSeconds(30);
+        tr.Sent(3, 2, u);
+        Check.Eq(tr.Next(3, 2, u.AddMilliseconds(3000)), WeaponSwapTracker.Step.Wait, "3 s after the send: still waiting");
+        Check.Eq(tr.TriesFor(3), 1, "no second try sent yet");
+        Check.Eq(tr.Next(3, 3, u.AddMilliseconds(3900)), WeaponSwapTracker.Step.InHand, "it lands at 3.9 s: one try was enough");
+        for (int i = 0; i < 10; i++)
+        {
+            var v = u.AddMinutes(1 + i);
+            tr.Sent(4 + i, 3 + i, v);
+            tr.Next(4 + i, 4 + i, v.AddSeconds(20));         // a very slow landing
+        }
+        Check.True(tr.EffectiveResolveMs <= 6000, $"never past 6 s: {tr.EffectiveResolveMs}");
+        var off = new WeaponSwapTracker { ResolveMs = 0 };
+        off.Sent(2, 1, t);
+        off.Next(2, 2, t.AddMilliseconds(3800));
+        Check.Eq(off.EffectiveResolveMs, 0.0, "ResolveMs 0 (the tests' instant looks) stays 0");
+    }
+
+    /// <summary>45 s, 90 s, then 2 min; the weapon reaching the hand starts it over at 45 s.</summary>
+    private static void RestGrowsAndClears()
+    {
+        var tr = new WeaponSwapTracker();
+        Check.Eq(tr.RestMsFor(1), 45_000.0, "first give-up: 45 s");
+        Check.Eq(tr.RestMsFor(2), 90_000.0, "second: 90 s");
+        Check.Eq(tr.RestMsFor(3), 120_000.0, "third: capped at 2 min");
+        var t = new DateTime(2026, 12, 3, 16, 0, 0);
+        DateTime GiveUp(DateTime at)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                tr.Next(5, 1, at);
+                tr.Sent(5, 1, at);
+                at = at.AddSeconds(6); // past ResolveMs so each try times out
+            }
+            tr.Next(5, 1, at);
+            return at;
+        }
+        var g1 = GiveUp(t);
+        Check.True(tr.Notice?.Contains("for 45 s") == true, $"first notice says 45 s: {tr.Notice}");
+        Check.Eq(tr.Next(5, 1, g1.AddSeconds(40)), WeaponSwapTracker.Step.Hold, "40 s later: resting");
+        var g2 = GiveUp(g1.AddSeconds(46));
+        Check.True(tr.Notice?.Contains("for 1.5 min") == true, $"second notice says 1.5 min: {tr.Notice}");
+        Check.Eq(tr.Next(5, 1, g2.AddSeconds(80)), WeaponSwapTracker.Step.Hold, "80 s later: resting");
+        Check.Eq(tr.Next(5, 5, g2.AddSeconds(91)), WeaponSwapTracker.Step.InHand, "it reaches the hand");
+        GiveUp(g2.AddSeconds(200));
+        Check.True(tr.Notice?.Contains("for 45 s") == true, $"after a landing: back to 45 s: {tr.Notice}");
+        Check.True(tr.EverInHand(5), "remembered as in hand");
+        tr.NewPlace();
+        Check.True(tr.EverInHand(5), "a portal keeps the in-hand record");
     }
 }

@@ -1325,6 +1325,8 @@ internal sealed partial class LegacyDashboardRenderer
                 AutoSortOn                 = s.AutoSortOn,
                 PeaceModeWhenIdle          = s.PeaceModeWhenIdle,
                 RearmAfterVitals           = s.RearmAfterVitals,
+                FastWeaponSwap             = s.FastWeaponSwap,
+                KeepHuntingAfterDeath      = s.KeepHuntingAfterDeath,
                 StartMacroOnLogin          = s.StartMacroOnLogin,
                 PatrolOnLogin              = s.PatrolOnLogin,
                 HuntOnLogin                = s.HuntOnLogin,
@@ -1618,6 +1620,8 @@ internal sealed partial class LegacyDashboardRenderer
             s.EnableAutocram             = p.EnableAutocram;
             s.PeaceModeWhenIdle          = p.PeaceModeWhenIdle;
             if (p.RearmAfterVitals is bool rav) s.RearmAfterVitals = rav;
+            if (p.FastWeaponSwap is bool fws) s.FastWeaponSwap = fws;                     // absent = unchanged
+            if (p.KeepHuntingAfterDeath is bool khad) s.KeepHuntingAfterDeath = khad;     // absent = unchanged
             s.StartMacroOnLogin          = p.StartMacroOnLogin;
             // Patrol On Login and Hunt On Login are one choice: the one just turned on clears the other
             // (an engine without Hunt On Login sends no HuntOnLogin: unchanged, unless Patrol was turned on).

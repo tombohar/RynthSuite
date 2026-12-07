@@ -56,6 +56,7 @@ Cross-platform Avalonia editors built on the shared LootSdk. These target `net10
 
 - **`Tools/RynthCore.LootEditor`** — Avalonia loot rule editor for VTank-format `.utl` profiles
 - **`Tools/RynthCore.MonsterEditor`** — Avalonia monster profile editor
+- **`Tools/RynthNav.RouteEditor`** — Avalonia nav route editor: load an outdoor landblock (or a 3x3 / 5x5 area) or a dungeon straight from the AC dats and draw a route on its floor plan; saves uTank2 `.nav` files for `RynthAi\NavProfiles`. See [Docs/RouteEditor.md](Docs/RouteEditor.md)
 - **`Tools/RynthCore.LootSdkTests`** — LootSdk test harness
 
 ## Shared
@@ -120,7 +121,8 @@ RynthSuite/
 ├── Tools/
 │   ├── RynthCore.LootEditor/             Avalonia loot rule editor
 │   ├── RynthCore.LootSdkTests/           LootSdk test harness
-│   └── RynthCore.MonsterEditor/          Avalonia monster profile editor
+│   ├── RynthCore.MonsterEditor/          Avalonia monster profile editor
+│   └── RynthNav.RouteEditor/             Avalonia nav route editor (dats → floor plan → .nav)
 └── Docs/                                 Code reviews + Chorizite gap analysis
 ```
 

@@ -54,6 +54,8 @@ internal static class OffhandTests
         r.Add("tracker (v87): not ready yet (-1): the old reads answer", TrackerNotReadyFallsBack);
         r.Add("weapons: a two-hander needing untrained Two Handed Combat is never chosen, so the off hand stays", UnmetRequirementNotChosen);
         r.Add("weapons: vitae doesn't leave out a weapon whose requirement is the base skill (the Shashqa at 40% vitae)", VitaeAndBaseSkillRequirement);
+        r.Add("weapons: attribute, base attribute and heritage wield requirements are checked like skills", AttributeAndHeritageRequirements);
+        r.Add("weapons: a weapon whose appraisal is on its way waits for it (its requirements come with it), the one in hand doesn't", WaitsForAppraisal);
         r.Add("offhand: no Dual Wield skill -> the shield", NoSkillShield);
         r.Add("offhand: None -> hands off (a worn shield is never taken off)", NoneHandsOff);
         r.Add("offhand (#rynth-issues 11-28): after buffing stowed both dual-wield weapons, the old main one goes back in the off hand", DualPairBackAfterBuff);
@@ -874,6 +876,78 @@ internal static class OffhandTests
         // A Skill requirement (the buffed skill) is lowered by vitae on the server too: unmet.
         FakeHost.Ints[(Great, 158)] = 1;
         Check.Eq(WieldRequirements.Unmet(FakeHost.Create(Player), skills, Great), "needs Two Handed Combat 420, you have 371", "a buffed-skill requirement reads the buffed skill");
+    }
+
+    private static void AttributeAndHeritageRequirements()
+    {
+        var rig = new Rig();
+        rig.List(Sword, Great);
+        var Host = () => FakeHost.Create(Player);
+        var skills = new CharacterSkills(Host());
+        skills.SetPlayerId(Player);
+        string? Unmet() => WieldRequirements.Unmet(Host(), skills, Great);
+
+        FakeHost.Ints[(Great, 158)] = 3;               // Attrib (buffed)
+        FakeHost.Ints[(Great, 159)] = 1;               // Strength
+        FakeHost.Ints[(Great, 160)] = 200;
+        FakeHost.Attributes[(Player, 1, 0)] = 180;     // buffed
+        FakeHost.Attributes[(Player, 1, 1)] = 150;     // base
+        Check.Eq(Unmet(), "needs Strength 200, you have 180", "a buffed attribute under the requirement");
+        FakeHost.Attributes[(Player, 1, 0)] = 230;
+        Check.Eq(Unmet(), null, "buffed 230 meets 200");
+
+        FakeHost.Ints[(Great, 158)] = 4;               // RawAttrib: the base, buffs don't count
+        Check.Eq(Unmet(), "needs base Strength 200, you have 150", "a base attribute under the requirement, whatever the buffs");
+        FakeHost.Attributes[(Player, 1, 1)] = 200;
+        Check.Eq(Unmet(), null, "base 200 meets 200");
+        FakeHost.Attributes.Clear();
+        Check.Eq(Unmet(), null, "the attribute can't be read: not known (the server's answer decides)");
+
+        FakeHost.Ints[(Great, 158)] = 12;              // HeritageType: the difficulty is the heritage
+        FakeHost.Ints[(Great, 159)] = 0;
+        FakeHost.Ints[(Great, 160)] = 2;
+        Check.Eq(Unmet(), null, "the player's heritage unknown: not known");
+        FakeHost.Ints[(Player, 188)] = 1;
+        Check.Eq(Unmet(), "needs the Gharu'ndim heritage", "another heritage");
+        FakeHost.Ints[(Player, 188)] = 2;
+        Check.Eq(Unmet(), null, "the right heritage");
+
+        // The second requirement set (270-272) is read too: a base skill there.
+        FakeHost.Ints[(Great, 270)] = 2;
+        FakeHost.Ints[(Great, 271)] = 41;
+        FakeHost.Ints[(Great, 272)] = 300;
+        FakeHost.SkillLevels[(Player, 41, 1)] = 250;
+        Check.Eq(Unmet(), "needs base Two Handed Combat 300, you have 250", "the second set's base skill");
+    }
+
+    private static void WaitsForAppraisal()
+    {
+        var rig = new Rig();
+        rig.List(Sword, Great);
+        bool Listed(uint id) => rig.C.ListedCandidates().Any(c => c.Id == unchecked((int)id));
+        Check.True(Listed(Great), "never queued for an appraisal: a candidate (nothing to wait for)");
+
+        int asked = rig.C.ElementTracker.Pump(new[] { unchecked((int)Great), unchecked((int)Sword) });
+        Check.Eq(unchecked((uint)asked), Great, "the greatsword's appraisal is asked for");
+        Check.True(rig.C.ElementTracker.AwaitingAppraisal(unchecked((int)Great)), "awaiting it");
+        Check.False(Listed(Great), "waiting for its appraisal: not a candidate yet");
+        Check.True(Listed(Sword), "the sword in hand still is (it is wielded, so it can be)");
+
+        FakeHost.Appraised.Add(Great);
+        Check.False(rig.C.ElementTracker.AwaitingAppraisal(unchecked((int)Great)), "the appraisal came");
+        Check.True(Listed(Great), "a candidate again, its requirements known");
+
+        // ...and an appraisal that never comes stops the wait once both asks are spent and timed out.
+        FakeHost.Appraised.Remove(Great);
+        DateTime t = new(2026, 12, 5, 12, 0, 0);
+        var tr = new WeaponElementTracker(FakeHost.Create(Player), () => t);
+        int[] ids = { unchecked((int)Great) };
+        tr.Pump(ids);
+        Check.True(tr.AwaitingAppraisal(ids[0]), "first ask out");
+        t = t.AddMilliseconds(5100); tr.Pump(ids);
+        Check.True(tr.AwaitingAppraisal(ids[0]), "second ask out: still waiting for its answer");
+        t = t.AddMilliseconds(5100); tr.Pump(ids);
+        Check.False(tr.AwaitingAppraisal(ids[0]), "both asks unanswered: the wait ends, the server's answer to a wield decides");
     }
 
     private static void TrackerNotReadyFallsBack()

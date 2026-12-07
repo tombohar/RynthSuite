@@ -1,8 +1,8 @@
 // ============================================================================
 //  RynthAi - Dashboard/DashboardPrefs.cs
 //  The dashboard window's own choices: minimized, the target bar, the vitals, the
-//  open drawers (one per side) and the drawers moved to the side they don't start
-//  on. One file for the PC, like the engine's dashboard state was (every client
+//  open drawers (one per side) and the drawers (and the Report tab) moved to the
+//  side they don't start on. One file for the PC, like the engine's dashboard state was (every client
 //  shows the dashboard the same way): %AppData%\RynthCore\rynthai_dashboard.txt,
 //  "key=value" lines. The first time, it starts from the engine dashboard's file
 //  (rynthai_avalonia.cache: line 1 minimized, 3 the target bar, 4 the vitals, 12
@@ -26,9 +26,15 @@ internal sealed class DashboardPrefs
     // The drawers, in the order their tabs stack (the engine dashboard's keys, so its moves carry over).
     public const string RangesDrawer = "ranges", FilesDrawer = "files", PatrolDrawer = "patrol",
         RemoteDrawer = "remote", PinnedDrawer = "quick";
-    /// <summary>Every drawer key; My settings (quick) starts on the right, the rest on the left.</summary>
-    public static readonly string[] Drawers = { RangesDrawer, FilesDrawer, PatrolDrawer, RemoteDrawer, PinnedDrawer };
-    public static bool StartsRight(string key) => key == PinnedDrawer;
+    /// <summary>
+    /// The Report tab: a tab with no drawer, it opens RynthCore's Report a problem panel. It replaced the
+    /// full-width Report key under the footer (2026-12-04, report R-20261201-172835-d875). It moves like
+    /// a drawer's tab, but never opens as one.
+    /// </summary>
+    public const string ReportTab = "report";
+    /// <summary>Every tab's key; My settings (quick) and Report start on the right, the rest on the left.</summary>
+    public static readonly string[] Drawers = { RangesDrawer, FilesDrawer, PatrolDrawer, RemoteDrawer, PinnedDrawer, ReportTab };
+    public static bool StartsRight(string key) => key is PinnedDrawer or ReportTab;
 
     private static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RynthCore");
     private static string FilePath => Path.Combine(Folder, "rynthai_dashboard.txt");
@@ -36,8 +42,8 @@ internal sealed class DashboardPrefs
     private static string EngineStatePath => Path.Combine(Folder, "rynthai_avalonia.cache");
 
     private volatile bool _minimized, _showTarget = true, _showVitals = true;
-    // The activity line, the FPS + timers footer and the Report key: shown unless turned off (options menu).
-    private volatile bool _showActivity = true, _showFooter = true, _showReport = true;
+    // The activity line and the footer (FPS, rates, timers): shown unless turned off (options menu).
+    private volatile bool _showActivity = true, _showFooter = true;
     private volatile string _left = string.Empty, _right = string.Empty;
     private volatile string[] _moved = Array.Empty<string>();
     private volatile bool _dirty;
@@ -52,10 +58,8 @@ internal sealed class DashboardPrefs
 
     public bool ShowActivity => _showActivity;
     public bool ShowFooter => _showFooter;
-    public bool ShowReport => _showReport;
     public void SetShowActivity(bool v) { _showActivity = v; _dirty = true; }
     public void SetShowFooter(bool v) { _showFooter = v; _dirty = true; }
-    public void SetShowReport(bool v) { _showReport = v; _dirty = true; }
 
     /// <summary>The drawer is on the right edge now (its start side, or the other one when moved).</summary>
     public bool OnRight(string key) => StartsRight(key) != (Array.IndexOf(_moved, key) >= 0);
@@ -68,6 +72,7 @@ internal sealed class DashboardPrefs
     /// <summary>Opens <paramref name="key"/>'s drawer (closing the one open on its side), or closes it when it is open.</summary>
     public void ToggleDrawer(string key)
     {
+        if (key == ReportTab) return;   // a tab only: it opens the engine's panel
         if (OnRight(key)) _right = _right == key ? string.Empty : key;
         else _left = _left == key ? string.Empty : key;
         _dirty = true;
@@ -91,6 +96,8 @@ internal sealed class DashboardPrefs
     }
 
     private static bool IsDrawer(string key) => Array.IndexOf(Drawers, key) >= 0;
+    /// <summary>A key that can be a side's open drawer (the Report tab can't).</summary>
+    private static bool Opens(string key) => key != ReportTab && IsDrawer(key);
 
     /// <summary>Reads the file, or starts from the engine dashboard's state. Plugin init.</summary>
     public static DashboardPrefs Load()
@@ -116,9 +123,9 @@ internal sealed class DashboardPrefs
                         case "vitals": p._showVitals = on; break;
                         case "activity": p._showActivity = on; break;
                         case "footer": p._showFooter = on; break;
-                        case "report": p._showReport = on; break;
-                        case "left": p._left = IsDrawer(value) ? value : string.Empty; break;
-                        case "right": p._right = IsDrawer(value) ? value : string.Empty; break;
+                        // "report" was the Report key's show/hide (before 2026-12-04's tab): ignored now.
+                        case "left": p._left = Opens(value) ? value : string.Empty; break;
+                        case "right": p._right = Opens(value) ? value : string.Empty; break;
                         case "drawer": legacyDrawer = value; break;   // before 2026-10-21's two sides
                         case "moved":
                             movedRead = true;
@@ -127,7 +134,7 @@ internal sealed class DashboardPrefs
                     }
                 }
                 if (!movedRead) p._moved = EngineMoved(engine);
-                if (legacyDrawer.Length > 0 && IsDrawer(legacyDrawer) && p.OpenOn(p.OnRight(legacyDrawer)).Length == 0)
+                if (legacyDrawer.Length > 0 && Opens(legacyDrawer) && p.OpenOn(p.OnRight(legacyDrawer)).Length == 0)
                     p.ToggleDrawer(legacyDrawer);
                 p._dirty = !movedRead || legacyDrawer.Length > 0;
                 return p;
@@ -166,7 +173,6 @@ internal sealed class DashboardPrefs
                 "vitals=" + (_showVitals ? 1 : 0) + "\n" +
                 "activity=" + (_showActivity ? 1 : 0) + "\n" +
                 "footer=" + (_showFooter ? 1 : 0) + "\n" +
-                "report=" + (_showReport ? 1 : 0) + "\n" +
                 "left=" + _left + "\n" +
                 "right=" + _right + "\n" +
                 "moved=" + string.Join(",", _moved) + "\n");

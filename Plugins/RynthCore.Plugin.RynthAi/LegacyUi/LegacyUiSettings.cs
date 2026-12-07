@@ -1544,6 +1544,9 @@ public sealed class SettingsBridgePayload
     public bool PeaceModeWhenIdle { get; set; }
     // Optional: an engine without the row doesn't send it, and that must not turn it off.
     public bool? RearmAfterVitals { get; set; }
+    // Fast Weapon Swap and Keep Hunting After Death on the engine's Settings panel. Absent = unchanged.
+    public bool? FastWeaponSwap { get; set; }
+    public bool? KeepHuntingAfterDeath { get; set; }
     public bool StartMacroOnLogin { get; set; }
     public bool PatrolOnLogin { get; set; }
     // Hunt On Login. Nullable: an engine without the row doesn't send it (unchanged).

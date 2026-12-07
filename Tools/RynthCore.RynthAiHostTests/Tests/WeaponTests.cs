@@ -1014,7 +1014,7 @@ internal static class WeaponTests
         rig.C.InHandOverride = () => unchecked((int)ListedWand);
         p = rig.C.PlanFor(rig.Target, Own(FireWand));
         Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "refused lately and not in hand: the weakness pick");
-        Check.True(FakeHost.Logs.Any(l => l.Contains("Monsters rule 'Ethereal' weapon") && l.Contains("left out: the server refused it for too low a skill")),
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Monsters rule 'Ethereal' weapon") && l.Contains("left out: the server refused it lately")),
             "the log says why: " + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains("left out")).Take(4)));
         rig.C.InHandOverride = () => unchecked((int)FireWand);
         p = rig.C.PlanFor(rig.Target, Own(FireWand));
