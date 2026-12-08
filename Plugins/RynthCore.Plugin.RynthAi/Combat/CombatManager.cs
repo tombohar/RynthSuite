@@ -322,6 +322,15 @@ public partial class CombatManager : IDisposable
     /// are never asked. Null = never skip.
     /// </summary>
     public Func<int, bool>? SkipTarget { get; set; }
+
+    /// <summary>
+    /// True = a player (another character, ours) or someone's pet or summon: never a target, not even
+    /// the engaged or a forced one. The object cache files other players as Monster and players are
+    /// attackable, so the class and attackable checks let them through (R-20261206-211001-26f2: an
+    /// Allegiance Avatar was cast at, and other players were attacked). RynthAiPlugin.IsPlayerOrPet
+    /// answers it. Null = no check.
+    /// </summary>
+    public Func<int, bool>? IsPlayerOrPet { get; set; }
     private bool _newTargetHeldLogged;
 
     /// <summary>
@@ -1389,6 +1398,8 @@ public partial class CombatManager : IDisposable
                     _beyondRange.Add(new PassedOverMonster { Id = wo.Id, Distance = dist, Why = "" });
                 continue;
             }
+            // A player or a player's pet or summon is never fought, whatever the cache calls it.
+            if (IsPlayerOrPet != null && IsPlayerOrPet(wo.Id)) continue;
             // The hunt fence (RynthAiPlugin.HuntFence.cs): a monster outside it is left alone. The one
             // being fought is kept.
             if (!isEngaged && !isForced && SkipTarget != null && SkipTarget(wo.Id)) continue;
@@ -2940,6 +2951,7 @@ public partial class CombatManager : IDisposable
         if (_castTraceAt == DateTime.MinValue || string.IsNullOrEmpty(text)) return;
         double ms = (TargetClock() - _castTraceAt).TotalMilliseconds;
         if (ms > CastChatTraceMs) { _castTraceAt = DateTime.MinValue; return; }
+        SkipIfCastRefused(text);
         if (_castTraceLines >= CastChatTraceMaxLines) return;
         string line = text.Trim();
         if (line.StartsWith("You evaded ", StringComparison.Ordinal)) return;               // their swing, our evade
@@ -2947,6 +2959,23 @@ public partial class CombatManager : IDisposable
         _castTraceLines++;
         string spell = SpellTableStub.GetById(_castTraceSpellId)?.Name ?? $"spell {_castTraceSpellId}";
         _host.Log($"[CombatChat] +{ms:0} ms after '{spell}' at 0x{(uint)_castTraceTargetId:X8}: type={chatType} '{line}'");
+    }
+
+    /// <summary>
+    /// "&lt;spell&gt; cannot be cast on &lt;the target&gt;." (CastRefusal, R-20261206-211001-26f2): the server
+    /// won't take spells at it, so it is set aside and, if it is the fight's target, dropped.
+    /// </summary>
+    private void SkipIfCastRefused(string text)
+    {
+        int tid = _castTraceTargetId;
+        if (tid == 0 || _blacklistManager.IsBlacklisted(tid)) return;
+        string? name = _worldFilter[tid]?.Name;
+        if (!CastRefusal.RefusesTarget(text, name)) return;
+        _blacklistManager.BlacklistFor(tid, CastRefusal.SkipSeconds);
+        _host.Log($"[Blacklist] 0x{(uint)tid:X8} '{name}': the server says spells can't be cast on it; left alone {CastRefusal.SkipSeconds / 60} min");
+        _host.WriteToChat($"[RynthAi] Spells can't be cast on {name}: leaving it alone for {CastRefusal.SkipSeconds / 60} min.", 2);
+        if (activeTargetId == tid) DropTarget("the server says spells can't be cast on it");
+        ForgetScanned(tid);
     }
 
     private void ReportNoDamageCasts(int tid)
@@ -3573,6 +3602,8 @@ public partial class CombatManager : IDisposable
     }
 
     /// <summary>Test seam: engage <paramref name="targetId"/> as the fight target, as a target lock does.</summary>
+    internal bool IsBlacklistedForTest(int targetId) => _blacklistManager.IsBlacklisted(targetId);
+
     internal void EngageForTest(int targetId)
     {
         activeTargetId = targetId;
@@ -8419,6 +8450,11 @@ public partial class CombatManager : IDisposable
         // casting this spell", "This spell cannot be cast on Corpse of ..."), sent nothing, and combat waited
         // for a server answer that never came: 7 s, a jump, Peace mode, about 13 s stood still each time.
         if (activeTargetId == 0) return;
+        if (IsPlayerOrPet != null && IsPlayerOrPet(target.Id))
+        {
+            DropTarget("a player or a player's pet: never fought");
+            return;
+        }
 
         // Hard safety veto: never cast offensive magic at something AC's combat
         // system says is not attackable. AC NPCs/vendors are ItemType=Creature,

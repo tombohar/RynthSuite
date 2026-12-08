@@ -44,7 +44,6 @@ internal sealed partial class NavigationEngine
     private const int    StuckRestartAfter = 5;      // after the back-out rung, start the escape ladder over
     private const double ActionTimeoutMs = 60000.0;  // max wait for recall/portal (longer so cast can finish)
     private const double SettleDelayMs   = 600.0;    // pause before recall/portal action
-    private const double RecallCastRetryMs = 4000.0; // re-issue CastSpell every N ms until teleport
     private const double PortalNpcRetryMs  = 1500.0; // re-search cache for portal NPC every N ms until found (cache classifies on a budget after teleport)
 
     // Tunable: settle delay after any portal/recall teleport (from settings, in seconds).
@@ -405,6 +404,9 @@ internal sealed partial class NavigationEngine
     private uint _playerId;
     private CombatManager? _combatManager;
     private long _lastRecallCastAt;
+    private int  _recallSeqAtCast = -1;   // UseDone count when the recall went out (-1: no count)
+    private long _recallAnsweredAt;       // when its UseDone arrived (0: not yet)
+    private uint _recallAnswerErr;
     private bool _portalNpcFired;     // true once UseObject was successfully called for a PortalNPC waypoint (prevents canceling the walk-to-NPC with a second UseObject)
     private bool _portalNpcDiagLogged; // one-shot: deep dump of nearest landscape + any portal-named object across all buckets, on the first miss only
 
@@ -2343,17 +2345,32 @@ internal sealed partial class NavigationEngine
                 if (pt.Type == NavPointType.Recall)
                 {
                     // Ensure magic stance + wand before every cast attempt. Retry the cast
-                    // every RecallCastRetryMs so a fizzle or interruption doesn't strand us.
+                    // again when RecallRetry says so, so a fizzle or interruption doesn't strand us.
                     bool ready = _combatManager?.EnsureMagicReady() ?? false;
                     if (!ready)
                     {
                         _settings.NavStatusLine = "Nav: wielding wand / entering magic mode...";
                     }
-                    else if (_lastRecallCastAt == 0 ||
-                             Now - _lastRecallCastAt > (long)RecallCastRetryMs)
+                    else
                     {
-                        FireRecallSpell(pt);
-                        _lastRecallCastAt = Now;
+                        // Again only once the last cast failed or went through without a teleport
+                        // (RecallRetry): a second cast while the server still runs the first is a
+                        // second recall (R-20261206-042603-19ec).
+                        NoteRecallAnswer();
+                        bool hasSeq = _recallSeqAtCast >= 0;
+                        if (RecallRetry.Due(Now, _lastRecallCastAt, hasSeq, _recallAnsweredAt, _recallAnswerErr))
+                        {
+                            if (_lastRecallCastAt != 0)
+                                _host.Log($"Nav: recall {pt.SpellId} again - " + (!hasSeq ? "no teleport yet"
+                                    : _recallAnsweredAt == 0 ? $"no answer from the server in {Now - _lastRecallCastAt} ms"
+                                    : _recallAnswerErr != 0 ? $"the server refused it (0x{_recallAnswerErr:X})"
+                                    : $"answered {Now - _recallAnsweredAt} ms ago with no teleport"));
+                            FireRecallSpell(pt);
+                            _lastRecallCastAt = Now;
+                            _recallSeqAtCast  = ReadUseDoneSeq();
+                            _recallAnsweredAt = 0;
+                            _recallAnswerErr  = 0;
+                        }
                     }
                 }
                 else if (pt.Type == NavPointType.PortalNPC)
@@ -2641,8 +2658,27 @@ internal sealed partial class NavigationEngine
             ? cell >> 16
             : 0u;
 
+    private int ReadUseDoneSeq()
+    {
+        try { return _host.HasUseDoneSeq ? _host.GetUseDoneSeq() : -1; } catch { return -1; }
+    }
+
+    /// <summary>The first UseDone after the recall cast: when, and its error.</summary>
+    private void NoteRecallAnswer()
+    {
+        if (_recallSeqAtCast < 0 || _recallAnsweredAt != 0 || _lastRecallCastAt == 0) return;
+        int seq = ReadUseDoneSeq();
+        if (seq < 0 || seq == _recallSeqAtCast) return;
+        _recallAnsweredAt = Now;
+        _recallAnswerErr = 0;
+        try { if (_host.TryGetLastUseDone(out int ls, out uint le) && ls == _recallSeqAtCast + 1) _recallAnswerErr = le; } catch { }
+    }
+
     private void ResetPortalState()
     {
+        _recallSeqAtCast     = -1;
+        _recallAnsweredAt    = 0;
+        _recallAnswerErr     = 0;
         _portalState         = PortalState.None;
         _prePortalNS         = double.NaN;
         _prePortalEW         = double.NaN;

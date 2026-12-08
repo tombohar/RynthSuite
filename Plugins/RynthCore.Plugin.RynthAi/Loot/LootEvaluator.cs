@@ -39,14 +39,26 @@ public static class LootEvaluator
     }
 
     /// <summary>
-    /// Returns the first matching rule's action, or null if nothing matched.
-    /// Callers treat null as "leave on corpse" — do not pick up.
+    /// Returns the first matching rule's action, or null if nothing matched, except that a Salvage rule
+    /// never takes an item a Keep or Keep # rule further down takes (R-20261206-164854-7602); Sell and
+    /// the rest keep their list order against Salvage. Callers treat null as "leave on corpse" — do not pick up.
     /// </summary>
     public static (LootAction action, LootRule? rule) Classify(
         LootProfile profile, WorldObject item, CharacterSkills? skills)
     {
-        foreach (var rule in profile.Rules)
-            if (Matches(rule, item, skills)) return (rule.Action, rule);
+        for (int i = 0; i < profile.Rules.Count; i++)
+        {
+            var rule = profile.Rules[i];
+            if (!Matches(rule, item, skills)) continue;
+            if (rule.Action == LootAction.Salvage)
+                for (int k = i + 1; k < profile.Rules.Count; k++)
+                {
+                    var keep = profile.Rules[k];
+                    if ((keep.Action == LootAction.Keep || keep.Action == LootAction.KeepUpTo) && Matches(keep, item, skills))
+                        return (keep.Action, keep);
+                }
+            return (rule.Action, rule);
+        }
         return (LootAction.Sell, null);
     }
 

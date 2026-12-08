@@ -828,6 +828,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _combatManager.HoldNewTargetWhy = LootHoldWhy;
         _combatManager.HoldNewTargetThroughThreat = BoostLootHoldsThroughThreat;   // corpses first (RynthAiPlugin.BoostLootFirst.cs)
         _combatManager.SkipTarget = FenceSkipsTarget;   // the hunt fence: monsters outside it are left alone
+        _combatManager.IsPlayerOrPet = id => IsPlayerOrPet(unchecked((uint)id));   // players and their pets: never a target
         _combatManager.ManaReserveHold = spellId => _buffManager?.OffensiveCastHold(spellId);   // the mana reserve
         _combatManager.ManaCanEverAfford = spellId => _buffManager?.CanEverAfford(spellId) ?? true;   // script hook: never-payable spells
         _combatManager.SetStaleBusyCallback(OnCombatBusyStale);
@@ -1596,6 +1597,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             Guard(TickStep.CombatHook, CombatHook.ObserveUseDone);        // ctx.last.err: the answer to the hook's last cast
             Guard(TickStep.DelayedCommands, TickDelayedCommands);         // /ub delay
             if (_loginComplete) Guard(TickStep.FellowOpen, TickFellowOpen);   // Open fellowship on create (RynthAiPlugin.FellowOpen.cs)
+            if (_loginComplete) Guard(TickStep.AnimStuck, TickAnimStuck);     // a busy animation queue with nothing to fight: keep the flight recorder (RynthAiPlugin.AnimStuck.cs)
             Guard(TickStep.GameInput, GameInput.Pump);                    // release keys held for /mt movement | jump | strafe
             Guard(TickStep.Dashboard, TickDashboard);                     // the dashboard window's clicks, vitals and prefs
             Guard(TickStep.EngineCommands, DrainEngineCommands);          // fellowship command buttons (RynthCore's Fellowship section)

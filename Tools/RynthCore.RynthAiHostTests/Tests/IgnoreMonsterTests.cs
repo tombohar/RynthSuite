@@ -27,6 +27,7 @@ internal static class IgnoreMonsterTests
         r.Add("monster ignore: the kill-shot swap does not count a Priority 0 monster as an alternate", KillShotAlternate);
         r.Add("monster ignore: a Priority 0 monster hitting the player is still never targeted", NotTargetedWhenAttackingUs);
         r.Add("monster ignore: Priority 1, no rule and the Default row behave as before", UnchangedForOtherPriorities);
+        r.Add("players (R-20261206-211001-26f2): a player or a player's pet the cache calls a monster is never scanned or locked, even engaged", PlayersNeverTargeted);
     }
 
     // -- 0. the owner is told what Priority 0 means now -----------------------
@@ -111,6 +112,32 @@ internal static class IgnoreMonsterTests
     };
 
     private static bool Scanned(CombatManager c, uint id) => c.ScannedTargets.Any(t => (uint)t.Id == id);
+
+    private static void PlayersNeverTargeted()
+    {
+        // The nearer one is a player (or someone's Allegiance Avatar) that the cache filed as a monster.
+        var c = World(null, out var ids, ("Allegiance Avatar", 3f), (Soldier, 8f));
+        uint avatar = ids[0], soldier = ids[1];
+        c.IsPlayerOrPet = id => (uint)id == avatar;
+        Scan(c);
+        Check.False(Scanned(c, avatar), "the player's pet is not in the scan list");
+        Check.True(Scanned(c, soldier), "the soldier is");
+        c.HandleCombatTrigger();
+        Check.Eq((uint)c.activeTargetId, soldier, "the soldier is locked, not the nearer pet");
+
+        // Alone, and even already engaged, it is never a target.
+        var lone = World(null, out var ids2, ("Allegiance Avatar", 3f));
+        lone.IsPlayerOrPet = id => (uint)id == ids2[0];
+        lone.EngageForTest(unchecked((int)ids2[0]));
+        Scan(lone);
+        Check.False(Scanned(lone, ids2[0]), "an engaged player's pet drops out of the scan");
+        lone.HandleCombatTrigger();
+        Check.True(lone.activeTargetId == 0 || !Scanned(lone, ids2[0]), "and isn't kept as a target");
+
+        // Without the check (no answer) the old behavior: a monster is a monster.
+        var plain = World(null, out var ids3, ("Allegiance Avatar", 3f));
+        Check.True(Scanned(plain, ids3[0]), "no IsPlayerOrPet: scanned as before");
+    }
 
     // -- 1. not targeted -------------------------------------------------------
 

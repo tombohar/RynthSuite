@@ -120,6 +120,8 @@ internal static class Program
         HandSwapTests.Register(runner);
         OutdoorHuntTests.Register(runner);
         HuntOnLoginTests.Register(runner);
+        AnimStuckWatchTests.Register(runner);
+        RecallRetryTests.Register(runner);
         KeepHuntingAfterDeathTests.Register(runner);
         HuntBuildingTests.Register(runner);
         BuildingFurnitureTests.Register(runner);

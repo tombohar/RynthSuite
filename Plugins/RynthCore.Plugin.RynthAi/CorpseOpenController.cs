@@ -596,6 +596,7 @@ public sealed partial class RynthAiPlugin
         _targetCorpseId = sid;
         _corpseTargetSince = CorpseNowMs;
         _lastCorpseOpenAttemptAt = 0;
+        NoteCorpseFirstOpened(sid, CorpseNowMs);
     }
 
     public override void OnUpdateObjectInventory(uint objectId)
@@ -668,9 +669,45 @@ public sealed partial class RynthAiPlugin
                 NoteCorpseClosedMidPickup(sid);
                 _lastCorpseOpenAttemptAt = 0;
                 _lastLootActionAt = CorpseNowMs;
-                LootDiag($"[RynthAi] Corpse loot: container 0x{objectId:X8} closed before completion; will retry open until timeout.");
+                bool freshClock = RestartCorpseClockAfterClose(sid, CorpseNowMs);
+                LootDiag($"[RynthAi] Corpse loot: container 0x{objectId:X8} closed before completion; " +
+                         (freshClock
+                             ? "reopening it, with a fresh corpse timeout."
+                             : $"will retry open until timeout (past {CorpseReopenBudgetMs / 1000} s since it first opened)."));
             }
         }
+    }
+
+    /// <summary>
+    /// How long after a corpse first opened a close still gets the reopen a fresh corpse timeout
+    /// (R-20261207-145831-a47f). AC's loot window closes an open corpse on its own when its once-a-second
+    /// range check fails (big corpses, chests on a ledge); RynthAi reopens it. The corpse timeout ran
+    /// on from the last pickup through the close and the reopen's walk, so slow reopens gave up on a
+    /// corpse that still held items the rules keep. Past this budget the old timeout applies again,
+    /// so a corpse that keeps closing is still let go.
+    /// </summary>
+    internal const long CorpseReopenBudgetMs = 120_000;
+
+    private int _corpseFirstOpenedId;
+    private long _corpseFirstOpenedAt;
+
+    private void NoteCorpseFirstOpened(int corpseId, long now)
+    {
+        if (_corpseFirstOpenedId == corpseId)
+            return;
+        _corpseFirstOpenedId = corpseId;
+        _corpseFirstOpenedAt = now;
+    }
+
+    /// <summary>A close before completion: the reopen gets a full corpse timeout while within the budget.</summary>
+    private bool RestartCorpseClockAfterClose(int corpseId, long now)
+    {
+        if (_corpseFirstOpenedId != corpseId || now - _corpseFirstOpenedAt >= CorpseReopenBudgetMs)
+            return false;
+        if (_corpseHoldFrozenAge >= 0)
+            _corpseHoldFrozenAge = 0;   // a hold has the clock: it resumes from zero
+        _corpseTargetSince = now;
+        return true;
     }
 
     /// <summary>Most closes of a corpse during one item's pickups before the item is left (with the unanswered-try limit, 3).</summary>

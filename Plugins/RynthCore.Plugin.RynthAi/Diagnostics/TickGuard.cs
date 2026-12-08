@@ -19,6 +19,7 @@ internal enum TickStep
     WorldCache,
     DifficultyTier,
     PendingStops,
+    AnimStuck,
     CreatureSave,
     AutoSave,
     MapBake,

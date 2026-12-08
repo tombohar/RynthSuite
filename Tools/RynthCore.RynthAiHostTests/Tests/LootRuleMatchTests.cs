@@ -29,6 +29,7 @@ internal static class LootRuleMatchTests
     {
         r.Add("loot rule match: a +9 crossbow (LootSnob 'Xbow (OD +9)') is kept, not Gold salvage", PlusNineCrossbow);
         r.Add("loot rule match: without its ID the crossbow waits for it, never the Salvage rule", CrossbowWithoutId);
+        r.Add("loot rule match: a Salvage rule above a Keep rule never takes what the Keep rule wants; Sell keeps list order (R-20261206-164854-7602)", SalvageAboveKeep);
         r.Add("loot rule match: missile damage of bows, crossbows and atlatls at LootSnob's thresholds", MissileDamageThresholds);
         r.Add("loot rule match: buffed keys add the item's cantrips (Blood Thirst, Defender, Heart/Spirit Thirst, Impen, Hermetic)", BuffedCantrips);
         r.Add("loot rule match: double keys compare as floats (1.20 + 0.09 >= 1.29)", FloatCompare);
@@ -138,6 +139,43 @@ internal static class LootRuleMatchTests
         // A gem with no rule above that could want it is decided without an ID.
         var gem = new Item("Opal", AcObjectClass.Gem).Int(1, 0x800).Int(19, 300);
         Check.Eq(VTankLootEvaluator.Decide(p, gem, Ctx(), hasIdData: false, out _), VTankLootVerdict.NoMatch, "a gem needs no ID here");
+    }
+
+    private static void SalvageAboveKeep()
+    {
+        FakeHost.Reset();
+        VTankLootRule Gold(VTankLootAction action, string name)
+        {
+            var r = new VTankLootRule { Name = name, Action = action };
+            r.Conditions.Add(new VTankLootCondition(N.LongValKeyE, "0", new[] { "60", "131" }));   // material: gold
+            return r;
+        }
+        var salv = Gold(VTankLootAction.Salvage, "Salv gold");
+        var keep = Gold(VTankLootAction.Keep, "Keep gold");
+        var sell = Gold(VTankLootAction.Sell, "Sell gold");
+        var item = new Item("Gold Ring", AcObjectClass.Jewelry).Int(131, 60);
+
+        var p = new VTankLootProfile();
+        p.Rules.AddRange(new[] { salv, keep });
+        Check.Eq(VTankLootEvaluator.FirstMatch(p, item, Ctx(), out int i)?.Name, "Keep gold", "Salvage listed first: the Keep rule wins");
+        Check.Eq(i, 1, "its index");
+
+        var p2 = new VTankLootProfile();
+        p2.Rules.AddRange(new[] { salv, sell });
+        Check.Eq(VTankLootEvaluator.FirstMatch(p2, item, Ctx(), out _)?.Name, "Salv gold", "Salvage above Sell: list order");
+        var p3 = new VTankLootProfile();
+        p3.Rules.AddRange(new[] { sell, salv });
+        Check.Eq(VTankLootEvaluator.FirstMatch(p3, item, Ctx(), out _)?.Name, "Sell gold", "Sell above Salvage: list order");
+
+        // A Keep rule below that needs the item's ID: no salvage before the ID is in.
+        var keepWork = Gold(VTankLootAction.Keep, "Keep gold wk 8+");
+        keepWork.Conditions.Add(new VTankLootCondition(N.LongValKeyGE, "0", new[] { "8", "105" }));   // workmanship (ID data)
+        var p4 = new VTankLootProfile();
+        p4.Rules.AddRange(new[] { salv, keepWork });
+        Check.Eq(VTankLootEvaluator.Decide(p4, item, Ctx(), hasIdData: false, out int ni), VTankLootVerdict.NeedsId, "waits for the ID");
+        Check.Eq(ni, 1, "at the Keep rule");
+        Check.Eq(VTankLootEvaluator.FirstMatch(p4, item.Int(105, 9), Ctx(), out _)?.Name, "Keep gold wk 8+", "wk 9: kept");
+        Check.Eq(VTankLootEvaluator.FirstMatch(p4, new Item("Gold Ring", AcObjectClass.Jewelry).Int(131, 60).Int(105, 3), Ctx(), out _)?.Name, "Salv gold", "wk 3: salvaged");
     }
 
     private static Item Launcher(int weaponType, double mod, int elem)

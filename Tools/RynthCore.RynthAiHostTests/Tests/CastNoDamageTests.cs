@@ -27,6 +27,7 @@ internal static class CastNoDamageTests
         r.Add("no-damage casts: a monster that survives a predicted kill is not predicted again", SurvivorNotPredictedAgain);
         r.Add("no-damage casts: other monsters still get predicted kills; the memory lapses after 10 min", OthersStillPredicted);
         r.Add("no-damage casts: the chat after a combat cast is logged, swings at us left out, capped, 4 s", CastChatTrace);
+        r.Add("cast refused (R-20261206-211001-26f2): 'X cannot be cast on <the target>.' drops it and sets it aside; another name doesn't", CastRefusedOnTarget);
         r.Add("no-damage casts (flight 63260): 3 magic casts landing nothing -> one short real sidestep, no cast meanwhile; a hit resets; 30 s apart", ResyncSidestep);
         r.Add("no-damage casts (R-20261021 c788): a corpse selected mid-fight stops the target's health; its chat hits still count, it is not blacklisted", SelectionElsewhereChatHitsCount);
         r.Add("kill shot (R-20261025 727b): cast #37 of ~37 is no kill with ~155k of a 450k boss left", KillShotVetoedByHpPool);
@@ -426,6 +427,31 @@ internal static class CastNoDamageTests
         r.Advance(11 * 60);
         r.Engage(r.A);
         Check.True(r.Cast(), "after 10 min A gets predicted kills again");
+    }
+
+    private static void CastRefusedOnTarget()
+    {
+        Check.Eq(CastRefusal.RefusedTarget("Incantation of Lightning Arc cannot be cast on Allegiance Avatar."), "Allegiance Avatar", "the name is read");
+        Check.True(CastRefusal.RefusedTarget("You cast Corruption VII on Rampager") == null, "a landed cast is no refusal");
+
+        var r = new Rig();
+        r.Engage(r.A);
+        r.C.StartCastChatTrace(NetherArc7, unchecked((int)r.A));
+        r.Advance(0.09);
+        // The selection was a corpse (the 03c5 case): another name, the target stays.
+        r.C.TraceCastChat("This spell cannot be cast on Corpse of Rampager.", 26);
+        Check.Eq(r.C.activeTargetId, unchecked((int)r.A), "a refusal naming something else leaves the target");
+        Check.False(r.C.IsBlacklistedForTest(unchecked((int)r.A)), "and doesn't set it aside");
+
+        r.C.TraceCastChat("Nether Arc VII cannot be cast on Rampager.", 26);
+        Check.Eq(r.C.activeTargetId, 0, "the refused target is dropped");
+        Check.True(r.C.IsBlacklistedForTest(unchecked((int)r.A)), "and set aside");
+        Check.Eq(r.LogCount("the server says spells can't be cast on it; left alone 30 min"), 1, "said once");
+        Check.True(FakeHost.Chat.Any(c => c.Contains("Spells can't be cast on Rampager", StringComparison.Ordinal)), "the player is told");
+
+        r.C.TraceCastChat("Nether Arc VII cannot be cast on Rampager.", 26);
+        Check.Eq(r.LogCount("left alone 30 min"), 1, "a second refusal says nothing more");
+        Check.False(r.C.IsBlacklistedForTest(unchecked((int)r.B)), "other monsters of that name are still fought");
     }
 
     private static void CastChatTrace()

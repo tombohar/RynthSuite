@@ -197,7 +197,8 @@ public static class VTankLootEvaluator
     }
 
     /// <summary>
-    /// The first rule, in list order, that matches the item (rule Priority is not consulted),
+    /// The first rule, in list order, that matches the item, a Keep rule further down winning over a
+    /// Salvage rule (see <see cref="Decide"/>; rule Priority is not consulted),
     /// or null when none does; <paramref name="index"/> is its position, or -1.
     /// The item's identify data is taken as in (see <see cref="Decide"/> for an item without it).
     /// </summary>
@@ -206,7 +207,10 @@ public static class VTankLootEvaluator
 
     /// <summary>
     /// The corpse looter's decision, as VTank makes it: the rules in list order, the first that
-    /// matches wins. For an item whose identify data hasn't arrived (<paramref name="hasIdData"/>
+    /// matches wins, with one exception: a Salvage rule never takes an item a Keep or Keep # rule
+    /// anywhere in the profile takes (R-20261206-164854-7602: a Salvage rule above the Keep rules
+    /// salvaged an item they wanted). Sell, Read and the rest keep their list order against Salvage,
+    /// so a closing "sell the rest" rule still leaves the Salvage rules above it their items. For an item whose identify data hasn't arrived (<paramref name="hasIdData"/>
     /// false), a rule that nothing seen so far rules out but that needs the ID to decide stops the
     /// search with <see cref="VTankLootVerdict.NeedsId"/>: judged now its ID-only values read 0, it
     /// fails, and a later rule takes the item (a +9 crossbow's Keep rule failed and the Salvage rule
@@ -234,9 +238,45 @@ public static class VTankLootEvaluator
             }
             if (failed) continue;
             index = i;
+            if (rule.Action == VTankLootAction.Salvage && !waitsForId
+                && KeepBelow(profile, item, itemId, ctx, hasIdData, i + 1, out int keep, out bool keepNeedsId))
+            {
+                index = keep;
+                return keepNeedsId ? VTankLootVerdict.NeedsId : VTankLootVerdict.Match;
+            }
             return waitsForId ? VTankLootVerdict.NeedsId : VTankLootVerdict.Match;
         }
         return VTankLootVerdict.NoMatch;
+    }
+
+    /// <summary>
+    /// The first Keep or Keep # rule from <paramref name="start"/> on that takes the item (or that needs
+    /// its ID to say, when <paramref name="hasIdData"/> is false): it wins over the Salvage rule above it.
+    /// </summary>
+    private static bool KeepBelow(VTankLootProfile profile, WorldObject item, uint itemId, VTankLootContext? ctx, bool hasIdData,
+        int start, out int index, out bool needsId)
+    {
+        index = -1;
+        needsId = false;
+        for (int i = start; i < profile.Rules.Count; i++)
+        {
+            VTankLootRule rule = profile.Rules[i];
+            if (rule.Action != VTankLootAction.Keep && rule.Action != VTankLootAction.KeepUpTo) continue;
+            bool failed = false, waitsForId = false;
+            foreach (var cond in rule.Conditions)
+            {
+                if (!hasIdData && ConditionNeedsId(cond)) { waitsForId = true; continue; }
+                bool ok;
+                try { ok = Match(cond, item, itemId, ctx); }
+                catch { ok = false; }
+                if (!ok) { failed = true; break; }
+            }
+            if (failed) continue;
+            index = i;
+            needsId = waitsForId;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>

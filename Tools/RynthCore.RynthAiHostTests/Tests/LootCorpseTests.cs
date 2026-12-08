@@ -69,6 +69,7 @@ internal static class LootCorpseTests
         r.Add("corpse close: a finished corpse is closed once (CloseContainer, API v76)", FinishedCorpseClosedOnce);
         r.Add("corpse close: an engine without CloseContainer leaves it to the next open (no close)", FinishedCorpseNotClosedOnOldEngine);
         r.Add("corpse close: an abandoned open corpse is closed once", AbandonedCorpseClosed);
+        r.Add("corpse close (R-20261207 a47f): a corpse closed mid-loot is reopened with a fresh timeout, within a budget", ClosedCorpseReopenGetsFreshTimeout);
         r.Add("corpse close: stopping the macro mid-loot closes the open corpse, not marked completed", MacroStopClosesCorpse);
         r.Add("loot pacing: a pickup waits for the last bend-down, and no retry is timed while it plays", PickupWaitsForAnimation);
         r.Add("loot: the main pack, the only place loot can go on an engine with no raw move, takes none of an item's tries: judged full, the item given up, and one item's mark goes with it", RefusingPackIsLeftOut);
@@ -1246,6 +1247,37 @@ internal static class LootCorpseTests
         FinishLooting(bot);
         Check.Eq(FakeHost.Closes.Count, 0, "no CloseContainer on an engine before v76");
         Check.Eq(FakeHost.Uses.Count(u => u == Corpse), 1, "and no UseObject to close it either");
+    }
+
+    // R-20261207-145831-a47f: AC's loot window closes an open corpse on its own (its range check); the
+    // reopen must not inherit the timeout already run down since the last pickup.
+    private static void ClosedCorpseReopenGetsFreshTimeout()
+    {
+        var bot = OpenCorpseAndSendPickup(closeSupported: true);
+        long now = Environment.TickCount64;
+        int timeoutMs = Math.Max(2000, bot.S.LootCorpseTimeoutMs);
+
+        // The last progress was long ago: 1 s short of the corpse timeout.
+        bot.Set("_corpseTargetSince", now - (timeoutMs - 1000));
+        FakeHost.GroundContainer = 0;
+        bot.P.OnStopViewingObjectContents(Corpse);
+        Check.Eq(bot.Get<int>("_openedContainerId"), 0, "the close is seen");
+        Check.Eq(bot.Get<int>("_targetCorpseId"), unchecked((int)Corpse), "the corpse stays the target");
+        long since = bot.Get<long>("_corpseTargetSince");
+        Check.True(Environment.TickCount64 - since < 1000, "the reopen gets a fresh corpse timeout");
+        Check.False((bool)bot.Call("HasCorpseTimedOut", bot.S, now + 2000)!, "not timed out 2 s after the close");
+
+        // Reopened, then closed again past the budget: the old clock runs on.
+        FakeHost.GroundContainer = Corpse;
+        bot.P.OnViewObjectContents(Corpse);
+        Check.Eq(bot.Get<int>("_openedContainerId"), unchecked((int)Corpse), "reopened");
+        bot.Set("_corpseFirstOpenedAt", Environment.TickCount64 - RynthAiPlugin.CorpseReopenBudgetMs - 1);
+        long stale = Environment.TickCount64 - (timeoutMs - 1000);
+        bot.Set("_corpseTargetSince", stale);
+        FakeHost.GroundContainer = 0;
+        bot.P.OnStopViewingObjectContents(Corpse);
+        Check.Eq(bot.Get<long>("_corpseTargetSince"), stale, "past the reopen budget the clock is not restarted");
+        Check.False(Completed(bot), "nothing marked the corpse done");
     }
 
     private static void AbandonedCorpseClosed()
