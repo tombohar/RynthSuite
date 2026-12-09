@@ -146,6 +146,7 @@ internal static class Program
         OwnCorpseTests.Register(runner);
         UseRefusalTests.Register(runner);
         IdlePeaceDangerTests.Register(runner);
+        StanceHoldTests.Register(runner);
         CorpseKillerTests.Register(runner);
         VitalsTests.Register(runner);
         HandCastTests.Register(runner);

@@ -818,6 +818,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _combatManager.SetWeaponSwapGate(_weaponSwapGate);
         _combatManager.Vitals = _vitals;   // the script hook's request carries the player's vitals
         _combatManager.HoldIdlePeace = LootHoldsIdlePeace;
+        _combatManager.StanceHold = _stanceHold;   // the player's own combat stance holds idle peace (2026-12-09)
         _combatManager.OursInFlight = LootActionInFlight;   // the Magic 'too busy' recovery waits for it
         _combatManager.LastVitalCastAt = () => _buffManager?.LastVitalCastAt ?? DateTime.MinValue;
         _combatManager.SwapBurstEnabled = () => _buffManager?.SwapBurst == true;
@@ -1811,6 +1812,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                         NoteMacroForPacer(paceSettings.IsMacroRunning);
                     }
                     NotePortalForPacer();
+                    TickStanceHold(_dashboard?.Settings?.IsMacroRunning == true);   // macro edges and resets end the manual stance hold
                 });
                 // A hold whose check throws holds nothing: the tick goes on (healing, combat).
                 if (GuardHold(TickStep.DeathHold, HoldForDeath))
@@ -2624,6 +2626,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         // A mode we didn't ask for last (the player's own toggle) ends the Magic 'too busy' episode
         // (R-20261208-193115-1a80, CombatManager.IdlePeace.cs).
         RynthCore.Plugin.Shared.ActionPacer.NoteClientMode(currentCombatMode);
+        NoteStanceForHold(currentCombatMode);   // the player's own stance change: the manual stance hold
         // BuffManager and MissileCraftingManager read CurrentCombatMode live from AC,
         // so no push is needed — they always see the truth, hot-reload-safe and event-loss-safe.
     }

@@ -231,6 +231,7 @@ internal static class ActionPacer
             _staleDrops = _latchExpiries = _burstHolds = _emergencyThroughLatch = 0;
             _healWaitAt = 0;
             _ourModeChangeMs = 0; _ourModeTarget = 0; _magicBusyAnswers = 0;
+            _lastOurModeReqMs = 0; _lastOurModeReq = 0; _lastOurItemUseMs = 0;
         }
     }
 
@@ -273,8 +274,15 @@ internal static class ActionPacer
     public static void Forget(string why)
     {
         // A death, portal or logout also ends a refusal streak: a refusal before it must not make one after it look like a long streak.
-        lock (Gate) { _cur = null; ClearBusyLocked(); _refuseSince = 0; _refuseLast = 0; _refuseCount = 0; EndMagicBusyEpisodeLocked(); }
+        lock (Gate) { _cur = null; ClearBusyLocked(); _refuseSince = 0; _refuseLast = 0; _refuseCount = 0; EndMagicBusyEpisodeLocked(); _forgets++; _lastForgetWhy = why; }
     }
+
+    private static int _forgets;
+    private static string _lastForgetWhy = "";
+    /// <summary>Forget calls so far (never reset): a watcher compares it with its own count to see one happened.</summary>
+    public static int Forgets { get { lock (Gate) return _forgets; } }
+    /// <summary>The newest Forget's reason (death, portal space, logout...).</summary>
+    public static string LastForgetWhy { get { lock (Gate) return _lastForgetWhy; } }
 
     // ── Recording what went out ──────────────────────────────────────────────
 
@@ -286,6 +294,10 @@ internal static class ActionPacer
     public static void Begin(RynthCoreHost host, PacedKind kind, uint id, string label, string who, int seqAtSend, int modeTarget = 0,
         bool onSelf = false)
     {
+        // Our own stance changes and item uses, whether pacing is on or not: a mode change the client
+        // reports that matches none of them is the player's (IsOurModeChange, the manual stance hold).
+        if (kind == PacedKind.CombatMode) lock (Gate) { _lastOurModeReqMs = NowMs(); _lastOurModeReq = modeTarget; }
+        else if (kind == PacedKind.ItemUse) lock (Gate) _lastOurItemUseMs = NowMs();
         if (!Enabled || kind == PacedKind.None) return;
         PacedAction? prev = Current(host);
         long now = NowMs();
@@ -1684,6 +1696,36 @@ internal static class ActionPacer
     public static void NoteClientMode(int mode)
     {
         lock (Gate) { if (_ourModeChangeMs != 0 && mode != _ourModeTarget) EndMagicBusyEpisodeLocked(); }
+    }
+
+    // -- Whose stance change it was (the manual stance hold, 2026-12-09) -----------------
+    // The client tells plugins the mode it reads, not who changed it. A change into the mode we last
+    // asked for, within OurModeEchoMs of the ask, is ours (the client's field, the server's echo); a
+    // change soon after one of our item uses may be the client following a wield (a melee weapon put
+    // in hand in Missile mode turns the stance to Melee). Anything else is the player's or the server's.
+
+    /// <summary>A reported change into the mode we asked for this long ago or less is ours.</summary>
+    public const long OurModeEchoMs = 5000;
+    /// <summary>A stance change this soon after our item use (a wield) may be the client's follow-up.</summary>
+    public const long OurWieldFollowMs = 3000;
+    private static long _lastOurModeReqMs;   // NowMs of our newest mode request (0 = none)
+    private static int _lastOurModeReq;      // its mode
+    private static long _lastOurItemUseMs;   // NowMs of our newest item use (0 = none)
+
+    /// <summary>True when the client's change to <paramref name="mode"/> is explained by a request or
+    /// a wield of ours (<paramref name="why"/> says which).</summary>
+    public static bool IsOurModeChange(int mode, out string why)
+    {
+        long now = NowMs();
+        lock (Gate)
+        {
+            if (_lastOurModeReqMs != 0 && mode == _lastOurModeReq && now - _lastOurModeReqMs <= OurModeEchoMs)
+            { why = $"our request {now - _lastOurModeReqMs} ms ago"; return true; }
+            if (_lastOurItemUseMs != 0 && now - _lastOurItemUseMs <= OurWieldFollowMs)
+            { why = $"our item use {now - _lastOurItemUseMs} ms ago (a wield's stance follow-up)"; return true; }
+        }
+        why = "";
+        return false;
     }
 
     /// <summary>The recovery ran (or no longer applies): later answers belong to no episode.</summary>

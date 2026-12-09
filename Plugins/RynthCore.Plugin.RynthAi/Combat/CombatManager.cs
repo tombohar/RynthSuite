@@ -4323,7 +4323,7 @@ public partial class CombatManager : IDisposable
             // !HasTargets, not an empty scan: a predicted kill still alive and in range (its death
             // unconfirmed, scan-suppressed for a moment) is fought again in a second or two, and a
             // peace swap now would be undone at once (R-20261025-183343-727b).
-            if (_settings.PeaceModeWhenIdle && CurrentCombatMode != CombatMode.NonCombat
+            if (IdlePeaceWanted && CurrentCombatMode != CombatMode.NonCombat
                 && !HasTargets && BusyCount == 0
                 && RynthClock.Now >= _navMagicWantedUntil)   // a nav recall wants Magic mode
             {
@@ -4337,10 +4337,10 @@ public partial class CombatManager : IDisposable
             if (!peaceHeld) _idlePeaceHeldLogged = false;
             // Not into peace with a monster in range behind a wall or right after a hit on us
             // (R-20261208-193115-1a80): the stance stays, ready for the fight.
-            if (!peaceHeld && _settings.PeaceModeWhenIdle && CurrentCombatMode != CombatMode.NonCombat
+            if (!peaceHeld && IdlePeaceWanted && CurrentCombatMode != CombatMode.NonCombat
                 && !HasTargets && BusyCount == 0 && RynthClock.Now >= _navMagicWantedUntil)
                 peaceHeld = IdlePeaceBlocked();
-            if (!peaceHeld && _settings.PeaceModeWhenIdle && CurrentCombatMode != CombatMode.NonCombat
+            if (!peaceHeld && IdlePeaceWanted && CurrentCombatMode != CombatMode.NonCombat
                 && !HasTargets && BusyCount == 0
                 && RynthClock.Now >= _navMagicWantedUntil)   // a nav recall wants Magic mode
             {
@@ -5502,7 +5502,7 @@ public partial class CombatManager : IDisposable
         ReleaseHeldTurn();
 
         if (mode == CombatMode.NonCombat) { _idlePeaceAttempts = 0; return; }
-        if (!_settings.PeaceModeWhenIdle || _settings.BotAction == "Buffing" || BusyCount != 0
+        if (!IdlePeaceWanted || _settings.BotAction == "Buffing" || BusyCount != 0
             || RynthClock.Now < _navMagicWantedUntil || IsCastInFlight())
             return;
         bool peaceHeld;
@@ -6543,7 +6543,7 @@ public partial class CombatManager : IDisposable
     /// </summary>
     private bool RearmStanceStep(DateTime now)
     {
-        if (_rearmStanceWanted == 0 || (_settings.PeaceModeWhenIdle && !_rearmStanceForFight) || CurrentCombatMode != CombatMode.NonCombat
+        if (_rearmStanceWanted == 0 || (IdlePeaceWanted && !_rearmStanceForFight) || CurrentCombatMode != CombatMode.NonCombat
             || (now - _rearmStanceSince).TotalMilliseconds >= RearmStanceWaitMs)
         {
             _rearmStanceWanted = 0;

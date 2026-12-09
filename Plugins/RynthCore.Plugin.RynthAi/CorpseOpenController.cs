@@ -1170,6 +1170,9 @@ public sealed partial class RynthAiPlugin
         // idle swap while looting has work (LootHoldsIdlePeace: a mode change cancels the
         // server's walk/turn to a corpse being opened), so the character looted in combat
         // stance (2026-10-09). Here no open is out yet, so the swap can't cancel anything.
+        // The player's manual stance hold ends as the looter goes to open a corpse, so the peace
+        // before this open applies as usual (2026-12-09).
+        EndStanceHoldForOpen();
         if (WantsPeaceBeforeOpen(settings, now))
             return;
 

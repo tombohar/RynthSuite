@@ -29,6 +29,17 @@ public partial class CombatManager
     /// <summary>The same skip reason is logged again after this long.</summary>
     internal const double PeaceSkipRelogMs = 30_000;
 
+    /// <summary>The manual stance hold (2026-12-09), set by RynthAiPlugin; null = never held.</summary>
+    public StanceHold? StanceHold { get; set; }
+
+    /// <summary>
+    /// Peace Mode When Idle applies now: the setting is on and the player hasn't put the character
+    /// into a combat stance themselves since the looter last went to open a corpse (StanceHold).
+    /// Every idle-peace path reads this: the idle swap, Boost Nav Priority's idle peace, the rearm
+    /// after a weapons-back swap and the Magic recovery's way back.
+    /// </summary>
+    internal bool IdlePeaceWanted => _settings.PeaceModeWhenIdle && StanceHold?.Active != true;
+
     private DateTime _lastHitTakenAt = DateTime.MinValue;   // NoteHitTaken, any monster (TargetClock)
 
     /// <summary>
@@ -124,7 +135,7 @@ public partial class CombatManager
             double waited = (now - _magicBusyPeaceSentAt).TotalMilliseconds;
             if (mode != CombatMode.NonCombat && waited < MagicBusyPeaceWaitMs) return true;   // the Peace step settles
             _magicBusyPeaceSentAt = DateTime.MinValue;
-            bool wantMagic = activeTargetId != 0 || _lockedTargetId != 0 || !_settings.PeaceModeWhenIdle;
+            bool wantMagic = activeTargetId != 0 || _lockedTargetId != 0 || !IdlePeaceWanted;
             if (mode == CombatMode.Magic)
                 _host.Log("[EquipDiag] Magic 'too busy' recovery: the client reads Magic again; done.");
             else if (wantMagic && _host.ChangeCombatModeFor(CombatMode.Magic, "Combat", "recovery: back to Magic after Peace (R-20261208-193115-1a80)"))
