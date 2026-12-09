@@ -1758,6 +1758,9 @@ public sealed partial class RynthAiPlugin
 
     internal void InspectLootRuleForItem(int itemId, bool quiet = false)
     {
+        // The automatic ones (an item selected, a container opened) are quiet; Chat Messages >
+        // Show Loot Rule off (2026-12-09) stops them. /ra lootcheck typed still answers.
+        if (quiet && !(_dashboard?.Settings.ChatLootRule ?? true)) return;
         if (_objectCache == null) { if (!quiet) ReplyFail("[RynthAi] Loot inspect: the object cache isn't ready (log in first)."); return; }
         WorldObject? item = _objectCache[itemId];
         if (item == null)

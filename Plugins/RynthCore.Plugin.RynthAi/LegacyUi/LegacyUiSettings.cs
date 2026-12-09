@@ -556,6 +556,14 @@ public sealed class LegacyUiSettings
     /// <see cref="LootByNameRadius"/> is used (a container opens, an item is picked up) while botting.</summary>
     public string LootByNames = string.Empty;
     public float LootByNameRadius = 30f;
+    /// <summary>Loot chat lines (Settings > General > Chat Messages, 2026-12-09, a request to turn
+    /// them off). ChatLootRule: the "[RynthAi] Pyreal: [Keep] Pyreal" line, which loot rule an item
+    /// you select or an item in a container you open matches (/ra lootcheck still answers when typed).
+    /// ChatLootPickups: the "[RynthAi] Looted [Keep] Pyreal" line per pickup; off, it goes to the log
+    /// and the meta engine (MetaManager.HandleChat), not chat. Both on by default, as before. The
+    /// same names as the Chat Messages switches (feature/chat-toggles).</summary>
+    public bool ChatLootRule = true;
+    public bool ChatLootPickups = true;
     public bool PeaceModeWhenIdle = true;
     /// <summary>After a heal, restam or remana spell with no monster to fight, put the last fight's
     /// weapons (main hand and off hand) back on instead of waiting for the next target.</summary>
@@ -1576,6 +1584,9 @@ public sealed class SettingsBridgePayload
     // Loot by name. Nullable: an engine that predates them doesn't send them.
     public string? LootByNames { get; set; }
     public float? LootByNameRadius { get; set; }
+    // Loot chat lines: absent (an older engine) = unchanged.
+    public bool? ChatLootRule { get; set; }
+    public bool? ChatLootPickups { get; set; }
     // Absent from an older engine's payload: must not read as off.
     public bool YieldToVTank { get; set; } = true;
     public bool EnableRaycasting { get; set; } = true;   // on unless the player turns it off (2026-11-05)

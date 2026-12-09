@@ -217,9 +217,9 @@ public sealed partial class RynthAiPlugin
             NotePerDayPickedUp(id);   // Keep # per day: it counts now
             if (DescribeLootPickup(id, _groundTargetAction, _groundTargetName, _groundTargetRule,
                     _groundTargetIsSalvage, IsStackAtSend(id), where: "ground") is { } described)
-                WriteItemInfoLine(described.Line, described.ChatType);
+                SayLooted(described.Line, described.ChatType, described: true);
             else
-                ChatLine($"[RynthAi] Looted [{_groundTargetAction}] {_groundTargetName} (ground)");
+                SayLooted($"[RynthAi] Looted [{_groundTargetAction}] {_groundTargetName} (ground)", CommandReply.OkColor, described: false);
             if (_groundTargetIsSalvage)
                 _salvageManager?.EnqueueItem(unchecked((uint)id));
             FinishGroundTarget(now, GroundFailCooldownMs);

@@ -530,6 +530,24 @@ public sealed partial class RynthAiPlugin
             _corpseCooldownUntil.Remove(id);
     }
 
+    /// <summary>
+    /// The "[RynthAi] Looted [Keep] ..." line of a pickup. Chat Messages > Show Loot Pickups off
+    /// (2026-12-09): chat doesn't get it; the log and the meta engine still do, so a meta's chat
+    /// rule on "Looted [Keep]" keeps working.
+    /// </summary>
+    private void SayLooted(string line, int chatType, bool described)
+    {
+        if (_dashboard?.Settings.ChatLootPickups ?? true)
+        {
+            if (described) WriteItemInfoLine(line, chatType);
+            else ChatLine(line);
+            return;
+        }
+        Host.Log(line);
+        try { _metaManager?.HandleChat(line, chatType); }
+        catch (Exception ex) { Host.Log($"[RynthAi] Looted line to the meta failed: {ex.Message}"); }
+    }
+
     public override void OnViewObjectContents(uint objectId)
     {
         int sid = unchecked((int)objectId);
@@ -3449,9 +3467,9 @@ public sealed partial class RynthAiPlugin
         if (_openedContainerId != 0 && _openedContainerId == _ownRecoveryCorpseId)
             NoteOwnCorpseItemRecovered(now);
         if (_currentLootItemChat is { } described)
-            WriteItemInfoLine(described.Line, described.ChatType);
+            SayLooted(described.Line, described.ChatType, described: true);
         else if (!string.IsNullOrWhiteSpace(_currentLootItemName))
-            ChatLine($"[RynthAi] Looted [{_currentLootItemActionLabel}] {_currentLootItemName}");
+            SayLooted($"[RynthAi] Looted [{_currentLootItemActionLabel}] {_currentLootItemName}", CommandReply.OkColor, described: false);
 
         if (_currentLootItemIsSalvage)
             _salvageManager?.EnqueueItem(unchecked((uint)_currentLootItemId));

@@ -1563,6 +1563,8 @@ internal sealed partial class LegacyDashboardRenderer
                 EnableGroundLoot           = s.EnableGroundLoot,
                 LootByNames                = s.LootByNames,
                 LootByNameRadius           = s.LootByNameRadius,
+                ChatLootRule               = s.ChatLootRule,
+                ChatLootPickups            = s.ChatLootPickups,
                 // Diagnostics (per PC, RynthLog)
                 DiagDebugToChat            = RynthLog.DebugToChat,
                 DiagFileLogAll             = RynthLog.FileLogAll,
@@ -1868,6 +1870,8 @@ internal sealed partial class LegacyDashboardRenderer
             s.EnableGroundLoot           = p.EnableGroundLoot;
             if (p.LootByNames is string lootNames) s.LootByNames = LootByNameList.Normalize(lootNames);
             if (p.LootByNameRadius is float lootRadius) s.LootByNameRadius = (float)Math.Clamp(lootRadius, LootByNameList.MinRadius, LootByNameList.MaxRadius);
+            if (p.ChatLootRule is bool ruleChat) s.ChatLootRule = ruleChat;   // absent = unchanged
+            if (p.ChatLootPickups is bool lootedChat) s.ChatLootPickups = lootedChat;   // absent = unchanged
             // Diagnostics: each setter rewrites diagnostics.json, so only touch what changed.
             if (p.DiagDebugToChat != RynthLog.DebugToChat) RynthLog.DebugToChat = p.DiagDebugToChat;
             if (p.DiagFileLogAll  != RynthLog.FileLogAll)  RynthLog.FileLogAll  = p.DiagFileLogAll;
@@ -2336,6 +2340,8 @@ internal sealed partial class LegacyDashboardRenderer
         dst.LootMode                 = tmp.LootMode;   // read through LootModes (an unknown value = Profile)
         dst.EnableGroundLoot         = tmp.EnableGroundLoot;
         dst.LootByNames              = LootByNameList.Normalize(tmp.LootByNames);
+        dst.ChatLootRule             = tmp.ChatLootRule;
+        dst.ChatLootPickups          = tmp.ChatLootPickups;
         dst.LootByNameRadius         = (float)Math.Clamp(tmp.LootByNameRadius > 0 ? tmp.LootByNameRadius : LootByNameList.DefaultRadius, LootByNameList.MinRadius, LootByNameList.MaxRadius);
         dst.PeaceModeWhenIdle        = tmp.PeaceModeWhenIdle;
         dst.RearmAfterVitals         = tmp.RearmAfterVitals;
