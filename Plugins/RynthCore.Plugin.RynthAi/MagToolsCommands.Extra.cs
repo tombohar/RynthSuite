@@ -464,11 +464,8 @@ public sealed partial class RynthAiPlugin
         if (rules == null || rules.Count == 0) { ReplyFail("[RynthAi] No monster rules loaded."); return; }
         string monster = string.Join(" ", parts, 2, parts.Length - 2).Trim();
 
-        var rule = rules.FirstOrDefault(r => string.Equals(r.Name, monster, StringComparison.OrdinalIgnoreCase))
-                   ?? rules.Where(r => !string.Equals(r.Name, "Default", StringComparison.OrdinalIgnoreCase)
-                                       && r.Name.Length > 0 && monster.IndexOf(r.Name, StringComparison.OrdinalIgnoreCase) >= 0)
-                           .OrderByDescending(r => r.Name.Length).FirstOrDefault()
-                   ?? rules.FirstOrDefault(r => string.Equals(r.Name, "Default", StringComparison.OrdinalIgnoreCase));
+        // The rule combat would use for that name (MonsterRuleMatch: exact, then the longest name it contains).
+        var rule = CombatManager.RuleForName(rules, monster);
         if (rule == null) { ReplyFail($"[RynthAi] No monster rule for '{monster}'."); return; }
 
         var ids = new List<int>();

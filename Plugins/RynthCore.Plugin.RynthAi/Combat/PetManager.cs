@@ -1136,9 +1136,8 @@ internal sealed class PetManager
         }
 
         // Monsters-tab rule for this monster: its pet damage (PetDamage) wins over its
-        // weapon damage type. Same name match combat uses.
-        var rule = _settings.MonsterRules.Find(r => r.Name.Length > 0 && !r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)
-                                                   && tname.IndexOf(r.Name, StringComparison.OrdinalIgnoreCase) >= 0);
+        // weapon damage type. Same name match combat uses (the most specific name wins, MonsterRuleMatch).
+        var rule = MonsterRuleMatch.Find(_settings.MonsterRules, tname, r => r.Name);
         string ruleElem = rule == null ? "" :
             (PetChoice.NormalizeElement(rule.PetDamage).Length > 0 ? rule.PetDamage : rule.DamageType);
         // No rule of its own, or one left on Auto: the Summons settings' Pet element, then the Default

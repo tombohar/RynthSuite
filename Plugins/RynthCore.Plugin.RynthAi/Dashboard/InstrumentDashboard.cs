@@ -1051,10 +1051,15 @@ internal sealed unsafe class InstrumentDashboard
         uint tier = !known ? _faint : pct >= 0.66f ? St : pct >= 0.33f ? Gold : Hp;
 
         float hh = Px(13);
+        // A weapon swap held back (the swap cap, a target switch, low health...): the sword turns gold
+        // and the line says why on hover (2026-12-08: in a crowd the wrong element stayed in hand unsaid).
+        bool held = _r.TargetIsFight && _r.WeaponHold.Length > 0;
         if (_r.TargetIsFight)
-            DrawIcon(dl, RynthIcons.Sword, new Vector2(x0, y), new Vector2(Px(11), hh), Px(11), HpText);
+            DrawIcon(dl, RynthIcons.Sword, new Vector2(x0, y), new Vector2(Px(11), hh), Px(11), held ? Gold : HpText);
         else
             DrawIcon(dl, RynthIcons.Crosshair, new Vector2(x0, y), new Vector2(Px(11), hh), Px(11), _dim);
+        if (held && ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(new Vector2(x0, y), new Vector2(x0 + w, y + hh)))
+            SafeImGui.SetTooltip("Weapon: " + _r.WeaponHold);
         ImFontPtr nf = Font(RynthUiFont.Narrow10), mono = Font(RynthUiFont.Dash10);
         string pctText = !known ? "—" : PctText((int)MathF.Round(pct * 100f));
         float pw = mono.CalcTextSizeA(mono.FontSize, float.MaxValue, 0f, pctText).X;

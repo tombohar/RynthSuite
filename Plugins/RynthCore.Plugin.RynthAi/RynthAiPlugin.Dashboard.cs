@@ -222,6 +222,7 @@ public sealed partial class RynthAiPlugin
         return r with
         {
             TargetId = f.Id, TargetLabel = f.Name, TargetHealth = f.Health, TargetIsFight = true,
+            WeaponHold = _combatManager?.WeaponHoldNote ?? "",
             TargetStamina = f.Stamina, TargetMaxStamina = f.MaxStamina, TargetMana = f.Mana, TargetMaxMana = f.MaxMana,
         };
     }

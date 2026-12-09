@@ -96,6 +96,9 @@ public partial class CombatManager
         _ammoTakenOffId = _ammoTakenOffFor = 0;
         _noAmmoNoted.Clear();
         _noAmmoSaid.Clear();
+        EndPeaceSwap();
+        _peaceSwapRestFor = 0;
+        _peaceSwapRestUntil = DateTime.MinValue;
     }
 
     /// <summary>Arrows, quarrels, darts: ValidLocations has the ammunition slot; by name when that isn't known.</summary>
@@ -385,6 +388,7 @@ public partial class CombatManager
         var lwo = _worldFilter[launcherId];
         int lt = LauncherTypeOf(lwo);
         if (lt == 0) return _ammoDequipPendingId != 0 && IsThrownWeapon(lwo);
+        if (_peaceSwapFor == launcherId) return true;                              // swapping in peace: Missile once it and its ammo are on
         if (_ammoDequipPendingId != 0) return true;                                // old ammo going into the pack
         if (_ammoFollowUpFor == launcherId && AmmoSwapInProgress) return true;     // its ammo goes on once it lands
         if (SwapTracker.PendingId == launcherId) return true;                      // its wield is in flight
@@ -505,6 +509,109 @@ public partial class CombatManager
                 EndAmmoFollowUp();
                 return false;
         }
+    }
+
+    // ── Launcher swaps through peace mode (R-20261208-144857-31e2) ────────────────────────────────
+    // A swap in a combat mode to a launcher whose ammo changes went through three or four stance
+    // animations, 4.8-7.6 s from target lock to the first shot: the old ammo into the pack (ACE drops
+    // Missile mode to peace when ammo leaves the slot), the launcher wield (ACE shuffles the stance,
+    // Missile -> Melee -> Missile), the new ammo's wield (in Missile mode the client goes to peace for
+    // it), then combat's own request back to Missile. ACE makes no stance change for any of these in
+    // peace mode (RequiresStanceSwap is false, TryShuffleStance does nothing), so such a swap now asks
+    // for peace first, puts the old ammo away, wields the launcher and its ammo there, and then makes
+    // one Missile request (the wielded branch's usual one). The old ammo still goes into the pack
+    // first: ACE refuses a launcher with ammo of another type (or of none) on, and refuses the new
+    // ammo while the old launcher is still in hand, so the new stack can't simply replace it.
+    // A swap that keeps the ammo on (same type), a thrown weapon, a launcher of unknown type, and
+    // swaps to melee weapons and casters go as before. Peace not reached after PeaceSwapMaxTries
+    // requests (or PeaceSwapGiveUpMs): the swap goes the old way for that launcher for PeaceSwapRestMin.
+    private int _peaceSwapFor, _peaceSwapTries, _peaceSwapRestFor;
+    private DateTime _peaceSwapStartedAt = DateTime.MinValue, _peaceSwapSentAt = DateTime.MinValue, _peaceSwapRestUntil = DateTime.MinValue;
+    // The last tick that asked about the swap: one not asked about for PeaceSwapStaleMs was left (the
+    // target died, combat stopped) and starts over, rather than counting its old tries and time.
+    private DateTime _peaceSwapAskedAt = DateTime.MinValue;
+    private const double PeaceSwapStaleMs = 1500;
+    /// <summary>How long one peace request may take to read before it is sent again.</summary>
+    private const double PeaceSwapResolveMs = 2500;
+    private const int PeaceSwapMaxTries = 3;
+    private const double PeaceSwapGiveUpMs = 10_000;
+    private const double PeaceSwapRestMin = 2;
+
+    private void EndPeaceSwap()
+    {
+        _peaceSwapFor = _peaceSwapTries = 0;
+        _peaceSwapStartedAt = _peaceSwapSentAt = _peaceSwapAskedAt = DateTime.MinValue;
+    }
+
+    /// <summary>
+    /// The ammunition slot must change for <paramref name="launcherId"/>: ammo on that it doesn't take
+    /// (another type, or none: <see cref="PrepareAmmoFor"/> puts it away), or none on and a stack it
+    /// can shoot in the pack. False for a thrown weapon or a launcher of unknown type.
+    /// </summary>
+    private bool AmmoChangesFor(int launcherId, out string what)
+    {
+        what = "";
+        int lt = LauncherTypeOf(_worldFilter[launcherId]);
+        if (lt == 0) return false;
+        var pack = PackAmmo();
+        var wielded = pack.FirstOrDefault(a => a.Wielded);
+        if (wielded != null)
+        {
+            if (MissileAmmo.Fits(lt, wielded.AmmoType)) return false;   // same ammo: it stays on
+            what = $"the {LabelOf(wielded)} on ('{wielded.Name}') comes off for {MissileAmmo.Label(lt)}";
+            return true;
+        }
+        if (!pack.Any(a => MissileAmmo.CanShoot(lt, a.AmmoType))) return false;
+        what = $"its {MissileAmmo.Label(lt)} go on";
+        return true;
+    }
+
+    /// <summary>
+    /// Called before combat's wield of <paramref name="launcherId"/> (not yet in hand). True while the
+    /// tick waits for peace mode first (the request sent, or held by the pacing); false to go on with
+    /// the wield as usual: already in peace (the wield then goes out from peace and the stance stays
+    /// held, <see cref="LauncherSwapHoldsStance"/>), or a swap that doesn't go through peace.
+    /// </summary>
+    private bool LauncherSwapThroughPeace(int launcherId, int inHand)
+    {
+        DateTime now = RynthClock.Now;
+        if (_peaceSwapFor != 0 && (_peaceSwapFor != launcherId || (now - _peaceSwapAskedAt).TotalMilliseconds > PeaceSwapStaleMs))
+            EndPeaceSwap();                                                       // another weapon chosen meanwhile, or a swap left earlier
+        _peaceSwapAskedAt = now;
+        int mode = CurrentCombatMode;
+        bool combatMode = mode == CombatMode.Melee || mode == CombatMode.Missile || mode == CombatMode.Magic;
+        if (_peaceSwapFor == 0)
+        {
+            if (!combatMode || !_host.HasChangeCombatMode) return false;   // no mode call: nothing to ask peace with
+            if (_peaceSwapRestFor == launcherId && now < _peaceSwapRestUntil) return false;
+            if (!AmmoChangesFor(launcherId, out string what)) return false;
+            _peaceSwapFor = launcherId;
+            _peaceSwapTries = 0;
+            _peaceSwapStartedAt = now;
+            _peaceSwapSentAt = DateTime.MinValue;
+            _host.Log($"[EquipDiag] swap: 0x{(uint)inHand:X8} '{WeaponName(inHand)}' -> 0x{(uint)launcherId:X8} '{WeaponName(launcherId)}' goes through peace mode " +
+                      $"({what}; mode {CombatModeName(mode)}): the launcher and its ammo go on in peace, then one Missile request");
+        }
+        if (!combatMode) return false;   // in peace: the wield goes out below
+
+        // Waiting here is an ammo swap, not a stall (the stall watchdog's no-ammo exemption).
+        _lastMissileNoAmmoAt = now;
+        if (_peaceSwapSentAt != DateTime.MinValue && (now - _peaceSwapSentAt).TotalMilliseconds < PeaceSwapResolveMs) return true;
+        if (_peaceSwapTries >= PeaceSwapMaxTries || (now - _peaceSwapStartedAt).TotalMilliseconds >= PeaceSwapGiveUpMs)
+        {
+            _host.Log($"[EquipDiag] swap to 0x{(uint)launcherId:X8} '{WeaponName(launcherId)}': peace mode not reached " +
+                      $"({_peaceSwapTries} request(s) in {(now - _peaceSwapStartedAt).TotalMilliseconds:0} ms, mode {CombatModeName(mode)}) — swapping in {CombatModeName(mode)} mode for {PeaceSwapRestMin:0} min");
+            _peaceSwapRestFor = launcherId;
+            _peaceSwapRestUntil = now.AddMinutes(PeaceSwapRestMin);
+            EndPeaceSwap();
+            return false;
+        }
+        // Held by the pacing (another action unanswered, the player's own cast): next tick, not a try.
+        if (!_host.ChangeCombatModeFor(CombatMode.NonCombat, "Combat", "launcher swap: peace first, its ammo changes")) return true;
+        _peaceSwapTries++;
+        _peaceSwapSentAt = now;
+        _host.Log($"[EquipDiag] swap: peace mode before 0x{(uint)launcherId:X8} '{WeaponName(launcherId)}' (mode {CombatModeName(mode)}, try {_peaceSwapTries}/{PeaceSwapMaxTries})");
+        return true;
     }
 
     /// <summary>No ammo this launcher can shoot: logged and said in chat once (until ammo is on it again).</summary>

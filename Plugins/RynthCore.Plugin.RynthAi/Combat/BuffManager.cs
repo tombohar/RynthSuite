@@ -637,7 +637,7 @@ public partial class BuffManager : IDisposable
     /// can bring it there. Not Revitalize: it costs mana itself, and trading mana for stamina and
     /// back while attacks wait could keep a caster from attacking for minutes.</summary>
     private bool StaminaAllowsStaminaToMana() => _vitals.StaminaPct > StaminaToManaFloorPct()
-        || BestPackStaminaKit() != null
+        || (BestPackStaminaKit() != null && KitSkillBlock() == null)   // no stamina kit with Healing untrained
         || (_settings.UsePotions && HasListedPotion("StaminaPotion", "Stamina"));
 
     /// <summary>
@@ -2936,6 +2936,9 @@ public partial class BuffManager : IDisposable
                 && IsUseOnSelfKit(wo)) { kit = wo; break; }   // no kit: the potion step drinks it
         if (kit == null) { kit = BestPackHealingKit(); fromPack = true; }
         if (kit == null) return VitalNo("no healing kit");
+        // Healing untrained: the server refuses every kit (R-20261208-195041-e555). Not "under Kit Min
+        // Success %", so AttemptHealChain's last resort skips it too.
+        if (KitSkillBlock() is string skillWhy) return VitalNo(skillWhy);
         if (KitRetryWait(out string kitWait)) return VitalNo(kitWait);
         // Too likely to fail on what's missing (KitMinSuccessPct): let the spell have it.
         uint missing = _vitals.MaxHealth > _vitals.CurrentHealth ? _vitals.MaxHealth - _vitals.CurrentHealth : 0;
@@ -2974,7 +2977,8 @@ public partial class BuffManager : IDisposable
     /// </summary>
     private bool AttemptStaminaKitUse() => AttemptStaminaKit(false, out _);
 
-    /// <summary><paramref name="underMinSuccess"/>: a kit was there and skipped only for Stamina Kit Min Success %;
+    /// <summary><paramref name="underMinSuccess"/>: a kit was there and skipped only for Stamina Kit Min Success %
+    /// or because Healing isn't trained (Revitalize may then swap to the wand, as for a kit under its %);
     /// <paramref name="ignoreMinSuccess"/> uses it anyway (AttemptStaminaRestore's last resort).</summary>
     private bool AttemptStaminaKit(bool ignoreMinSuccess, out bool underMinSuccess)
     {
@@ -2984,6 +2988,8 @@ public partial class BuffManager : IDisposable
         if (mode == CombatMode.Magic && !_settings.UseKitsInMagicMode) return false;
         WorldObject? kit = BestPackStaminaKit();
         if (kit == null) return false;
+        // Healing untrained: the server refuses stamina kits too (R-20261208-195041-e555).
+        if (KitSkillBlock() != null) { underMinSuccess = true; return false; }
         if (KitRetryWait(out _)) return false;
         uint missing = _vitals.MaxStamina > _vitals.CurrentStamina ? _vitals.MaxStamina - _vitals.CurrentStamina : 0;
         // Its own line (Stamina Kit Min Success %): below it Revitalize Self or a potion goes.
@@ -3151,7 +3157,7 @@ public partial class BuffManager : IDisposable
         if (_kitLandedAt == DateTime.MinValue && _host.TryGetLastUseDone(out int seq, out uint err)
             && seq != _kitSeqAtUse && err != 0)
         {
-            KitRefused($"UseDone error 0x{err:X}");
+            KitRefused($"UseDone error 0x{err:X}", err);
             return false;
         }
         NoteKitProgress();
@@ -3181,7 +3187,7 @@ public partial class BuffManager : IDisposable
     }
 
     /// <summary>The kit in flight was refused: no result line will come, so stop waiting for one.</summary>
-    private void KitRefused(string why)
+    private void KitRefused(string why, uint err = 0)
     {
         if (_kitUsedAt == DateTime.MinValue || _kitLandedAt != DateTime.MinValue) return;
         double ms = (RynthClock.Now - _kitUsedAt).TotalMilliseconds;
@@ -3189,6 +3195,7 @@ public partial class BuffManager : IDisposable
         _kitRefusedAt = RynthClock.Now;
         KitRefusals++;
         NoteKitRefusedStreak(_kitInFlightId);   // the vital wand gate stops counting a kit refused again and again
+        NoteKitRefusedSkill(err);               // 0x4FC, Healing untrained: no kit until its training changes
         _host.Log($"[RynthAi] Vitals: the {(_kitIsStamina ? "stamina" : "healing")} kit was refused {ms:0} ms after use ({why}): " +
                   $"no result will come, vitals carry on (next kit in {KitRetryAfterRefusalMs:0} ms).");
     }

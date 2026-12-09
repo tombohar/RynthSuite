@@ -148,6 +148,8 @@
   <ItemGroup>
     <!-- Install-folder resolver (env, HKCU, HKLM, default C:\Games). Read only; same file as RynthCore src\Shared. -->
     <Compile Include="..\Shared\RynthInstallPaths.cs" Link="Shared\RynthInstallPaths.cs" />
+    <!-- Which Monsters rule covers a monster (most specific wins). Same file as RynthCore src\Shared. -->
+    <Compile Include="..\Shared\MonsterRuleMatch.cs" Link="Shared\MonsterRuleMatch.cs" />
   </ItemGroup>
 
 </Project>

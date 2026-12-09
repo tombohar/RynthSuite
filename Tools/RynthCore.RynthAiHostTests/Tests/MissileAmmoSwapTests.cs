@@ -28,7 +28,7 @@ internal static class MissileAmmoSwapTests
     private const uint Player = 0x50000F01;
     private const uint Monster = 0x80001F01;
     private const uint Wcid = 515151;
-    private const uint Bow = 0x80000F01, Crossbow = 0x80000F02, Axe = 0x80000F03, Wand = 0x80000F04;
+    private const uint Bow = 0x80000F01, Crossbow = 0x80000F02, Axe = 0x80000F03, Wand = 0x80000F04, Bow2 = 0x80000F05, Sword = 0x80000F06;
     private const uint InfArrows = 0x80000F11, InfQuarrels = 0x80000F12, DeadlyQuarrels = 0x80000F13, Arrows = 0x80000F14;
     private const int MeleeSlot = 0x00100000, ShieldSlot = 0x00200000, MissileSlot = 0x00400000, AmmoSlot = 0x00800000,
                       HeldSlot = 0x01000000, TwoHandedSlot = 0x02000000;
@@ -51,6 +51,13 @@ internal static class MissileAmmoSwapTests
         r.Add("missile ammo: a launcher named for bolts is not its own ammo (no dry fire)", LauncherNotItsOwnAmmo);
         r.Add("missile crafting: a crossbow not named so, with its odd-named quarrels on, is left alone (no arrows at it)", CraftingKnowsTypes);
         r.Add("missile crafting: odd-named quarrels in the pack are wielded for that crossbow", CraftingWieldsOddNamed);
+        r.Add("missile ammo swap through peace (R-20261208-144857-31e2): bow -> crossbow in Missile mode: peace, arrows off, crossbow, quarrels, one Missile request", PeaceFirstSwap);
+        r.Add("missile ammo swap through peace: infinite arrows -> infinite quarrels (typed and of no type) go through peace too", PeaceFirstInfinite);
+        r.Add("missile ammo swap through peace: a sword in Melee mode -> crossbow goes through peace", PeaceFirstFromMelee);
+        r.Add("missile ammo swap through peace: bow -> bow with the same arrows on: no peace, the arrows stay (as before)", PeaceNotForSameAmmo);
+        r.Add("missile ammo swap through peace: thrown weapons, melee weapons and the wand: no peace step (as before)", PeaceNotForOtherSwaps);
+        r.Add("missile ammo swap through peace: a peace request the engine turns away is not a try; one the server never answers is sent again, 3 tries, then the old way", PeaceRetries);
+        r.Add("missile ammo swap through peace: a refused launcher wield and an unanswered ammo wield are retried in peace", PeaceWieldRetries);
     }
 
     // ── Pure rules ────────────────────────────────────────────────────────────
@@ -120,6 +127,30 @@ internal static class MissileAmmoSwapTests
     private sealed class Server
     {
         public double AnswerMs = 80, StanceMs = 400;
+        /// <summary>
+        /// Opt-in: the stance changes ACE and the client make around a wield in a combat mode
+        /// (R-20261208-144857-31e2). A main-hand weapon's use takes the old one off (Melee) and then
+        /// shuffles to the new one's stance (TryShuffleStance); ammo used in Missile mode goes through
+        /// peace (the client's own sequence). None of it in peace mode.
+        /// </summary>
+        public bool Shuffle;
+        /// <summary>Every combat-mode change the character went through, in order.</summary>
+        public readonly List<int> ModeTrail = new();
+        /// <summary>Requests, moves and uses in the order they went out ("mode 1", "move Arrow", "use Heavy Crossbow").</summary>
+        public readonly List<string> Events = new();
+        /// <summary>Peace requests the server drops without an answer (counted down).</summary>
+        public int IgnorePeace;
+        /// <summary>Uses of these items the server refuses (counted down per item).</summary>
+        public readonly Dictionary<uint, int> RefuseUses = new();
+        /// <summary>Uses of these items the server never answers (counted down per item).</summary>
+        public readonly Dictionary<uint, int> DropUses = new();
+
+        public void SetMode(int mode)
+        {
+            if (FakeHost.CombatModeValue == mode) return;
+            FakeHost.CombatModeValue = mode;
+            ModeTrail.Add(mode);
+        }
         /// <summary>Extra time before the server answers a use of this item (a slow server).</summary>
         public readonly Dictionary<uint, double> SlowUse = new();
         public readonly List<string> Refusals = new();
@@ -131,23 +162,26 @@ internal static class MissileAmmoSwapTests
             while (FakeHost.CombatModeRequests.Count > _modes)
             {
                 int mode = FakeHost.CombatModeRequests[_modes++];
+                Events.Add($"mode {mode}");
+                if (mode == CombatMode.NonCombat && IgnorePeace > 0) { IgnorePeace--; continue; }
                 _due.Add((now + StanceMs, () =>
                 {
                     // ACE: a launcher with nothing it can shoot can't enter Missile mode.
                     if (mode == CombatMode.Missile && !ServerCanShoot()) { Refusals.Add("Missile mode with nothing to shoot"); return; }
-                    FakeHost.CombatModeValue = mode;
+                    SetMode(mode);
                 }));
             }
             while (FakeHost.Moves.Count > _moves)
             {
                 uint id = FakeHost.Moves[_moves++].Id;
+                Events.Add($"move {FakeHost.Names[id]}");
                 _due.Add((now + AnswerMs, () =>
                 {
                     bool wasAmmo = On(id, AmmoSlot);
                     Unwield(id);
                     // ACE TryDequipObjectWithNetworking: ammo off in Missile mode drops to peace (a thrown weapon keeps Missile).
                     if (wasAmmo && FakeHost.CombatModeValue == CombatMode.Missile && !IsThrown(InSlot(MissileSlot)))
-                        FakeHost.CombatModeValue = CombatMode.NonCombat;
+                        SetMode(CombatMode.NonCombat);
                 }));
             }
             while (FakeHost.Wields.Count > _wields)
@@ -158,8 +192,14 @@ internal static class MissileAmmoSwapTests
             while (FakeHost.Uses.Count > _uses)
             {
                 uint id = FakeHost.Uses[_uses++];
+                Events.Add($"use {FakeHost.Names[id]}");
+                if (DropUses.TryGetValue(id, out int drop) && drop > 0) { DropUses[id] = drop - 1; continue; }
                 double extra = SlowUse.TryGetValue(id, out double x) ? x : 0;
-                _due.Add((now + AnswerMs * 2 + extra, () => TryWield(id, SlotOf(id), clientUse: true)));
+                _due.Add((now + AnswerMs * 2 + extra, () =>
+                {
+                    if (RefuseUses.TryGetValue(id, out int left) && left > 0) { RefuseUses[id] = left - 1; Refuse(id, $"0x{id:X8} refused (test)"); return; }
+                    TryWield(id, SlotOf(id), clientUse: true);
+                }));
             }
         }
 
@@ -171,9 +211,17 @@ internal static class MissileAmmoSwapTests
         private void TryWield(uint id, int slot, bool clientUse)
         {
             if (slot == 0) return;
+            bool fighting = FakeHost.CombatModeValue != CombatMode.NonCombat;
             // The client's own use takes off what's in the way in the hands (never the ammo: ACE's check below).
             if (clientUse && (slot & MainSlots) != 0)
-                foreach (uint other in FakeHost.Equipped.Where(kv => kv.Key != id && (kv.Value & MainSlots) != 0).Select(kv => kv.Key).ToList()) Unwield(other);
+                foreach (uint other in FakeHost.Equipped.Where(kv => kv.Key != id && (kv.Value & MainSlots) != 0).Select(kv => kv.Key).ToList())
+                {
+                    Unwield(other);
+                    if (Shuffle && fighting) SetMode(CombatMode.Melee);   // ACE RequiresStanceSwap: a hand emptied in a fight
+                }
+            // The client wields ammo in Missile mode by way of peace (the report's 4 -> 1).
+            if (Shuffle && clientUse && slot == AmmoSlot && FakeHost.CombatModeValue == CombatMode.Missile)
+                SetMode(CombatMode.NonCombat);
             if (clientUse && slot == AmmoSlot && InSlot(AmmoSlot) is uint old && old != 0 && old != id)
                 Unwield(old);
             if (slot == MissileSlot && IsLauncher(id))
@@ -191,6 +239,9 @@ internal static class MissileAmmoSwapTests
             if ((slot & MainSlots) != 0 && FakeHost.Equipped.Any(kv => kv.Key != id && (kv.Value & MainSlots) != 0))
             { Refuse(id, $"0x{id:X8} with the main hand full"); return; }
             Wield(id, slot);
+            // ACE TryShuffleStance: a weapon wielded in a fight puts the character in its stance.
+            if (Shuffle && (slot & MainSlots) != 0 && FakeHost.CombatModeValue != CombatMode.NonCombat)
+                SetMode(slot == MissileSlot ? CombatMode.Missile : slot == HeldSlot ? CombatMode.Magic : CombatMode.Melee);
         }
 
         private void Refuse(uint id, string why)
@@ -243,7 +294,7 @@ internal static class MissileAmmoSwapTests
             S = new LegacyUiSettings { IsMacroRunning = true, FastWeaponSwap = fastSwap, PeaceModeWhenIdle = false, WieldUnlistedWandWhenNoneListed = false };
             S.ItemRules = listed.Select(i => new ItemRule { Id = I(i), Name = FakeHost.Names[i], Element = "", ElementSource = "", Action = "Weapon" }).ToList();
             var host = FakeHost.Create(Player);
-            var ids = new[] { Bow, Crossbow, Axe, Wand, InfArrows, InfQuarrels, DeadlyQuarrels, Arrows }.Where(FakeHost.Names.ContainsKey).ToList();
+            var ids = new[] { Bow, Crossbow, Axe, Wand, Bow2, Sword, InfArrows, InfQuarrels, DeadlyQuarrels, Arrows }.Where(FakeHost.Names.ContainsKey).ToList();
             var cache = FakeHost.MakeCache(host, Player, ids);
             C = new CombatManager(host, S, cache);
             C.SetPlayerId(Player);
@@ -602,6 +653,292 @@ internal static class MissileAmmoSwapTests
         sim.Wants(Crossbow);
         sim.Run(1500);
         Check.Eq(sim.DryReady, 0, "no shot");
+    }
+
+    // ── Launcher swaps through peace mode (R-20261208-144857-31e2) ────────────
+
+    // A swap to a launcher whose ammo changes, in a combat mode, went through 3-4 stance animations
+    // (ammo off in Missile mode, ACE's launcher stance shuffle, the client's peace step for the new
+    // ammo, then Missile again). Now: peace first, the ammo and the launcher change there, one Missile
+    // request. The simulated server here makes those stance changes (Server.Shuffle).
+
+    private static void PlainArrowsAndQuarrels()
+    {
+        Sim.Item(Arrows, "Arrow", 0x100, AmmoSlot, ammoType: 1, stack: 100, maxStack: 250);
+        Sim.Item(DeadlyQuarrels, "Deadly Quarrel", 0x100, AmmoSlot, ammoType: 2, stack: 80, maxStack: 250);
+    }
+
+    private static string Trail(Sim sim) => string.Join(",", sim.Sv.ModeTrail);
+    private static string Events(Sim sim) => string.Join(" | ", sim.Sv.Events);
+
+    private static void PeaceFirstSwap()
+    {
+        using var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Crossbow });
+        sim.Sv.Shuffle = true;
+        sim.Wants(Crossbow);
+
+        double start = sim.SimMs;
+        Check.True(sim.RunUntilShooting(4000), "shooting with the crossbow:" + sim.Why());
+        double took = sim.SimMs - start;
+        Check.True(On(Crossbow, MissileSlot) && On(DeadlyQuarrels, AmmoSlot) && !On(Arrows, AmmoSlot), "the crossbow and its quarrels on, the arrows off");
+        Check.True(sim.Sv.Events.SequenceEqual(new[] { "mode 1", "move Arrow", "use Heavy Crossbow", "use Deadly Quarrel", "mode 4" }),
+            "peace, the arrows into the pack, the crossbow, its quarrels, then Missile: " + Events(sim));
+        Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "two stance changes, Missile -> peace -> Missile (was 3-4): " + Trail(sim));
+        Check.Eq(FakeHost.CombatModeRequests.Count(m => m == CombatMode.Missile), 1, "one Missile request");
+        Check.Eq(sim.Sv.Refusals.Count, 0, "nothing refused: " + string.Join("; ", sim.Sv.Refusals));
+        Check.Eq(sim.DryReady, 0, "no dry fire");
+        Check.True(took < 3000, $"shooting {took:0} ms after the swap began (under 3 s)");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("[EquipDiag]") && l.Contains("goes through peace mode") && l.Contains("Heavy Crossbow")), "the log says the swap goes through peace mode");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("swap (in peace)") && l.Contains("try 1/")), "the launcher's wield is logged as the swap, in peace");
+        Check.False(FakeHost.Logs.Any(l => l.Contains("peace mode not reached")), "peace reached on the first request");
+        Check.False(sim.C.AmmoSwapInProgress, "crafting may run again");
+        Check.Eq(sim.Gate.HeldBy, "", "the swap gate is free");
+
+        // The report's swaps with no "arrows -> pack" line: no ammo on the bow (it ran out), so nothing
+        // dropped the stance first. The old way went Missile -> Melee -> Missile (the launcher), then
+        // peace -> Missile (the quarrels); now peace once, then Missile.
+        using var dry = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+        }, new[] { Bow, Crossbow });
+        dry.Sv.Shuffle = true;
+        dry.Wants(Crossbow);
+        Check.True(dry.RunUntilShooting(4000), "no ammo on: shooting with the crossbow:" + dry.Why());
+        Check.True(dry.Sv.Events.SequenceEqual(new[] { "mode 1", "use Heavy Crossbow", "use Deadly Quarrel", "mode 4" }),
+            "no ammo on: peace, the crossbow, its quarrels, then Missile: " + Events(dry));
+        Check.True(dry.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "no ammo on: Missile -> peace -> Missile (was 4 changes): " + Trail(dry));
+        Check.Eq(dry.DryReady, 0, "no ammo on: no dry fire");
+    }
+
+    private static void PeaceFirstInfinite()
+    {
+        using (var sim = new Sim(() =>
+        {
+            CustomInfinite();
+            Wield(Bow, MissileSlot);
+            Wield(InfArrows, AmmoSlot);
+        }, new[] { Bow, Crossbow }))
+        {
+            sim.Sv.Shuffle = true;
+            sim.Wants(Crossbow);
+            Check.True(sim.RunUntilShooting(4000), "typed: shooting with the crossbow:" + sim.Why());
+            Check.True(On(InfQuarrels, AmmoSlot), "typed: the infinite quarrels on");
+            Check.Eq(sim.Sv.Events.FirstOrDefault(), "mode 1", "typed: peace first: " + Events(sim));
+            Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "typed: Missile -> peace -> Missile: " + Trail(sim));
+            Check.Eq(sim.DryReady, 0, "typed: no dry fire");
+        }
+
+        using (var sim = new Sim(() =>
+        {
+            Sim.Item(InfArrows, "Sylvan Volley", 0x100, AmmoSlot);
+            Sim.Item(InfQuarrels, "Quiver of Echoes", 0x100, AmmoSlot);
+            Wield(Bow, MissileSlot);
+            Wield(InfArrows, AmmoSlot);
+        }, new[] { Bow, Crossbow }))
+        {
+            sim.Sv.Shuffle = true;
+            sim.Wants(Crossbow);
+            Check.True(sim.RunUntilShooting(4000), "no type: shooting with the crossbow:" + sim.Why());
+            Check.True(On(InfQuarrels, AmmoSlot), "no type: the other one went on");
+            Check.True(FakeHost.Moves.Any(m => m.Id == InfArrows), "no type: the bow's ammo came off first");
+            Check.Eq(sim.Sv.Events.FirstOrDefault(), "mode 1", "no type: peace first: " + Events(sim));
+            Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "no type: Missile -> peace -> Missile: " + Trail(sim));
+            Check.Eq(sim.Sv.Refusals.Count, 0, "no type: nothing refused: " + string.Join("; ", sim.Sv.Refusals));
+        }
+    }
+
+    private static void PeaceFirstFromMelee()
+    {
+        using var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Sim.Item(Sword, "Long Sword", 0x1, MeleeSlot);
+            Wield(Sword, MeleeSlot);
+        }, new[] { Sword, Crossbow }, mode: CombatMode.Melee);
+        sim.Sv.Shuffle = true;
+        sim.Wants(Crossbow);
+
+        Check.True(sim.RunUntilShooting(4000), "shooting with the crossbow:" + sim.Why());
+        Check.True(On(DeadlyQuarrels, AmmoSlot), "its quarrels on");
+        Check.True(sim.Sv.Events.SequenceEqual(new[] { "mode 1", "use Heavy Crossbow", "use Deadly Quarrel", "mode 4" }),
+            "peace, the crossbow, its quarrels, then Missile: " + Events(sim));
+        Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "Melee -> peace -> Missile: " + Trail(sim));
+        Check.Eq(sim.DryReady, 0, "no dry fire");
+    }
+
+    private static void PeaceNotForSameAmmo()
+    {
+        using var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Sim.Item(Bow2, "Yew Longbow", 0x100, MissileSlot, ammoType: 1);
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Bow2 });
+        sim.Sv.Shuffle = true;
+        sim.Wants(Bow2);
+
+        Check.True(RunUntil(sim, () => On(Bow2, MissileSlot), 4000), "the other bow goes on:" + sim.Why());
+        Check.True(sim.RunUntilShooting(3000), "and shoots:" + sim.Why());
+        Check.False(FakeHost.CombatModeRequests.Contains(CombatMode.NonCombat), "no peace request: " + Events(sim));
+        Check.Eq(FakeHost.Moves.Count, 0, "the arrows stay on");
+        Check.True(On(Arrows, AmmoSlot), "the same arrows");
+        Check.False(FakeHost.Logs.Any(l => l.Contains("goes through peace mode")), "no peace step logged");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("[EquipDiag] swap: ") && l.Contains("Yew Longbow")), "the swap as before");
+        Check.Eq(sim.DryReady, 0, "no dry fire");
+    }
+
+    private static void PeaceNotForOtherSwaps()
+    {
+        // A thrown weapon (its own ammo): the arrows go into the pack, as before.
+        using (var sim = new Sim(() =>
+        {
+            Sim.Item(Arrows, "Arrow", 0x100, AmmoSlot, ammoType: 1, stack: 100, maxStack: 250);
+            Sim.Item(Axe, "Throwing Axe", 0x100, MissileSlot, stack: 30, maxStack: 50);
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Axe }))
+        {
+            sim.Wants(Axe);
+            Check.True(sim.RunUntilShooting(5000), "thrown: throwing with the axe:" + sim.Why());
+            Check.False(FakeHost.CombatModeRequests.Contains(CombatMode.NonCombat), "thrown: no peace request: " + Events(sim));
+            Check.False(FakeHost.Logs.Any(l => l.Contains("goes through peace mode")), "thrown: no peace step");
+        }
+
+        // A melee weapon from the bow.
+        using (var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Sim.Item(Sword, "Long Sword", 0x1, MeleeSlot);
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Sword }))
+        {
+            sim.Wants(Sword);
+            Check.True(RunUntil(sim, () => On(Sword, MeleeSlot) && FakeHost.CombatModeValue == CombatMode.Melee, 5000), "melee: the sword on, Melee mode:" + sim.Why());
+            Check.False(FakeHost.CombatModeRequests.Contains(CombatMode.NonCombat), "melee: no peace request: " + Events(sim));
+            Check.False(FakeHost.Logs.Any(l => l.Contains("goes through peace mode")), "melee: no peace step");
+        }
+
+        // The wand from the bow (Fast Weapon Swap off: combat's own wand path).
+        using (var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Wand }, fastSwap: false))
+        {
+            sim.Wants(Wand);
+            sim.Run(4000);
+            Check.True(On(Wand, HeldSlot), "wand: the wand on:" + sim.Why());
+            Check.False(FakeHost.Logs.Any(l => l.Contains("goes through peace mode")), "wand: no peace step");
+        }
+    }
+
+    private static void PeaceRetries()
+    {
+        // The engine turns the peace request away (around a teleport): not a try, asked again.
+        using (var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Crossbow }))
+        {
+            sim.Sv.Shuffle = true;
+            sim.Wants(Crossbow);
+            FakeHost.CombatModeRefuse = true;
+            sim.Run(1000);
+            Check.True(FakeHost.CombatModeRefusals > 0, "the engine turned the peace request away");
+            Check.Eq(FakeHost.Moves.Count + FakeHost.Uses.Count, 0, "nothing moved or wielded meanwhile");
+            FakeHost.CombatModeRefuse = false;
+            Check.True(sim.RunUntilShooting(4000), "engine: shooting once it takes the request:" + sim.Why());
+            Check.Eq(FakeHost.CombatModeRequests.Count(m => m == CombatMode.NonCombat), 1, "engine: one peace request reached the server");
+            Check.True(FakeHost.Logs.Any(l => l.Contains("peace mode before") && l.Contains("try 1/3")), "engine: counted as try 1");
+            Check.False(FakeHost.Logs.Any(l => l.Contains("peace mode before") && l.Contains("try 2/3")), "engine: the refusals were not tries");
+            Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "engine: Missile -> peace -> Missile: " + Trail(sim));
+        }
+
+        // The server drops the first peace request: sent again after PeaceSwapResolveMs.
+        using (var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Crossbow }))
+        {
+            sim.Sv.Shuffle = true;
+            sim.Sv.IgnorePeace = 1;
+            sim.Wants(Crossbow);
+            Check.True(sim.RunUntilShooting(6000), "dropped once: shooting:" + sim.Why());
+            Check.Eq(FakeHost.CombatModeRequests.Count(m => m == CombatMode.NonCombat), 2, "dropped once: a second peace request: " + Events(sim));
+            Check.True(FakeHost.Logs.Any(l => l.Contains("peace mode before") && l.Contains("try 2/3")), "dropped once: try 2 logged");
+            Check.Eq(FakeHost.Moves.Count, 1, "dropped once: the arrows moved only once, in peace");
+            Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "dropped once: Missile -> peace -> Missile: " + Trail(sim));
+        }
+
+        // Never answered: 3 tries, then the swap goes the old way (in Missile mode) and still lands.
+        using (var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Crossbow }))
+        {
+            sim.Sv.IgnorePeace = 3;
+            sim.Wants(Crossbow);
+            Check.True(sim.RunUntilShooting(15_000), "never answered: still shooting with the crossbow:" + sim.Why());
+            Check.Eq(FakeHost.CombatModeRequests.Count(m => m == CombatMode.NonCombat), 3, "never answered: three peace requests: " + Events(sim));
+            Check.True(FakeHost.Logs.Any(l => l.Contains("peace mode not reached")), "never answered: the give-up is logged");
+            Check.True(On(Crossbow, MissileSlot) && On(DeadlyQuarrels, AmmoSlot), "never answered: the crossbow and its quarrels on");
+            Check.Eq(sim.DryReady, 0, "never answered: no dry fire");
+        }
+    }
+
+    private static void PeaceWieldRetries()
+    {
+        // The server refuses the crossbow's first wield in peace: tried again, still in peace.
+        using (var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Crossbow }))
+        {
+            sim.Sv.Shuffle = true;
+            sim.Sv.RefuseUses[Crossbow] = 1;
+            sim.Wants(Crossbow);
+            Check.True(sim.RunUntilShooting(10_000), "launcher refused once: shooting:" + sim.Why());
+            Check.Eq(FakeHost.Uses.Count(u => u == Crossbow), 2, "launcher refused once: wielded twice");
+            Check.True(FakeHost.Logs.Any(l => l.Contains("swap (in peace)") && l.Contains("try 2/")), "launcher refused once: try 2 in peace");
+            Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "launcher refused once: Missile -> peace -> Missile: " + Trail(sim));
+            Check.Eq(sim.DryReady, 0, "launcher refused once: no dry fire");
+        }
+
+        // The quarrels' first wield never gets an answer: tried again, still in peace.
+        using (var sim = new Sim(() =>
+        {
+            PlainArrowsAndQuarrels();
+            Wield(Bow, MissileSlot);
+            Wield(Arrows, AmmoSlot);
+        }, new[] { Bow, Crossbow }))
+        {
+            sim.Sv.Shuffle = true;
+            sim.Sv.DropUses[DeadlyQuarrels] = 1;
+            sim.C.AmmoTracker.ResolveMs = 1500;
+            sim.Wants(Crossbow);
+            Check.True(sim.RunUntilShooting(10_000), "ammo unanswered: shooting:" + sim.Why());
+            Check.Eq(FakeHost.Uses.Count(u => u == DeadlyQuarrels), 2, "ammo unanswered: wielded twice");
+            Check.True(sim.Sv.ModeTrail.SequenceEqual(new[] { CombatMode.NonCombat, CombatMode.Missile }), "ammo unanswered: Missile -> peace -> Missile: " + Trail(sim));
+            Check.Eq(FakeHost.CombatModeRequests.Count(m => m == CombatMode.Missile), 1, "ammo unanswered: one Missile request");
+            Check.Eq(sim.DryReady, 0, "ammo unanswered: no dry fire");
+        }
     }
 
     // ── Ammo crafting ─────────────────────────────────────────────────────────

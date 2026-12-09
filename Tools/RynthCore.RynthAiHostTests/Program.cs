@@ -112,6 +112,7 @@ internal static class Program
         SpellCatalogTests.Register(runner);
         CombatMathTests.Register(runner);
         WeaponTests.Register(runner);
+        RuleMatchTests.Register(runner);
         RadarSnapshotTests.Register(runner);
         AmmoTests.Register(runner);
         MissileAmmoSwapTests.Register(runner);
@@ -141,8 +142,10 @@ internal static class Program
         VanishedItemTests.Register(runner);
         KitUsedUpTests.Register(runner);
         VitalWandGateTests.Register(runner);
+        KitSkillTests.Register(runner);   // R-20261208-195041-e555: no kit with Healing untrained
         OwnCorpseTests.Register(runner);
         UseRefusalTests.Register(runner);
+        IdlePeaceDangerTests.Register(runner);
         CorpseKillerTests.Register(runner);
         VitalsTests.Register(runner);
         HandCastTests.Register(runner);
@@ -240,6 +243,7 @@ internal static class Program
         SkCombatAddonTests.Register(runner);
         DirtyFightingRotationTests.Register(runner);
         DoorTests.Register(runner);
+        DoorLosTests.Register(runner);
         ServerPolicyTests.Register(runner);
         PatrolModeTests.Register(runner);
         BlankLoadTests.Register(runner);

@@ -818,6 +818,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _combatManager.SetWeaponSwapGate(_weaponSwapGate);
         _combatManager.Vitals = _vitals;   // the script hook's request carries the player's vitals
         _combatManager.HoldIdlePeace = LootHoldsIdlePeace;
+        _combatManager.OursInFlight = LootActionInFlight;   // the Magic 'too busy' recovery waits for it
         _combatManager.LastVitalCastAt = () => _buffManager?.LastVitalCastAt ?? DateTime.MinValue;
         _combatManager.SwapBurstEnabled = () => _buffManager?.SwapBurst == true;
         _combatManager.LastModeChangeAt = () => _buffManager?.LastModeChangeAt ?? DateTime.MinValue;
@@ -2620,6 +2621,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     public override void OnCombatModeChange(int currentCombatMode, int previousCombatMode)
     {
         _currentCombatMode = currentCombatMode;
+        // A mode we didn't ask for last (the player's own toggle) ends the Magic 'too busy' episode
+        // (R-20261208-193115-1a80, CombatManager.IdlePeace.cs).
+        RynthCore.Plugin.Shared.ActionPacer.NoteClientMode(currentCombatMode);
         // BuffManager and MissileCraftingManager read CurrentCombatMode live from AC,
         // so no push is needed — they always see the truth, hot-reload-safe and event-loss-safe.
     }

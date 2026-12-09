@@ -21,7 +21,8 @@ internal sealed record WeaponCandidate(int Id, string Name, int Kind, string Ele
 /// pick or Monsters rule weapon (step 1), or the wand of its Monsters rule's damage type (step 4).
 /// Not a weakness, slayer or DEFAULT row pick. The swap tracker's window cap lets such a weapon in
 /// for a new target (R-20261107-141028-b33e, WeaponSwapTracker).</param>
-internal readonly record struct WeaponPlan(int WeaponId, string Element, string Source, bool ForThisMonster = false);
+/// <param name="Slayer">The weapon was chosen as a slayer of the monster (step 2).</param>
+internal readonly record struct WeaponPlan(int WeaponId, string Element, string Source, bool ForThisMonster = false, bool Slayer = false);
 
 /// <summary>The kind of damage a character prefers to fight with (a Monsters rule's PreferredDamage).</summary>
 internal enum DamageStyle { Auto, Melee, Missile, War, Void }
@@ -85,8 +86,15 @@ internal static class DamageStyles
 ///      is the wand's own, else a melee/missile weapon's own, else the rule's, else the
 ///      weakest the character can cast. Creature type unknown: no slayer step.
 ///      A slayer of another kind (a melee slayer for a mage) is not a candidate.
+///      Slayer Must Match Element (opt-in, 2026-12-08): only a slayer of the wanted element (the
+///      rule's, else for Auto the weakest group a weapon in the pool has) is taken; none of that
+///      element goes on to the element steps. A slayer of another element is still used when no
+///      weapon of the wanted element exists at all (a slayer beats keeping what's in hand). Such a
+///      slayer counts as the player's pick for this monster (ForThisMonster: past the swap cap).
 ///   3. The Damage tab DEFAULT row's weapon (listed only), else the Monsters tab Default row's:
-///      above the element steps, below a slayer.
+///      above the element steps, below a slayer. Not above the monster's OWN Monsters rule damage
+///      type (2026-12-08, ruleIsOwn): a listed weapon of that element wins over a DEFAULT weapon
+///      (step 4 first); with none of it, the DEFAULT weapon still comes before step 4's fallback.
 ///   4. A Monsters rule damage type (not Auto) is the element; wield the listed weapon of that
 ///      element (a matching rending first, then the one in hand, then list order).
 ///   Whatever is chosen, a wand casts its own element when it has one (owner's rule,
@@ -139,10 +147,12 @@ internal static class WeaponPlanner
         int creatureType = 0,
         bool fixedIsDefault = false,
         double minSwapGain = 0,
-        string? preferredDamage = null)
+        string? preferredDamage = null,
+        bool ruleIsOwn = false,
+        bool slayerMatchesElement = false)
     {
         var plan = ChooseCore(listed, ruleElement, weak, canCast, fixedWeaponId, fixedSource, learnedBestId, creatureType,
-            fixedIsDefault, minSwapGain, DamageStyles.Parse(preferredDamage), out var applied);
+            fixedIsDefault, minSwapGain, DamageStyles.Parse(preferredDamage), ruleIsOwn, slayerMatchesElement, out var applied);
         return applied == DamageStyle.Auto ? plan : plan with { Source = plan.Source + ", prefers " + DamageStyles.Name(applied) };
     }
 
@@ -158,6 +168,8 @@ internal static class WeaponPlanner
         bool fixedIsDefault,
         double minSwapGain,
         DamageStyle style,
+        bool ruleIsOwn,
+        bool slayerMatchesElement,
         out DamageStyle applied)
     {
         applied = DamageStyle.Auto;
@@ -204,15 +216,27 @@ internal static class WeaponPlanner
         // 2. A slayer of this monster's creature type.
         if (creatureType > 0)
         {
-            var s = BestSlayer(pool, creatureType, rule, weak, canCast);
+            // Slayer Must Match Element: the elements a slayer must have (null = any slayer will do:
+            // the setting is off, nothing is wanted, or no weapon of the wanted element exists).
+            HashSet<string>? want = slayerMatchesElement ? WantedElements(pool, listed, rule, styled, weak, canCast) : null;
+            var s = BestSlayer(pool, creatureType, rule, weak, canCast, want);
             if (s != null)
             {
                 string elem = WandElement(s, canCast)
                     ?? (s.Kind != CombatMode.Magic && s.Element.Length > 0 ? s.Element
                         : ruleSet ? rule
                         : WeakestCastable(weak, canCast, s) ?? ElementOrFallback(s, canCast));
-                return new WeaponPlan(s.Id, elem, SlayerSource(creatureType, s.SlayerBonus));
+                return new WeaponPlan(s.Id, elem, SlayerSource(creatureType, s.SlayerBonus),
+                    ForThisMonster: slayerMatchesElement, Slayer: true);
             }
+        }
+
+        // The monster's own Monsters rule damage type before a DEFAULT weapon (2026-12-08): the
+        // DEFAULT row is every monster's, the rule's element a choice for this one.
+        if (ruleSet && ruleIsOwn && fixedPick != null)
+        {
+            var own = BestOf(pool, rule, null) ?? (styled ? null : BestOf(listed, rule, null));
+            if (own != null) return new WeaponPlan(own.Id, rule, "Monsters rule " + rule, ForThisMonster: true);
         }
 
         // 3. The Damage tab DEFAULT row's weapon, else the Monsters Default row's:
@@ -371,10 +395,10 @@ internal static class WeaponPlanner
     /// rending, then the one in hand, then list order. Null when none matches.
     /// </summary>
     private static WeaponCandidate? BestSlayer(List<WeaponCandidate> pool, int creatureType, string rule,
-        CreatureWeakness.Ranking? weak, Func<string, bool> canCast)
+        CreatureWeakness.Ranking? weak, Func<string, bool> canCast, HashSet<string>? want = null)
     {
         double top = 0;
-        foreach (var c in pool) if (Slays(c, creatureType) && RankBonus(c) > top) top = RankBonus(c);
+        foreach (var c in pool) if (Slays(c, creatureType) && Wanted(c, want) && RankBonus(c) > top) top = RankBonus(c);
         if (top <= 0) return null;
 
         List<List<string>>? groups = rule.Length == 0 && weak != null && weak.Order.Count > 0 ? TieGroups(weak) : null;
@@ -383,7 +407,7 @@ internal static class WeaponPlanner
         for (int i = 0; i < pool.Count; i++)
         {
             var c = pool[i];
-            if (!Slays(c, creatureType) || RankBonus(c) < top - TieEpsilon) continue;
+            if (!Slays(c, creatureType) || !Wanted(c, want) || RankBonus(c) < top - TieEpsilon) continue;
             int elemRank = 0;
             if (rule.Length > 0) elemRank = c.Element == rule ? 0 : 1;
             else if (groups != null)
@@ -400,6 +424,33 @@ internal static class WeaponPlanner
             if (rank < bestRank) { bestRank = rank; best = c; }
         }
         return best;
+    }
+
+    /// <summary>A slayer passes the Slayer Must Match Element filter: no filter, or its element is wanted.</summary>
+    private static bool Wanted(WeaponCandidate c, HashSet<string>? want) => want == null || want.Contains(c.Element);
+
+    /// <summary>
+    /// Slayer Must Match Element: the elements a slayer must have to be taken, or null when any slayer
+    /// will do. The rule's element when it is set and a weapon of it can be wielded (step 4 would find
+    /// one: the pool, else, unstyled, the whole list); for Auto with a known weakness, the weakest tie
+    /// group a weapon in the pool has (a caster only for elements the character can cast), as step 5
+    /// walks it. Null when the rule's element has no weapon, the weakness is unknown, or no weapon has
+    /// any element of it: then a slayer of any element beats keeping what's in hand.
+    /// </summary>
+    public static HashSet<string>? WantedElements(IReadOnlyList<WeaponCandidate> pool, IReadOnlyList<WeaponCandidate> listed,
+        string rule, bool styled, CreatureWeakness.Ranking? weak, Func<string, bool> canCast)
+    {
+        if (rule.Length > 0)
+        {
+            bool has = BestOf(pool, rule, null) != null || (!styled && BestOf(listed, rule, null) != null);
+            return has ? new HashSet<string>(StringComparer.Ordinal) { rule } : null;
+        }
+        if (weak == null || weak.Order.Count == 0) return null;
+        foreach (var group in TieGroups(weak))
+            foreach (var c in pool)
+                if (c.Element.Length > 0 && group.Contains(c.Element) && (c.Kind != CombatMode.Magic || canCast(c.Element)))
+                    return new HashSet<string>(group, StringComparer.Ordinal);
+        return null;
     }
 
     /// <summary>A Damage tab weapon: the wand's own element, else the rule's, else its own / the weakest castable.</summary>

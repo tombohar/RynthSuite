@@ -438,6 +438,9 @@ public partial class CombatManager : IDisposable
     private DateTime _pendingJudgeCastAt = DateTime.MinValue;
     private int _pendingJudgeTargetId = 0;
     private bool _damageSincePendingCast;
+    // A "<name> resists your spell" in the window whose name another monster nearby shares: it may be
+    // a late bolt at that other one, so the cast is neither a hit nor a miss (NoteAttackReachedFromChat).
+    private bool _ambiguousReachSincePendingCast;
     private DateTime _targetLockedAt     = DateTime.MinValue;
     // The current lock replaced another live target (a switch), not a lock after a kill or drop.
     private bool     _lockWasSwitch;
@@ -1085,6 +1088,7 @@ public partial class CombatManager : IDisposable
             foreach (string k in _hitTakenPruneScratch) _hitTakenAt.Remove(k);
         }
         _hitTakenAt[name] = now;
+        _lastHitTakenAt = now;   // any monster: the swap to peace waits (PeaceBlockedBy)
     }
     private readonly List<string> _hitTakenPruneScratch = new();
 
@@ -1307,6 +1311,7 @@ public partial class CombatManager : IDisposable
         _passedOver.Clear();
         _beyondRange.Clear();
         _nearbyNoLos = 0;
+        BeginDoorScan();   // closed doors on the line (CombatManager.Doors.cs), read when first needed
         int scanTotal = 0, scanRing = 0;   // D2 telemetry, published after the loop
         int playerId = (int)_playerId;
         if (playerId == 0) return;
@@ -1535,6 +1540,24 @@ public partial class CombatManager : IDisposable
                 if (isEngaged) _engagedLosBlockedAt = RynthClock.Now;
                 if (notePassed) NotePassedOver(wo.Id, dist, PassedOverLos);
                 continue;
+            }
+
+            // A closed door between (R-20261208-184141-bf95, R-20261208-184431-5b12): the raycast above sees only
+            // the dungeon's dat walls, where a doorway is an opening, so a monster behind a closed gate passed and
+            // was cast at, the bolts hitting the gate. Left out like one across a building's wall: not counted as
+            // out of sight, so the patrol isn't held and walks on (opening the doors on its path). Melee within
+            // reach through walls (the setting above) is left as it was. CombatManager.Doors.cs.
+            if (hasPlayerPos
+                && !(_settings.MeleeThroughWalls && dist <= MeleeIgnoresLosWithin && MeleeIsTheAttackOn(wo, attackType)))
+            {
+                if (ClosedDoorBetween(meCell, meX, meY, meZ, wo.Id, Math.Max(maxDist, DisengageDistance) + DoorLineLateralM, out uint doorId))
+                {
+                    if (isEngaged) _engagedDoorBlockedAt = RynthClock.Now;
+                    if (notePassed) NotePassedOver(wo.Id, dist, PassedOverClosedDoor);
+                    LogDoorSkip(wo, doorId, dist, isEngaged);
+                    continue;
+                }
+                ClearDoorSkip(wo.Id);
             }
 
             double angle = 180.0;
@@ -2816,10 +2839,35 @@ public partial class CombatManager : IDisposable
         if (who.Length == 0) return;
         NoteMissOnPredicted(who, resisted ? "resisted" : "evaded");   // a predicted kill that lives (R-20261127-144058-8cb2)
 
+        // A resist is matched by name only. With another monster of that name nearby (a hive of "Olthoi
+        // Worker"s, R-20261208-184141-bf95) it may be a late bolt at the other one, so it neither clears the
+        // no-damage streak nor counts as a hit: the cast is left unjudged. Evades are unchanged.
+        bool ambiguous = resisted && OtherMonsterNamed(who, _pendingJudgeTargetId, _lastAttackedTargetId);
         if (_pendingJudgeCastAt != DateTime.MinValue && NameIs(_pendingJudgeTargetId, who))
-            _damageSincePendingCast = true;
-        if (NameIs(_lastAttackedTargetId, who))
+        {
+            if (ambiguous) _ambiguousReachSincePendingCast = true;
+            else _damageSincePendingCast = true;
+        }
+        if (!ambiguous && NameIs(_lastAttackedTargetId, who))
             _consecutiveCastMisses = 0;
+    }
+
+    /// <summary>Another live monster than <paramref name="a"/> and <paramref name="b"/> named <paramref name="name"/>
+    /// within reach of a fight (Monster Range, or the disengage distance when larger).</summary>
+    private bool OtherMonsterNamed(string name, int a, int b)
+    {
+        int me = (int)_playerId;
+        if (me == 0) return false;
+        double reach = Math.Max(_settings.MonsterRange, DisengageDistance);
+        foreach (var wo in _worldFilter.GetLandscape())
+        {
+            if (wo.Id == a || wo.Id == b || wo.Id == me) continue;
+            if ((int)wo.ObjectClass != (int)AcObjectClass.Monster) continue;
+            if (!string.Equals(wo.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (_worldFilter.GetHealthRatio(wo.Id) == 0f) continue;
+            if (_worldFilter.Distance(me, wo.Id) <= reach) return true;
+        }
+        return false;
     }
 
     private bool NameIs(int id, string name)
@@ -3022,9 +3070,12 @@ public partial class CombatManager : IDisposable
 
         int tid  = _pendingJudgeTargetId;
         bool hit = _damageSincePendingCast;
+        bool ambiguousReach = _ambiguousReachSincePendingCast;
         _pendingJudgeCastAt = DateTime.MinValue;
 
         if (hit) { _consecutiveCastMisses = 0; _magicMissesSinceHit = 0; return; }
+        // Only a resist that may have been another same-named monster's: neither a hit nor a miss.
+        if (ambiguousReach) return;
 
         // A swing or shot ACE refused in the air (WeenieError 0x4EB since it went out, Player_Melee /
         // Player_Missile: IsJumping) never happened: not a no-damage attack. A cast's 0x4EB comes as
@@ -3155,6 +3206,7 @@ public partial class CombatManager : IDisposable
         _pendingJudgeCastAt   = RynthClock.Now;
         _pendingJudgeTargetId = targetId;
         _damageSincePendingCast = false;
+        _ambiguousReachSincePendingCast = false;
         _pendingJudgeErrSeq   = WeenieErrorSeqNow();
     }
 
@@ -4211,6 +4263,10 @@ public partial class CombatManager : IDisposable
         // Update the pre-scanned target list (distance, attackable, LOS — no selection)
         try { ScanNearbyTargets(); } catch (Exception ex) { _host.Log($"[RynthAi] ScanNearbyTargets crashed: {ex.Message}"); }
 
+        // Magic answered 'too busy' twice right after our change into it: Peace and back, once
+        // (R-20261208-193115-1a80, CombatManager.IdlePeace.cs). The Peace step takes the tick.
+        if (TickMagicBusyRecovery()) return true;
+
         // Validate current target — restore from lock first so transient world-filter nulls
         // don't cause HandleCombatTrigger to pick a different mob on the same tick.
         if (_lockedTargetId != 0 && activeTargetId == 0)
@@ -4279,6 +4335,11 @@ public partial class CombatManager : IDisposable
                 }
             }
             if (!peaceHeld) _idlePeaceHeldLogged = false;
+            // Not into peace with a monster in range behind a wall or right after a hit on us
+            // (R-20261208-193115-1a80): the stance stays, ready for the fight.
+            if (!peaceHeld && _settings.PeaceModeWhenIdle && CurrentCombatMode != CombatMode.NonCombat
+                && !HasTargets && BusyCount == 0 && RynthClock.Now >= _navMagicWantedUntil)
+                peaceHeld = IdlePeaceBlocked();
             if (!peaceHeld && _settings.PeaceModeWhenIdle && CurrentCombatMode != CombatMode.NonCombat
                 && !HasTargets && BusyCount == 0
                 && RynthClock.Now >= _navMagicWantedUntil)   // a nav recall wants Magic mode
@@ -4318,6 +4379,8 @@ public partial class CombatManager : IDisposable
             if ((RynthClock.Now - _targetLostScanTime).TotalMilliseconds > TARGET_SCAN_GRACE_MS)
                 DropTarget((RynthClock.Now - _engagedLosBlockedAt).TotalMilliseconds <= TARGET_SCAN_GRACE_MS
                     ? "scan grace expired (out of sight: the line-of-sight check finds a wall in the way)"
+                    : (RynthClock.Now - _engagedDoorBlockedAt).TotalMilliseconds <= TARGET_SCAN_GRACE_MS
+                    ? "scan grace expired (a closed door stands between)"
                     : "scan grace expired");
             return true;
         }
@@ -5116,7 +5179,7 @@ public partial class CombatManager : IDisposable
         _ => "?",
     };
 
-    private static string CombatModeName(int mode) => mode switch
+    internal static string CombatModeName(int mode) => mode switch
     {
         CombatMode.NonCombat => "Peace",
         CombatMode.Melee     => "Melee",
@@ -6041,9 +6104,11 @@ public partial class CombatManager : IDisposable
         double minGain = _settings.WeaponSwapMinGainPct > 0 && SwapHoldsAllowed(InHandWeaponId())
             ? _settings.WeaponSwapMinGainPct / 100.0 : 0;
         var plan = WeaponPlanner.Choose(listed, ruleElement, weak, e => CanCastElement(e, rule),
-            fixedId, fixedSource, learnedId, ctype, fixedIsDefault, minGain, PreferredDamageFor(rule));
-        // A damage type on the Default row is every monster's, not a choice for this one.
-        if (plan.ForThisMonster && !ownRule && (fixedId == 0 || fixedIsDefault))
+            fixedId, fixedSource, learnedId, ctype, fixedIsDefault, minGain, PreferredDamageFor(rule),
+            ruleIsOwn: ownRule, slayerMatchesElement: _settings.SlayerMatchesElement);
+        // A damage type on the Default row is every monster's, not a choice for this one. A slayer
+        // picked under Slayer Must Match Element is this monster's whatever rule it has.
+        if (plan.ForThisMonster && !plan.Slayer && !ownRule && (fixedId == 0 || fixedIsDefault))
             plan = plan with { ForThisMonster = false };
         return plan;
     }
@@ -6829,6 +6894,23 @@ public partial class CombatManager : IDisposable
     private DateTime _lastSwapHoldLogAt = DateTime.MinValue;
 
     /// <summary>
+    /// The weapon combat chose isn't going on now, and why: "keeping 'A' instead of 'B' (4 swaps in
+    /// 60s)" (the swap cap), "(target switched 300 ms ago)", "(target at 20% health)", "(just swapped
+    /// away from it)", "(resting after failed tries)", "(the off hand stays)". "" when the chosen
+    /// weapon is in hand or on its way. The dashboard's target line shows it (2026-12-08: in a crowd
+    /// these holds kept the wrong element in hand with nothing on screen to say so). Any thread reads it.
+    /// </summary>
+    public string WeaponHoldNote { get; private set; } = "";
+
+    private void NoteWeaponHold(int wantedId, int inHand, string why)
+    {
+        if (why.Length == 0 || wantedId == 0 || wantedId == inHand) { if (WeaponHoldNote.Length > 0) WeaponHoldNote = ""; return; }
+        string hand = inHand == 0 ? "nothing" : $"'{WeaponName(inHand)}'";
+        string note = $"keeping {hand} instead of '{WeaponName(wantedId)}' ({why})";
+        if (note != WeaponHoldNote) WeaponHoldNote = note;
+    }
+
+    /// <summary>
     /// True only when the engine's equipment list can be read, does not hold
     /// <paramref name="id"/> now, and the swap tracker never saw it in a main-hand slot while its
     /// wields were under way (<see cref="NoteSwapWieldsSeen"/>). A readable list alone used to be
@@ -7193,10 +7275,14 @@ public partial class CombatManager : IDisposable
             weaponObj = partnerObj;
         }
 
+        // Why the chosen weapon isn't going on now (the dashboard's target line shows it).
+        int wantedId = targetWeaponId;
+        string holdWhy = "";
         if (inHand != targetWeaponId && OffhandBlocksMain(targetWeaponId, _curOffhandMode))
         {
             // The off hand can't come off (Offhand None, or resting after failed tries) and the
             // server refuses this weapon with it: keep what's in hand, as for a held swap.
+            holdWhy = "the off hand stays";
             if (inHand != 0 && _worldFilter[inHand] is WorldObject keepObj)
             {
                 weaponSource = $"in hand (off hand stays); wanted 0x{(uint)targetWeaponId:X8}";
@@ -7208,13 +7294,15 @@ public partial class CombatManager : IDisposable
         else if (inHand != targetWeaponId)
         {
             var step = SwapStepFor(targetWeaponId, inHand, ForThisMonster(targetWeaponId), weaponSource);
-            if (step == WeaponSwapTracker.Step.Wait) { if (inHand != 0) _equippedWeaponId = inHand; return false; }
+            if (step == WeaponSwapTracker.Step.Wait) { NoteWeaponHold(wantedId, inHand, ""); if (inHand != 0) _equippedWeaponId = inHand; return false; }
             if (step == WeaponSwapTracker.Step.Swap && inHand != 0
                 && SwapDeferReason(target, targetWeaponId, inHand, out bool settling) is string defer)
             {
                 LogSwapDefer(targetWeaponId, inHand, defer);
+                holdWhy = defer;
                 if (settling)
                 {
+                    NoteWeaponHold(wantedId, inHand, holdWhy);
                     _equippedWeaponId = inHand;
                     LastCombatSkipReason = "swap-settle";
                     return false;
@@ -7228,6 +7316,7 @@ public partial class CombatManager : IDisposable
             }
             if (step == WeaponSwapTracker.Step.Hold)
             {
+                holdWhy = SwapTracker.HoldReason;
                 if (inHand != 0 && _worldFilter[inHand] is WorldObject handObj)
                 {
                     weaponSource = $"in hand ({SwapTracker.HoldReason}); wanted 0x{(uint)targetWeaponId:X8}";
@@ -7237,6 +7326,8 @@ public partial class CombatManager : IDisposable
                 else allowWield = false;
             }
         }
+
+        NoteWeaponHold(wantedId, inHand, holdWhy);
 
         // Remember the weapon in hand (now confirmed in-world) so melee/missile damage
         // (0x01B1) learns under the real weapon, not a resolved-but-unwielded id.
@@ -7303,6 +7394,15 @@ public partial class CombatManager : IDisposable
 
         if (alreadyWielded)
         {
+            // A launcher swap through peace mode (CombatManager.Ammo.cs, R-20261208-144857-31e2): the
+            // launcher is on, so its ammo goes on next (still in peace) and then the one Missile request below.
+            if (_peaceSwapFor != 0)
+            {
+                if (_peaceSwapFor == targetWeaponId)
+                    _host.Log($"[EquipDiag] swap through peace: 0x{(uint)targetWeaponId:X8} '{weaponObj.Name}' in hand {(RynthClock.Now - _peaceSwapStartedAt).TotalMilliseconds:0} ms in (mode {CombatModeName(CurrentCombatMode)}); its ammo, then {CombatModeName(desiredMode)}");
+                EndPeaceSwap();
+            }
+
             // A launcher in hand: ammo it can shoot goes on (after a swap, or whenever the slot holds none
             // it can shoot), one in flight, confirmed, capped. Don't enter missile mode without it: AC
             // rejects it and cycles stance, and a shot would be a dry fire.
@@ -7391,6 +7491,16 @@ public partial class CombatManager : IDisposable
                 _lastEquipDiagAt = RynthClock.Now;
                 _host.Log($"[EquipDiag] wielded=true mode={CurrentCombatMode}≠{desiredMode} throttled (weapon=0x{targetWeaponId:X8} '{weaponObj.Name}') — waiting for mode change");
             }
+            return false;
+        }
+
+        // A launcher whose ammo changes, swapped to in a combat mode: peace mode first, then the
+        // launcher and its ammo, then one Missile request (R-20261208-144857-31e2, CombatManager.Ammo.cs).
+        // Once in peace this falls through to the wield below (case B), which holds the stance.
+        if (desiredMode == CombatMode.Missile && allowWield && inHand != targetWeaponId
+            && LauncherSwapThroughPeace(targetWeaponId, inHand))
+        {
+            LastCombatSkipReason = "swap-peace";   // D4 record-only
             return false;
         }
 
@@ -7544,9 +7654,11 @@ public partial class CombatManager : IDisposable
             && (desiredMode != CombatMode.Missile || PrepareAmmoFor(targetWeaponId) == AmmoPrep.Ready)
             && (_weaponSwapGate == null || _weaponSwapGate.TryBeginSwap("combat-equip")))
         {
-            if (diagNow) { _lastEquipDiagAt = RynthClock.Now; _host.Log($"[EquipDiag] wielded=FALSE UseObject(0x{targetWeaponId:X8} '{weaponObj.Name}') — equip attempt"); }
+            if (_peaceSwapFor != targetWeaponId && diagNow) { _lastEquipDiagAt = RynthClock.Now; _host.Log($"[EquipDiag] wielded=FALSE UseObject(0x{targetWeaponId:X8} '{weaponObj.Name}') — equip attempt"); }
             _host.UseFor((uint)targetWeaponId, "Combat", "equip the weapon");
             MarkWieldSent(targetWeaponId, inHand);
+            if (_peaceSwapFor == targetWeaponId)
+                _host.Log($"[EquipDiag] swap (in peace): 0x{(uint)inHand:X8} '{WeaponName(inHand)}' -> 0x{(uint)targetWeaponId:X8} '{weaponObj.Name}' (try {SwapTracker.TriesFor(targetWeaponId)}/{SwapTracker.MaxTries})");
             _lastEquipTime = RynthClock.Now;
         }
         if ((RynthClock.Now - lastStanceAttempt).TotalMilliseconds > StanceRetryDelayMs())
@@ -8389,37 +8501,29 @@ public partial class CombatManager : IDisposable
     //  MAGIC COMBAT SYSTEM
     // ══════════════════════════════════════════════════════════════════════════
 
-    private MonsterRule? GetRuleForTarget(WorldObject? target)
+    internal MonsterRule? GetRuleForTarget(WorldObject? target)
     {
         if (target == null) return null;
 
         string metaState = _settings.CurrentState ?? "Default";
 
-        foreach (var r in _settings.MonsterRules)
-        {
-            if (r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)) continue;
-
-            bool matches;
-            if (!string.IsNullOrWhiteSpace(r.MatchExpression))
-            {
-                // Expression match: eval first; if expression is true AND name is non-empty, also check name.
-                bool exprTrue = _monsterMatchEval?.Evaluate(r.MatchExpression, target, metaState) ?? false;
-                if (!string.IsNullOrWhiteSpace(r.Name))
-                    matches = exprTrue && target.Name.IndexOf(r.Name, StringComparison.OrdinalIgnoreCase) >= 0;
-                else
-                    matches = exprTrue;
-            }
-            else
-            {
-                matches = !string.IsNullOrWhiteSpace(r.Name) &&
-                          target.Name.IndexOf(r.Name, StringComparison.OrdinalIgnoreCase) >= 0;
-            }
-
-            if (matches) return r;
-        }
-
-        return DefaultMonsterRule();
+        // The most specific rule wins (MonsterRuleMatch): the longest name the monster's name
+        // contains, its expression true when it has one; then a nameless expression rule; else
+        // the DEFAULT row. It was the first match in list order, so a rule for one kind and a
+        // root-name rule for every kind ("Gloom Shadow") won by where each sat (2026-12-08).
+        // An expression with no evaluator is false, as before.
+        var rule = MonsterRuleMatch.Find(_settings.MonsterRules, target.Name, r => r.Name, r => r.MatchExpression,
+            (r, expr) => _monsterMatchEval?.Evaluate(expr, target, metaState) ?? false);
+        return rule ?? DefaultMonsterRule();
     }
+
+    /// <summary>
+    /// The Monsters rule for a monster known only by name (no expression is evaluated: a named rule
+    /// matches by name alone), else the DEFAULT row. Pets and /ra equipfor use it.
+    /// </summary>
+    internal static MonsterRule? RuleForName(List<MonsterRule> rules, string? monsterName) =>
+        MonsterRuleMatch.Find(rules, monsterName, r => r.Name)
+        ?? rules.Find(r => MonsterRuleMatch.IsDefault(r.Name));
 
     /// <summary>The Monsters tab's DEFAULT line (the catch-all rule), or null.</summary>
     private MonsterRule? DefaultMonsterRule() => _settings.MonsterRules.FirstOrDefault(

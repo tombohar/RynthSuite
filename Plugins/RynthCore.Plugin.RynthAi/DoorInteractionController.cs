@@ -560,7 +560,6 @@ public sealed partial class RynthAiPlugin
     private int FindClosedDoorOnLeg(double ax, double ay, double bx, double by, double z, double corridor)
     {
         if (_objectCache == null || !Host.HasGetObjectPosition) return 0;
-        bool hasBitfield = Host.HasGetObjectBitfield;
         double dx = bx - ax, dy = by - ay;
         double len2 = dx * dx + dy * dy;
 
@@ -569,16 +568,7 @@ public sealed partial class RynthAiPlugin
         foreach (var wo in _objectCache.GetLandscapeObjects())
         {
             uint uid = unchecked((uint)wo.Id);
-            if (uid >= 0x80000000u) continue;
-            if (hasBitfield)
-            {
-                if (!Host.TryGetObjectBitfield(uid, out uint bf) || (bf & 0x1000u) == 0) continue;
-            }
-            else
-            {
-                string nl = (wo.Name ?? string.Empty).ToLowerInvariant();
-                if (!nl.Contains("door") && !nl.Contains("gate") && !nl.Contains("hatch") && !nl.Contains("portcullis")) continue;
-            }
+            if (!DoorObjects.IsDoor(Host, uid, wo.Name)) continue;
             if (IsDoorOpen(wo.Id)) continue;
             if (!Host.TryGetObjectPosition(uid, out uint cell, out float x, out float y, out float oz)) continue;
             if (Math.Abs(oz - z) > 4.0) continue;
@@ -645,23 +635,13 @@ public sealed partial class RynthAiPlugin
         if (!Host.TryGetPlayerPose(out uint cell, out float lx, out float ly, out float lz, out float qw, out _, out _, out float qz)) return 0;
         double ax = ((cell >> 24) & 0xFF) * 192.0 + lx, ay = ((cell >> 16) & 0xFF) * 192.0 + ly;
         var path = PathAhead(s, ax, ay, qw, qz, rangeYards);
-        bool hasBitfield = Host.HasGetObjectBitfield;
 
         int bestId = 0;
         double bestAlong = double.MaxValue;
         foreach (var wo in _objectCache.GetLandscapeObjects())
         {
             uint uid = unchecked((uint)wo.Id);
-            if (uid >= 0x80000000u) continue;
-            if (hasBitfield)
-            {
-                if (!Host.TryGetObjectBitfield(uid, out uint bf) || (bf & 0x1000u) == 0) continue;
-            }
-            else
-            {
-                string nl = (wo.Name ?? string.Empty).ToLowerInvariant();
-                if (!nl.Contains("door") && !nl.Contains("gate") && !nl.Contains("hatch") && !nl.Contains("portcullis")) continue;
-            }
+            if (!DoorObjects.IsDoor(Host, uid, wo.Name)) continue;
             if (_doorOpenedRecently.TryGetValue(wo.Id, out long openedAt) && (now - openedAt) < DoorOpenedSkipMs) continue;
             if (_doorLockedRecently.ContainsKey(wo.Id)) continue;
             if (IsDoorOpen(wo.Id)) continue;
@@ -695,7 +675,6 @@ public sealed partial class RynthAiPlugin
         float rangeMeters = rangeYards * YardsToMeters;
         int bestId = 0;
         double bestDist = double.MaxValue;
-        bool hasBitfield = Host.HasGetObjectBitfield;
 
         int totalLandscape = 0, doorsFound = 0, openSkipped = 0, recentSkipped = 0, lockedSkipped = 0;
 
@@ -704,21 +683,9 @@ public sealed partial class RynthAiPlugin
             uint uid = unchecked((uint)wo.Id);
             totalLandscape++;
 
-            // Doors have static GUIDs (< 0x80000000)
-            if (uid >= 0x80000000u) continue;
-
-            // Primary: BF_DOOR bitfield check
-            if (hasBitfield)
-            {
-                if (!Host.TryGetObjectBitfield(uid, out uint bf) || (bf & 0x1000u) == 0)
-                    continue;
-            }
-            else
-            {
-                string nl = (wo.Name ?? string.Empty).ToLowerInvariant();
-                if (!nl.Contains("door") && !nl.Contains("gate") && !nl.Contains("hatch") && !nl.Contains("portcullis"))
-                    continue;
-            }
+            // A static object with BF_DOOR (or a door-like name when the engine can't read bitfields).
+            if (!DoorObjects.IsDoor(Host, uid, wo.Name))
+                continue;
 
             doorsFound++;
 
@@ -760,20 +727,8 @@ public sealed partial class RynthAiPlugin
         return bestId;
     }
 
-    private bool IsDoorOpen(int doorId)
-    {
-        uint uid = unchecked((uint)doorId);
-
-        // Primary: read CPhysicsObj::m_state directly — ETHEREAL_PS (0x4) = open
-        if (Host.HasGetObjectState && Host.TryGetObjectState(uid, out uint physState))
-            return (physState & 0x4u) != 0;
-
-        // Fallback: DoMotionHooks tracks MotionOn/MotionOff per object
-        if (Host.HasGetObjectMotionOn && Host.TryGetObjectMotionOn(uid, out bool isOn))
-            return isOn;
-
-        return false;
-    }
+    /// <summary>Open (DoorObjects.IsOpen: ETHEREAL_PS, else MotionOn); an unreadable state counts as closed.</summary>
+    private bool IsDoorOpen(int doorId) => DoorObjects.IsOpen(Host, unchecked((uint)doorId));
 
     private string GetDoorStateDebug(int doorId)
     {

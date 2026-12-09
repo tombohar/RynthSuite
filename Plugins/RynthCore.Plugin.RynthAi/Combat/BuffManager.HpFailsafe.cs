@@ -232,8 +232,9 @@ public partial class BuffManager
             }
             if (!capable && _worldObjectCache != null)
             {
-                if (BestPackHealingKit() != null) capable = true;
-                else
+                bool kitsUsable = KitSkillBlock() == null;   // Healing untrained: no kit heals (R-20261208-195041-e555)
+                if (kitsUsable && BestPackHealingKit() != null) capable = true;
+                else if (kitsUsable)
                 {
                     foreach (var r in _settings.ConsumableRules)
                         if (r.Type.Equals("HealthKit", StringComparison.OrdinalIgnoreCase)

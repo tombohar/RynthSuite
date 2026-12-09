@@ -68,6 +68,12 @@ internal static class WeaponTests
         r.Add("weapon swap: a wield that lands after the choice moved still counts (no swap straight back)", SwapLandsWhenChoiceMoved);
         r.Add("element choice: a weakness swap must beat the weapon in hand by the min gain", ChoiceMinSwapGain);
         r.Add("tester's case: Dragon's Isle, an unlisted fire wand and Blades", TesterDragonsIsle);
+        r.Add("weapon choice: combat's rule is the most specific name (root-name rule vs one kind's), whatever the order", CombatRuleMostSpecific);
+        r.Add("weapon choice: the monster's own rule element beats the DEFAULT weapon; the Default row's doesn't", OwnElementBeatsDefaultWeapon);
+        r.Add("slayer must match element: off, any slayer first; on, the element's slayer, else the element's weapon", SlayerMatchesElementChoice);
+        r.Add("slayer must match element: Auto uses the weakest element a weapon has; no weapon of it, the best slayer", SlayerMatchesElementAuto);
+        r.Add("slayer must match element: its slayer pick goes past the swap cap (ForThisMonster); off, it doesn't", SlayerMatchesElementPastCap);
+        r.Add("weapon hold: the swap cap's hold is noted for the dashboard, and cleared once the weapon goes on", WeaponHoldNoted);
     }
 
     // ── Element detection ─────────────────────────────────────────────────────
@@ -480,6 +486,215 @@ internal static class WeaponTests
 
     private static WeaponCandidate Slayer(int id, int kind, string elem, int type, double bonus, bool inHand = false, string rending = "")
         => new(id, "Slayer " + id, kind, elem, rending, inHand, type, bonus);
+
+    // ── Root-name rules, own element vs DEFAULT weapon, Slayer Must Match Element (2026-12-08) ──
+
+    private static void CombatRuleMostSpecific()
+    {
+        var rig = new Rig(1535, "Gloom Shadow Bowyer");
+        rig.S.EnsureDefaultRule();
+        var root = new MonsterRule { Name = "Gloom Shadow", DamageType = "Fire" };
+        var kind = new MonsterRule { Name = "Gloom Shadow Bowyer", DamageType = "Cold" };
+        rig.S.MonsterRules.Add(root);
+        rig.S.MonsterRules.Add(kind);
+        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(rig.Target), kind), "root rule listed first: the kind's own rule");
+        var other = new WorldObject(unchecked((int)Monster) + 1, "Gloom Shadow Battlemage", AcObjectClass.Monster);
+        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(other), root), "another kind: the root rule");
+
+        // The Damage panel inserts a monster's own rule right after Default: the order flips.
+        rig.S.MonsterRules.Remove(kind);
+        rig.S.MonsterRules.Insert(1, kind);
+        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(rig.Target), kind), "the kind's rule listed first: still its own");
+        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(other), root), "and the root rule still covers the rest");
+        var none = new WorldObject(unchecked((int)Monster) + 2, "Drudge Skulker", AcObjectClass.Monster);
+        Check.Eq(rig.C.GetRuleForTarget(none)?.Name, "Default", "no name matches: the Default row");
+
+        // The rule's element reaches the weapon choice: the root rule's Fire for the Battlemage.
+        rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+        FakeHost.Wcids[Monster + 1] = 1536;
+        Check.Eq(unchecked((uint)rig.C.PlanFor(other, rig.C.GetRuleForTarget(other)).WeaponId), FireWand, "the root rule's Fire picks the fire wand");
+    }
+
+    private static void OwnElementBeatsDefaultWeapon()
+    {
+        var weak = Rank(("Fire", 1.4), ("Cold", 1.0));
+        var list = new List<WeaponCandidate> { Wand(1, "Fire"), Wand(2, "Cold") };
+
+        var before = WeaponPlanner.Choose(list, "Cold", weak, All, fixedWeaponId: 1, fixedSource: "Damage tab default", fixedIsDefault: true);
+        Check.Eq(before.WeaponId, 1, "the Default row's element (not the monster's own): the DEFAULT weapon, as before");
+
+        var own = WeaponPlanner.Choose(list, "Cold", weak, All, fixedWeaponId: 1, fixedSource: "Damage tab default",
+            fixedIsDefault: true, ruleIsOwn: true);
+        Check.Eq(own.WeaponId, 2, "the monster's own rule of Cold: the Cold wand, not the DEFAULT weapon");
+        Check.Eq(own.Source, "Monsters rule Cold", "source");
+        Check.True(own.ForThisMonster, "the monster's own pick");
+
+        var noneOfIt = WeaponPlanner.Choose(list, "Acid", weak, All, fixedWeaponId: 1, fixedSource: "Damage tab default",
+            fixedIsDefault: true, ruleIsOwn: true);
+        Check.Eq(noneOfIt.WeaponId, 1, "no weapon of the rule's element: the DEFAULT weapon still");
+        Check.Eq(noneOfIt.Source, "Damage tab default", "source");
+
+        // A slayer still comes first (step 2), and this monster's own weapon pick (step 1) too.
+        var withSlayer = new List<WeaponCandidate>(list) { Slayer(3, CombatMode.Magic, "Fire", Olthoi, 2.0) };
+        Check.Eq(WeaponPlanner.Choose(withSlayer, "Cold", weak, All, fixedWeaponId: 1, fixedIsDefault: true, creatureType: Olthoi,
+            ruleIsOwn: true).WeaponId, 3, "a slayer still beats the rule's element (setting off)");
+        Check.Eq(WeaponPlanner.Choose(list, "Cold", weak, All, fixedWeaponId: 1, ruleIsOwn: true).WeaponId, 1,
+            "this monster's own weapon pick beats its rule's element");
+
+        // Through combat: a Damage tab DEFAULT weapon and a rule of Fire for this monster.
+        var rig = new Rig(1535, "Ethereal Wisp");
+        rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+        rig.S.EnsureDefaultRule();
+        var defRow = rig.S.MonsterRules[0];
+        rig.Store.SetDefaultWeapon(ListedWand);
+        var p = rig.C.PlanFor(rig.Target, new MonsterRule { Name = "Ethereal", DamageType = "Fire" });
+        Check.Eq(unchecked((uint)p.WeaponId), FireWand, "the rule's Fire beats the Damage tab default's Lightning wand");
+        Check.Eq(p.Source, "Monsters rule Fire", "source");
+        defRow.DamageType = "Fire";
+        p = rig.C.PlanFor(rig.Target, defRow);
+        Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "the Default row's Fire is every monster's: the DEFAULT weapon");
+        defRow.DamageType = "Auto";
+        rig.Store.SetDefaultWeapon(0);
+    }
+
+    private static void SlayerMatchesElementChoice()
+    {
+        var weak = Rank(("Fire", 1.4), ("Cold", 1.0), ("Lightning", 0.5));
+        var list = new List<WeaponCandidate>
+        {
+            Wand(1, "Fire"), Slayer(2, CombatMode.Magic, "Lightning", Olthoi, 2.0), Slayer(3, CombatMode.Magic, "Cold", Olthoi, 1.5),
+        };
+
+        var off = WeaponPlanner.Choose(list, "Fire", weak, All, creatureType: Olthoi);
+        Check.Eq(off.WeaponId, 2, "off: the biggest slayer, though the rule says Fire");
+        Check.True(off.Slayer, "a slayer plan");
+        Check.False(off.ForThisMonster, "off: a slayer isn't the monster's own pick");
+
+        var fire = WeaponPlanner.Choose(list, "Fire", weak, All, creatureType: Olthoi, slayerMatchesElement: true);
+        Check.Eq(fire.WeaponId, 1, "on, rule Fire, no Fire slayer: the Fire wand");
+        Check.Eq(fire.Source, "Monsters rule Fire", "source");
+        Check.False(fire.Slayer, "not a slayer");
+
+        var cold = WeaponPlanner.Choose(list, "Cold", weak, All, creatureType: Olthoi, slayerMatchesElement: true);
+        Check.Eq(cold.WeaponId, 3, "on, rule Cold: the Cold slayer, over a bigger slayer of another element");
+        Check.True(cold.Source.StartsWith("slayer"), "source: " + cold.Source);
+        Check.Eq(cold.Element, "Cold", "casts Cold");
+        Check.True(cold.ForThisMonster && cold.Slayer, "on: the slayer is the monster's own pick");
+
+        var acid = WeaponPlanner.Choose(list, "Acid", weak, All, creatureType: Olthoi, slayerMatchesElement: true);
+        Check.Eq(acid.WeaponId, 2, "on, rule Acid and no Acid weapon at all: the best slayer");
+
+        var other = WeaponPlanner.Choose(list, "Fire", weak, All, creatureType: Undead, slayerMatchesElement: true);
+        Check.Eq(other.WeaponId, 1, "a monster the slayers don't slay: the rule's element as ever");
+
+        // Melee: a Slash slayer, a Pierce sword and a Pierce slayer; rule Pierce.
+        var melee = new List<WeaponCandidate>
+        {
+            Slayer(10, CombatMode.Melee, "Slash", Olthoi, 2.0, inHand: true), Weapon(11, CombatMode.Melee, "Pierce"),
+            Slayer(12, CombatMode.Melee, "Pierce", Olthoi, 1.2),
+        };
+        Check.Eq(WeaponPlanner.Choose(melee, "Pierce", null, All, creatureType: Olthoi).WeaponId, 10, "off: the bigger Slash slayer");
+        Check.Eq(WeaponPlanner.Choose(melee, "Pierce", null, All, creatureType: Olthoi, slayerMatchesElement: true).WeaponId, 12,
+            "on: the Pierce slayer");
+        melee.RemoveAt(2);
+        Check.Eq(WeaponPlanner.Choose(melee, "Pierce", null, All, creatureType: Olthoi, slayerMatchesElement: true).WeaponId, 11,
+            "on, no Pierce slayer: the Pierce sword, not the Slash slayer in hand");
+    }
+
+    private static void SlayerMatchesElementAuto()
+    {
+        var weak = Rank(("Fire", 1.4), ("Cold", 1.0), ("Lightning", 0.5));
+        var list = new List<WeaponCandidate>
+        {
+            Wand(1, "Fire"), Slayer(2, CombatMode.Magic, "Lightning", Olthoi, 2.0),
+        };
+        Check.Eq(WeaponPlanner.Choose(list, "", weak, All, creatureType: Olthoi).WeaponId, 2, "off, Auto: the slayer");
+        var on = WeaponPlanner.Choose(list, "", weak, All, creatureType: Olthoi, slayerMatchesElement: true);
+        Check.Eq(on.WeaponId, 1, "on, Auto: the monster is weakest to Fire and a Fire wand is listed: the Fire wand");
+        Check.True(on.Source.StartsWith("weak to Fire"), "source: " + on.Source);
+
+        list.Add(Slayer(3, CombatMode.Magic, "Fire", Olthoi, 1.2));
+        Check.Eq(WeaponPlanner.Choose(list, "", weak, All, creatureType: Olthoi, slayerMatchesElement: true).WeaponId, 3,
+            "on, Auto, a Fire slayer listed: the Fire slayer");
+
+        // Weakness unknown, or no weapon of any of its elements: the best slayer.
+        Check.Eq(WeaponPlanner.Choose(list, "", null, All, creatureType: Olthoi, slayerMatchesElement: true).WeaponId, 2,
+            "on, weakness unknown: the best slayer");
+        var nonOfIt = new List<WeaponCandidate> { Wand(1, "Acid"), Slayer(2, CombatMode.Magic, "Lightning", Olthoi, 2.0) };
+        Check.Eq(WeaponPlanner.Choose(nonOfIt, "", Rank(("Fire", 1.4), ("Cold", 1.0)), All, creatureType: Olthoi,
+            slayerMatchesElement: true).WeaponId, 2, "on, no weapon of any weak element: the best slayer");
+
+        // Wanted elements: a caster counts only for an element the character can cast.
+        var wanted = WeaponPlanner.WantedElements(new List<WeaponCandidate> { Wand(1, "Fire"), Wand(4, "Cold") },
+            new List<WeaponCandidate>(), "", false, weak, e => e != "Fire");
+        Check.True(wanted != null && wanted.Contains("Cold") && !wanted.Contains("Fire"), "Fire not castable: Cold is wanted");
+    }
+
+    private static void SlayerMatchesElementPastCap()
+    {
+        var rig = new Rig(1535, "Ethereal Wisp");
+        rig.S.EnsureDefaultRule();
+        FakeHost.Ints[(ListedWand, 166)] = Olthoi;          // the Lightning wand slays Olthoi
+        FakeHost.Ints[(Monster, 2)] = Olthoi;
+        try
+        {
+            var off = rig.C.PlanFor(rig.Target, null);
+            Check.True(off.Slayer, "the Lightning wand is a slayer of this monster: " + off.Source);
+            Check.False(off.ForThisMonster, "off: a slayer is capped like a weakness pick");
+            rig.S.SlayerMatchesElement = true;
+            rig.S.ItemRules = new List<ItemRule>(rig.S.ItemRules);   // a new list: the plan isn't reused
+            var on = rig.C.PlanFor(rig.Target, null);
+            Check.True(on.Slayer && on.ForThisMonster, "on: the slayer goes past the swap cap for a new target: " + on.Source);
+        }
+        finally
+        {
+            FakeHost.Ints.Remove((ListedWand, 166));
+            FakeHost.Ints.Remove((Monster, 2));
+        }
+    }
+
+    private static void WeaponHoldNoted()
+    {
+        const int OtherA = 0x7101, OtherB = 0x7102, OtherC = 0x7103, OtherD = 0x7104;
+        DateTime now = new(2026, 12, 8, 15, 9, 31);
+        try
+        {
+            RynthClock.TestNow = () => now;
+            var equip = typeof(CombatManager).GetMethod("EquipWeaponAndSetStance", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var rig = new Rig(1535, "Ethereal Wisp");
+            rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+            rig.S.EnsureDefaultRule();
+            rig.C.InHandOverride = () => unchecked((int)FireWand);
+            rig.C.activeTargetId = rig.Target.Id;
+            // Four landed swaps in the last minute for other targets, the fire wand in hand.
+            int hand = unchecked((int)FireWand);
+            int[] keys = { OtherA, OtherB, OtherC, OtherD };
+            for (int i = 0; i < 4; i++)
+            {
+                DateTime at = now.AddSeconds(-40 + i * 10);
+                int want = hand == unchecked((int)FireWand) ? unchecked((int)ListedWand) : unchecked((int)FireWand);
+                rig.C.SwapTracker.Next(want, hand, at, forKey: keys[i]);
+                rig.C.SwapTracker.Sent(want, hand, at);
+                rig.C.SwapTracker.Next(want, want, at.AddSeconds(1), forKey: keys[i]);
+                hand = want;
+            }
+            Check.Eq(rig.C.WeaponHoldNote, "", "nothing held yet");
+            equip.Invoke(rig.C, new object[] { rig.Target, "Auto" });
+            Check.Eq(FakeHost.Uses.Count, 0, "the weakness swap is held by the cap");
+            Check.True(rig.C.WeaponHoldNote.Contains("keeping 'Fire Wand' instead of 'Wand'") && rig.C.WeaponHoldNote.Contains("4 swaps in 60s"),
+                "the hold is noted: " + rig.C.WeaponHoldNote);
+
+            // A minute later the cap has passed: the swap goes and the note clears.
+            now = now.AddSeconds(90);
+            equip.Invoke(rig.C, new object[] { rig.Target, "Auto" });
+            Check.Eq(FakeHost.Uses.FirstOrDefault(), ListedWand, "the swap goes once the window has passed");
+            Check.Eq(rig.C.WeaponHoldNote, "", "and the note clears");
+        }
+        finally
+        {
+            RynthClock.TestNow = null;
+        }
+    }
 
     private static void SlayerBeatsWeaknessAndRule()
     {

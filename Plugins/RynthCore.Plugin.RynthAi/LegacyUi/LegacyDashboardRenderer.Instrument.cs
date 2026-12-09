@@ -17,6 +17,8 @@ namespace RynthCore.Plugin.RynthAi.LegacyUi;
 /// NavPriority: Boost Nav Priority is on and the route isn't a finished Once route (the
 /// Navigation key's trail turns green over a lane, for a route, follow or patrol).
 /// MetaLoaded: a meta with rules is loaded (the Meta key's states are hollow otherwise).
+/// WeaponHold: while fighting, why the weapon combat chose isn't in hand (CombatManager.WeaponHoldNote:
+/// the swap cap, a target switch, low health...); "" when it is. The target line's sword turns gold.
 /// </summary>
 internal readonly record struct DashboardReadout(
     bool MacroRunning,
@@ -35,7 +37,8 @@ internal readonly record struct DashboardReadout(
     NavTrail.Kind NavKind = NavTrail.Kind.None,
     bool BoostLoot = false,
     bool NavPriority = false,
-    bool MetaLoaded = false);
+    bool MetaLoaded = false,
+    string WeaponHold = "");
 
 /// <summary>The loaded-files pickers: each list, and the entry in use.</summary>
 internal sealed record DashboardFiles(

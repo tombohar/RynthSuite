@@ -84,6 +84,7 @@ internal static class ActionPacingTests
         r.Add("refusal: 20 s of refusals with no wand never reach _magicModeBlocked; past 30 s the failure counting resumes and the vitals fall to the potion path", NoWandRefusalLoop);
         r.Add("refusal: wand wielded, 9 s of refused stance changes - no re-equip UseObject, no burnt re-equip; the first accepted request starts the clock", WandWieldedRefusalNoReEquip);
         r.Add("refusal: a refused peace-before-open is asked again inside the 2.5 s ceiling; exactly one accepted request goes out before the open", PeaceBeforeOpenRefusedRetried);
+        r.Add("peace before open (R-20261208-193115-1a80): no peace with a monster behind a wall, after a hit, or under a heal line; the corpse opens in Magic; safe and healthy, peace as before", PeaceBeforeOpenSkippedInDanger);
         r.Add("refusal: a streak that went quiet for 10 s+ (a death, a logout) is over - 600 s later a refusal starts a fresh streak, and Forget ends one", RefusalStreakExpires);
         r.Add("refusal: wand wielded, a request accepted then dropped (a teleport), 9 s of refusals - the stuck clock restarts, no re-equip UseObject", StuckClockRestartsOnRefusal);
         r.Add("stance clock (Drakkon 10-23): Magic seen ends the episode; a request a minute after the last starts a new one (no 'stuck 1123s')", StuckClockEndsInMagicAndAfterAGap);
@@ -764,6 +765,67 @@ internal static class ActionPacingTests
         Check.False(Wants(3_600), "the ceiling counts from the FIRST ask (1000 + 2500): the open goes on");
         Check.Eq(FakeHost.CombatModeRequests.Count, 1, "and still exactly one");
     }
+    // R-20261208-193115-1a80: the looter's peace before an open went out with monsters behind walls hitting
+    // the character, and two seconds later the heal wanted Magic back. In danger the corpse now opens in the
+    // stance it has; a peace already sent for the corpse is still waited for.
+    private static void PeaceBeforeOpenSkippedInDanger()
+    {
+        (Bot Bot, CombatManager Cm, Func<long, bool> Wants, RynthCoreHost Host) Rig()
+        {
+            LootWorld();
+            FakeHost.CombatModeCalls = true;
+            FakeHost.CombatModeValue = CombatMode.Magic;
+            var host = FakeHost.Create(Player);
+            var bot = new Bot(host);
+            var cm = new CombatManager(host, bot.S, bot.Get<WorldObjectCache>("_objectCache"));
+            cm.SetPlayerId(Player);
+            bot.Set("_combatManager", cm);
+            bot.Set("_targetCorpseId", unchecked((int)Corpse));
+            bot.S.PeaceModeWhenIdle = true;
+            return (bot, cm, now => (bool)bot.Call("WantsPeaceBeforeOpen", bot.S, now)!, host);
+        }
+        int Skips(string part) => FakeHost.Logs.Count(l => l.Contains("no peace before opening the corpse") && l.Contains(part));
+
+        // A monster in range behind a wall (the scan's out-of-sight count).
+        var wall = Rig();
+        typeof(CombatManager).GetField("_nearbyNoLos", Any)!.SetValue(wall.Cm, 1);
+        Check.False(wall.Wants(1_000), "behind a wall: the open does not wait for peace");
+        Check.False(wall.Wants(1_500), "nor on the next tick");
+        Check.Eq(FakeHost.CombatModeRequests.Count, 0, "no peace request");
+        Check.Eq(Skips("behind a wall"), 1, "the reason logged once");
+        Check.True(Logged("it opens in Magic mode"), "the corpse opens in the current stance");
+
+        // A hit on us just now (nothing in sight or behind a wall).
+        var hit = Rig();
+        hit.Cm.HandleChatForDamage("Olthoi Harvester bites your leg for 3 points of piercing damage!");
+        Check.False(hit.Wants(1_000), "a hit just now: no peace before the open");
+        Check.Eq(FakeHost.CombatModeRequests.Count, 0, "no peace request");
+        Check.Eq(Skips("attacked us"), 1, "the reason logged");
+
+        // Health under a heal line (the heal wants Magic right after).
+        var low = Rig();
+        var sm = new SpellManager(low.Host, low.Bot.S);
+        var v = new PlayerVitalsCache { MaxHealth = 100, CurrentHealth = 88, MaxStamina = 100, CurrentStamina = 100, MaxMana = 100, CurrentMana = 100 };
+        low.Bot.S.TopOffHP = 90; low.Bot.S.HealAt = 60; low.Bot.S.EmergencyHealAt = 30;
+        var bm = new BuffManager(low.Host, low.Bot.S, sm, v);
+        low.Bot.Set("_buffManager", bm);
+        Check.False(low.Wants(1_000), "health 88% under Top Off HP 90%: no peace before the open");
+        Check.Eq(FakeHost.CombatModeRequests.Count, 0, "no peace request");
+        Check.Eq(Skips("health 88% is under Top Off HP 90%"), 1, "the reason logged");
+        v.CurrentHealth = 100;
+        Check.True(low.Wants(1_500), "healed: the open waits for peace again");
+        Check.Eq(string.Join(",", FakeHost.CombatModeRequests), "1", "and peace goes out");
+
+        // Safe and healthy: as before.
+        var safe = Rig();
+        Check.True(safe.Wants(1_000), "nothing near, no hit: the open waits for peace");
+        Check.Eq(string.Join(",", FakeHost.CombatModeRequests), "1", "peace goes out");
+        // A hit after the swap went out: the swap is out, so the open still waits for it.
+        safe.Cm.HandleChatForDamage("Olthoi Harvester bites your leg for 3 points of piercing damage!");
+        Check.True(safe.Wants(1_400), "peace already sent for this corpse: still waited for");
+        Check.Eq(FakeHost.CombatModeRequests.Count, 1, "no second request");
+    }
+
     private static void RefusalStreakExpires() => Paced(() =>
     {
         var host = World(combatMode: 2);

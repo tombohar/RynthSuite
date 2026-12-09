@@ -614,13 +614,7 @@ public sealed partial class RynthAiPlugin
 
     /// <summary>A door as the door opener tells one (DoorInteractionController): a static object whose weenie
     /// bitfield says door (BF_DOOR 0x1000), or by its name when the engine can't read bitfields.</summary>
-    private bool IsDoorObject(WorldObject wo, uint uid)
-    {
-        if (uid >= 0x80000000u) return false;
-        if (Host.HasGetObjectBitfield) return Host.TryGetObjectBitfield(uid, out uint bf) && (bf & 0x1000u) != 0;
-        string n = (wo.Name ?? string.Empty).ToLowerInvariant();
-        return n.Contains("door") || n.Contains("gate") || n.Contains("hatch") || n.Contains("portcullis");
-    }
+    private bool IsDoorObject(WorldObject wo, uint uid) => DoorObjects.IsDoor(Host, uid, wo.Name);
 
     /// <summary>For each shut door, the cells (and rooms) behind it: walkable to with it open, not with it shut.</summary>
     private static void MeasureDoorsBehind(DunExploreRun run, DunRouteWorld w, uint startCell)

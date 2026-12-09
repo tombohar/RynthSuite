@@ -1234,6 +1234,20 @@ public sealed partial class RynthAiPlugin
     /// <summary>The peace request for _peaceBeforeOpenFor was accepted by the engine (a refusal is retried).</summary>
     private bool _peaceSent;
 
+    private readonly CombatManager.PeaceSkipLog _peaceBeforeOpenSkipLog = new();
+
+    /// <summary>Why the peace before an open must not go out ("" = it may): combat's danger check
+    /// (CombatManager.PeaceBlockedBy), or health under a heal line (BuffManager.HealLineNow).</summary>
+    private string PeaceBeforeOpenBlockedBy()
+    {
+        string why = _combatManager?.PeaceBlockedBy() ?? "";
+        if (why.Length > 0) return why;
+        string line = "";
+        int hp = 0, lineValue = 0;
+        try { line = _buffManager?.HealLineNow(out hp, out lineValue) ?? ""; } catch { line = ""; }
+        return line.Length > 0 ? $"health {hp}% is under {line} {lineValue}%" : "";
+    }
+
     /// <summary>True while the open should wait for the peace-mode swap it just asked for.</summary>
     private bool WantsPeaceBeforeOpen(LegacyUiSettings settings, long now)
     {
@@ -1248,6 +1262,20 @@ public sealed partial class RynthAiPlugin
             _peaceBeforeOpenFor = _targetCorpseId;
             _peaceBeforeOpenSince = now;   // the ceiling counts from the first ask
             _peaceSent = false;
+        }
+        // Not into peace in danger (R-20261208-193115-1a80): a monster in range behind a wall, a hit
+        // on us just now, or health under a heal line (the heal wants Magic right after). The corpse
+        // opens in the current stance. A swap already sent for this corpse is waited for as before.
+        if (!_peaceSent)
+        {
+            string why = PeaceBeforeOpenBlockedBy();
+            if (why.Length > 0)
+            {
+                if (_peaceBeforeOpenSkipLog.ShouldLog(why, RynthClock.Now))
+                    Host.Log($"[RynthAi] {LootTag}: no peace before opening the corpse: {why}; it opens in " +
+                             $"{CombatManager.CombatModeName(_combatManager.CurrentCombatMode)} mode (R-20261208-193115-1a80).");
+                return false;
+            }
         }
         // One accepted request per corpse. A refusal (the engine turns stance changes away around a
         // teleport) or a pacing hold is asked again on the next call, inside the same ceiling.
@@ -4869,6 +4897,20 @@ public sealed partial class RynthAiPlugin
         || _openedContainerId != 0
         || _lastWantLoot
         || RynthCore.Plugin.Shared.UseAudit.WorldUseInFlight(Host, out _);
+
+    /// <summary>
+    /// A loot action of ours the server is still answering ("" = none): a corpse pickup's move or a
+    /// corpse/door use. CombatManager's Magic 'too busy' recovery (R-20261208-193115-1a80) waits for
+    /// it, since a change to Peace would cancel it on the server.
+    /// </summary>
+    private string LootActionInFlight()
+    {
+        if (_currentLootItemMovePending && _currentLootItemId != 0)
+            return $"the loot move of 0x{(uint)_currentLootItemId:X8}";
+        if (RynthCore.Plugin.Shared.UseAudit.WorldUseInFlight(Host, out uint used))
+            return $"the use of 0x{used:X8}";
+        return "";
+    }
 
     /// <summary>A fresh session (logout/login): a relog is what clears a server that refuses uses.</summary>
     private void ResetUseRefusalState()

@@ -230,6 +230,7 @@ internal static class ActionPacer
             _errorAnswers.Clear();
             _staleDrops = _latchExpiries = _burstHolds = _emergencyThroughLatch = 0;
             _healWaitAt = 0;
+            _ourModeChangeMs = 0; _ourModeTarget = 0; _magicBusyAnswers = 0;
         }
     }
 
@@ -272,7 +273,7 @@ internal static class ActionPacer
     public static void Forget(string why)
     {
         // A death, portal or logout also ends a refusal streak: a refusal before it must not make one after it look like a long streak.
-        lock (Gate) { _cur = null; ClearBusyLocked(); _refuseSince = 0; _refuseLast = 0; _refuseCount = 0; }
+        lock (Gate) { _cur = null; ClearBusyLocked(); _refuseSince = 0; _refuseLast = 0; _refuseCount = 0; EndMagicBusyEpisodeLocked(); }
     }
 
     // ── Recording what went out ──────────────────────────────────────────────
@@ -1046,7 +1047,13 @@ internal static class ActionPacer
                 // The player's click refused while a cast runs (2026-11-18, R-20261118-214609-a9a8): the
                 // server is busy all the same (the latch), but it says nothing about a cast of ours, so it is
                 // no evidence for the stuck-cast breaker.
-                if (!TakeHandRefusalLocked(now)) _busyRefusals++;
+                if (!TakeHandRefusalLocked(now))
+                {
+                    _busyRefusals++;
+                    // A 'too busy' soon after our own change into Magic (R-20261208-193115-1a80).
+                    if (_ourModeTarget == MagicMode && _ourModeChangeMs != 0 && now - _ourModeChangeMs <= MagicBusyWindowMs)
+                        _magicBusyAnswers++;
+                }
                 return;
             }
             if (_busySince != 0 || _hung != null || _stage != BreakStage.None)
@@ -1642,8 +1649,47 @@ internal static class ActionPacer
             return NoteEngineRefusal(host, mode);
         NoteEngineAccepted(host);
         Begin(host, PacedKind.CombatMode, 0, ModeName(mode), who, seq, mode);
+        lock (Gate) { _ourModeChangeMs = NowMs(); _ourModeTarget = mode; _magicBusyAnswers = 0; }
         return true;
     }
+
+    // -- Magic that answers 'too busy' right after our own change into it ---------------------
+    // R-20261208-193115-1a80: after an idle-peace swap, our change back into Magic was confirmed by
+    // the client, yet the server answered every cast 'too busy' while the character stood in its
+    // peace pose; only a change to Peace and back cleared it. The pacer records our last accepted
+    // mode change and counts the 'too busy' answers (not the player's own hand casts) that come
+    // within MagicBusyWindowMs of a change into Magic. CombatManager reads the count and does the
+    // Peace-and-back once. A mode change that isn't ours ends the episode (NoteClientMode), and so
+    // does a later change of ours, a Forget or the recovery itself.
+
+    /// <summary>'Too busy' answers this soon after our change into Magic count for the recovery.</summary>
+    public const long MagicBusyWindowMs = 5000;
+    private static long _ourModeChangeMs;   // NowMs of our newest accepted mode change (0 = none / episode over)
+    private static int _ourModeTarget;      // the mode it asked for
+    private static int _magicBusyAnswers;   // 'too busy' answers inside the window after it
+
+    /// <summary>The 'too busy' answers counted since our latest change into Magic (0 when that change
+    /// wasn't to Magic or the episode is over); <paramref name="changeAgeMs"/> is that change's age.</summary>
+    public static int MagicBusyAnswersAfterOurChange(out long changeAgeMs)
+    {
+        lock (Gate)
+        {
+            changeAgeMs = _ourModeChangeMs == 0 ? -1 : NowMs() - _ourModeChangeMs;
+            return _ourModeTarget == MagicMode && _ourModeChangeMs != 0 ? _magicBusyAnswers : 0;
+        }
+    }
+
+    /// <summary>The client's mode changed (the engine's notice). A mode other than the one we last
+    /// asked for is a change that isn't ours (the player's own toggle): the episode ends.</summary>
+    public static void NoteClientMode(int mode)
+    {
+        lock (Gate) { if (_ourModeChangeMs != 0 && mode != _ourModeTarget) EndMagicBusyEpisodeLocked(); }
+    }
+
+    /// <summary>The recovery ran (or no longer applies): later answers belong to no episode.</summary>
+    public static void EndMagicBusyEpisode() { lock (Gate) EndMagicBusyEpisodeLocked(); }
+
+    private static void EndMagicBusyEpisodeLocked() { _ourModeChangeMs = 0; _ourModeTarget = 0; _magicBusyAnswers = 0; }
 
     // -- The engine turning a mode change away -----------------------------------------------
     // ChangeCombatMode returns false when the engine refused: it turns non-teardown actions away for

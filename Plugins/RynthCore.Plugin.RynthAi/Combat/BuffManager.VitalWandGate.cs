@@ -194,7 +194,8 @@ public partial class BuffManager
     /// <summary>A healing kit AttemptHealthKitUse could pick (a listed one, else the pack's).</summary>
     private bool HasUsableHealthKit()
     {
-        if (_worldObjectCache == null) return false;
+        // Healing untrained: no kit heals, so none refuses a spell's swap (R-20261208-195041-e555).
+        if (_worldObjectCache == null || KitSkillBlock() != null) return false;
         foreach (var r in _settings.ConsumableRules)
             if (r.Type.Equals("HealthKit", StringComparison.OrdinalIgnoreCase)
                 && !(r.Name ?? "").Contains("Stamina Kit", StringComparison.OrdinalIgnoreCase)
@@ -211,7 +212,7 @@ public partial class BuffManager
     private bool HealthKitUnderMinSuccess(out string kitName)
     {
         kitName = "";
-        if (_worldObjectCache == null) return false;
+        if (_worldObjectCache == null || KitSkillBlock() != null) return false;   // no kit at all, not a poor one
         WorldObject? kit = null;
         foreach (var r in _settings.ConsumableRules)
             if (r.Type.Equals("HealthKit", StringComparison.OrdinalIgnoreCase)
@@ -234,7 +235,7 @@ public partial class BuffManager
     // the old last resort then used the kit anyway).
     private bool HasUsableStaminaKit()
     {
-        if (!_host.HasUseObjectOn || !HasPackKit("Stamina Kit")) return false;
+        if (!_host.HasUseObjectOn || !HasPackKit("Stamina Kit") || KitSkillBlock() != null) return false;   // Healing untrained
         if (BestPackStaminaKit() is not WorldObject kit) return true;
         uint missing = _vitals.MaxStamina > _vitals.CurrentStamina ? _vitals.MaxStamina - _vitals.CurrentStamina : 0;
         return KitChanceOk(kit.Id, kit.Name ?? "", missing, _settings.PeaceModeForKits && !_vitalsNoPeaceSwitch,

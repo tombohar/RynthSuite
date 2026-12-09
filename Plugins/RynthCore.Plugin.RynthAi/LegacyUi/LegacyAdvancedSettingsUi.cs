@@ -665,6 +665,12 @@ internal sealed class LegacyAdvancedSettingsUi
                     ImGui.SetTooltip("Auto (weakness) picks only: swap to another element only when it does at least this\n" +
                                      "much more damage than the weapon in hand. A launcher swap with other ammo costs about 4 s.\n" +
                                      "Damage tab, slayer and Monsters rule picks always swap. 0 = off.");
+                ImGui.Checkbox("Slayer Must Match Element", ref _settings.SlayerMatchesElement);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("A slayer of the monster is used only when its element is the one wanted: the Monsters\n" +
+                                     "rule's damage type, else the weakest element a listed weapon has. With no slayer of it,\n" +
+                                     "the weapon of that element. A slayer of another element only when no weapon of that\n" +
+                                     "element exists. Off: a slayer is always used first. Default off.");
 
                 ImGui.Separator();
                 ImGui.Spacing();
