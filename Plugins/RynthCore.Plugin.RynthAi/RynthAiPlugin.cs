@@ -1233,6 +1233,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ["NavStopTurnAngle"] = (1, 90), ["NavResumeTurnAngle"] = (1, 45), ["NavDeadZone"] = (0.5, 20), ["NavSweepMult"] = (0.5, 10),
         ["NavLookaheadYards"] = (0, 30), ["NavShortcutYards"] = (0, 10), ["NavTurnRateDegPerSec"] = (30, 720), ["NavTier1TurnSpeed"] = (0.5, 15), ["PostPortalDelaySec"] = (0, 30),
         ["NavOffTrackYards"] = (160, 1000), ["NavMaxDetourAttempts"] = (1, 10),
+        ["NavUseReachYards"] = (NavUseWhenPassing.ReachYardsMin, NavUseWhenPassing.ReachYardsMax),
         ["DunPatrolCoverage"] = (0, (int)PatrolCoverage.Sweep), ["DunPatrolSkipDeadEnds"] = (DungeonPatrolOptions.MaxDeadEndCellsMin, DungeonPatrolOptions.MaxDeadEndCellsMax),
         ["DunPatrolWallDistance"] = (DungeonPatrolOptions.WallClearanceMin, DungeonPatrolOptions.WallClearanceMax),
         ["DunPatrolLookInSize"] = (DungeonPatrolOptions.LookInRoomMin, DungeonPatrolOptions.LookInRoomMax),
@@ -2345,7 +2346,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                         _navStoppedFor = BotActivity.Idle;
 
                         bool doorBlocking = TickDoorInteraction();
-                        if (!doorBlocking)
+                        // Use When Passing: only on nav's own tick (never mid-fight or mid-loot).
+                        bool useBlocking = !doorBlocking && navOwnsTick && TickUseWhenPassing(settings);
+                        if (!doorBlocking && !useBlocking)
                             _navigationEngine?.Tick();
                     }
                     else

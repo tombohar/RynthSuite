@@ -17,6 +17,7 @@ internal static class Program
         NavRouteParserTests.Register(runner);
         NavFormatTests.Register(runner);
         NavFolderTests.Register(runner);
+        NavUseWhenPassingTests.Register(runner);
         CombatStallWatchdogTests.Register(runner);
         DirtyFightingHeightTests.Register(runner);
         CreatureWeaknessTests.Register(runner);
