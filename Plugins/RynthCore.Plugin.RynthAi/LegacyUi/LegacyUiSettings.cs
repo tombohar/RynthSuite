@@ -250,11 +250,12 @@ public sealed class LegacyUiSettings
     /// </summary>
     public bool LootChestsMacroOff = true;
     /// <summary>
-    /// Pickup with macro off > Leave the chest open (2026-11-02, off by default: the chest is closed when done, as before): when the pickup is done the
-    /// chest stays open and chat says so, instead of RynthAi closing it (a chest that locks itself on close
-    /// can't be opened again without its key or quest item).
+    /// Pickup with macro off > Leave the chest open (2026-11-02; on by default since 2026-12-09, it was off): when the pickup is
+    /// done the chest stays open and chat says so, instead of RynthAi closing it (a chest that locks itself on close
+    /// can't be opened again without its key or quest item; on by default after a report that closing a chest
+    /// ruined a new character's gear). Unticked, RynthAi closes the chest when it has taken something.
     /// </summary>
-    public bool LootChestsMacroOffLeaveOpen = false;
+    public bool LootChestsMacroOffLeaveOpen = true;
     /// <summary>
     /// Loot Nearby Chests (2026-11-14, off by default): while the macro runs with Looting on and no
     /// fight, a chest within loot range is walked to, opened and looted by the loot profile, then
@@ -1789,7 +1790,7 @@ public sealed class SettingsBridgePayload
     public bool LootOnlyRareCorpses { get; set; }
     public bool LootJumpEnabled { get; set; }
     public bool LootChestsMacroOff { get; set; } = true;   // an engine that doesn't know it leaves it on
-    public bool LootChestsMacroOffLeaveOpen { get; set; }   // off: an engine that doesn't know it closes, as before
+    public bool LootChestsMacroOffLeaveOpen { get; set; } = true;   // an engine that doesn't know it leaves it open
     public bool? LootNearbyChests { get; set; }             // Loot Nearby Chests; absent (an engine without the row) = unchanged
     public int? ChestRelockWaitSec { get; set; }           // Item Tool's re-lock wait; absent (the engine has no row for it) = unchanged
     public int LootJumpHeight { get; set; }

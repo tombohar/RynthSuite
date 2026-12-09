@@ -464,7 +464,7 @@ internal static class ChestLootTests
 
     private static void PickupLeavesChestOpen()
     {
-        Check.False(new LegacyUiSettings().LootChestsMacroOffLeaveOpen, "Leave the chest open is off by default (the chest is closed)");
+        Check.True(new LegacyUiSettings().LootChestsMacroOffLeaveOpen, "Leave the chest open is on by default (the chest stays open)");
         foreach (bool leaveOpen in new[] { true, false })
         {
             BaseWorld();
@@ -513,7 +513,7 @@ internal static class ChestLootTests
         var host = FakeHost.Create(Player);
         var bot = new Bot(host);
         bot.S.IsMacroRunning = false;
-        bot.S.LootChestsMacroOffLeaveOpen = false;   // the default
+        bot.S.LootChestsMacroOffLeaveOpen = false;   // unticked: a chest it took something from is closed
         bot.Create(Chest, Spoon);                     // only an item the profile leaves
 
         bot.ServerOpens(Chest);
