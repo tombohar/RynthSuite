@@ -2185,6 +2185,8 @@ internal sealed partial class LegacyDashboardRenderer
         dst.NavResumeNearest         = tmp.NavResumeNearest;
         dst.NavOffTrackYards         = Math.Max(160f, tmp.NavOffTrackYards);
         dst.NavMaxDetourAttempts     = Math.Clamp(tmp.NavMaxDetourAttempts, 1, 10);
+        dst.NavUseNames              = tmp.NavUseNames ?? string.Empty;
+        dst.NavUseReachYards         = NavUseWhenPassing.ClampReach(tmp.NavUseReachYards);
         dst.DunPatrolCoverage        = tmp.DunPatrolCoverage;
         dst.DunPatrolSkipDeadEnds    = tmp.DunPatrolSkipDeadEnds;
         dst.DunPatrolAvoidFloors     = tmp.DunPatrolAvoidFloors;

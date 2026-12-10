@@ -901,6 +901,23 @@ internal sealed class LegacyAdvancedSettingsUi
 
                 ImGui.Spacing();
                 ImGui.Separator();
+                ImGui.Text("Use When Passing");
+
+                ImGui.SetNextItemWidth(240);
+                ImGui.InputTextWithHint("Objects##navuse", "e.g. Crystal, Lever", ref _settings.NavUseNames, 256);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("While a nav route runs, an object with one of these names (the whole name, any case; separate names with commas) within reach is used once: the route stops, waits up to 4 s for the use, then goes on. The same object is used again only after a minute. Empty = off.\nFor Crystalline dungeons' Crystals, levers and switches.");
+                if (!string.IsNullOrWhiteSpace(_settings.NavUseNames))
+                {
+                    ImGui.SetNextItemWidth(80);
+                    ImGui.InputFloat("Use Reach (yd)", ref _settings.NavUseReachYards, 0.5f, 1f, "%.1f");
+                    _settings.NavUseReachYards = NavUseWhenPassing.ClampReach(_settings.NavUseReachYards);
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip("How close a listed object must be (and about the same height) to be used.");
+                }
+
+                ImGui.Spacing();
+                ImGui.Separator();
                 ImGui.Text("Getting Back On Route");
 
                 ImGui.Checkbox("Go To Closest Waypoint", ref _settings.NavResumeNearest);
