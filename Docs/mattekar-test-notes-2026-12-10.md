@@ -16,7 +16,7 @@ before we start, since it changes things for every Rynth user.
 1. **Quiet until Run.** Nothing acts on its own until the player presses Run: no chest looting, salvage combining, mana
    tapping or auto cram with the macro off. The player turns on what they want.
 2. **One short setup page.** Weapons, buffs, looting and Run in one place, with everything else under Advanced.
-3. **Safety.** Never loot a player's own storage, and never salvage a rare.
+3. **Safety.** Never loot a player's own storage.
 
 Along the way: the patrol corners (below, 2), then the rest of "Not fixed". Later, one-click setup, so nobody has to match
 a RynthHost with a RynthAi and start them in the right order.
