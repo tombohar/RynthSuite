@@ -8,6 +8,19 @@ Branches, both off `rynthhost`:
 
 Tested in game: attacking, weapon swaps, a patrol, the Items window. "Not confirmed" marks what wasn't.
 
+## Where we're headed
+
+Our #1 priority is making RynthAi simpler for a new player. These are plans: nothing here is built, and we'd like your view
+before we start, since it changes things for every Rynth user.
+
+1. **Quiet until Run.** Nothing acts on its own until the player presses Run: no chest looting, salvage combining, mana
+   tapping or auto cram with the macro off. The player turns on what they want.
+2. **One short setup page.** Weapons, buffs, looting and Run in one place, with everything else under Advanced.
+3. **Safety.** Never loot a player's own storage, and never salvage a rare.
+
+Along the way: the patrol corners (below, 2), then the rest of "Not fixed". Later, one-click setup, so nobody has to match
+a RynthHost with a RynthAi and start them in the right order.
+
 ## Fixed on these branches
 
 | What | Why | Change |
