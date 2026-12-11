@@ -32,6 +32,11 @@ namespace RynthCore.Plugin.RynthAi;
 ///     <see cref="MaxBusyRefunds"/> times per weapon before they count. A portal or recall
 ///     (<see cref="NewPlace"/>) ends every rest (2026-10-15, Silentkelpie: a house recall and a
 ///     portal each spent all 3 tries on 'too busy' and benched the better weapon for 2 min).
+///   * Exempt swaps (2026-11-29, "Swap to a wand for debuffs"): the two legs of a debuff wand detour
+///     (weapon -> wand, wand -> weapon) are asked about and sent with <c>exempt</c>. The dwell and the
+///     window cap don't hold them, and their landing is not recorded (not a swap to flip back from, not
+///     counted toward the cap). DebuffWandDetour bounds them instead. One in flight, tries, rests and
+///     'too busy' work as for any swap.
 /// </summary>
 internal sealed class WeaponSwapTracker
 {
@@ -68,6 +73,7 @@ internal sealed class WeaponSwapTracker
     private int _lastFrom, _lastTo;
     private DateTime _lastLandedAt = DateTime.MinValue;
     private int _askKey, _pendingKey, _lastKey;   // the fight (target id) each swap was for; 0 = unknown
+    private bool _pendingExempt;                   // the swap in flight is a debuff wand detour's leg (Sent exempt)
     // Weapons seen in a wielded slot (the engine's equipment list) during their current run of
     // wields. A new run (the first send after the count was cleared) forgets the sighting, so a
     // weapon that later stops reaching the hand is given up on again.
@@ -161,7 +167,7 @@ internal sealed class WeaponSwapTracker
     /// target (WeaponPlan.ForThisMonster); for a new target the window cap doesn't hold it.
     /// </summary>
     public Step Next(int chosenId, int inHandId, DateTime now, Func<int, string>? nameOf = null, int forKey = 0,
-        bool forThisMonster = false)
+        bool forThisMonster = false, bool exempt = false)
     {
         HoldReason = "";
         _askKey = forKey;
@@ -200,7 +206,10 @@ internal sealed class WeaponSwapTracker
             return Step.Hold;
         }
 
-        if (inHandId != 0)
+        // A debuff wand detour (exempt, "Swap to a wand for debuffs"): its two legs are bounded by the
+        // detour itself (DebuffWandDetour: one per monster, a gap, a window cap, a timeout), so neither
+        // the dwell nor the window cap holds them. One in flight, the rests and 'too busy' still apply.
+        if (inHandId != 0 && !exempt)
         {
             bool sameFight = forKey == 0 || _lastKey == 0 || forKey == _lastKey;
             if (sameFight && chosenId == _lastFrom && inHandId == _lastTo && (now - _lastLandedAt).TotalMilliseconds < MinDwellMs)
@@ -223,9 +232,10 @@ internal sealed class WeaponSwapTracker
     }
 
     /// <summary>A wield of <paramref name="id"/> was sent with <paramref name="fromId"/> in hand.</summary>
-    public void Sent(int id, int fromId, DateTime now)
+    public void Sent(int id, int fromId, DateTime now, bool exempt = false)
     {
         _pendingKey = _askKey;   // the fight the last Next was asked about
+        _pendingExempt = exempt;
         _pendingId = id;
         _pendingFrom = fromId;
         _pendingAt = now;
@@ -301,6 +311,7 @@ internal sealed class WeaponSwapTracker
         _lastLandedAt = DateTime.MinValue;
         _lastSentAt = DateTime.MinValue;
         _askKey = _pendingKey = _lastKey = 0;
+        _pendingExempt = false;
         HoldReason = "";
         Notice = null;
     }
@@ -314,6 +325,9 @@ internal sealed class WeaponSwapTracker
             if (ms >= 0 && ms < 30_000)
                 _landLatencyMs = _landLatencyMs <= 0 ? ms : _landLatencyMs * 0.7 + ms * 0.3;
         }
+        // An exempt swap (a debuff wand detour's leg) isn't one of the fight's weapon choices: it is
+        // neither "the weapon just swapped away from" nor counted toward the window cap.
+        if (_pendingExempt) { _pendingExempt = false; _pendingId = _pendingFrom = 0; return; }
         if (_pendingFrom != 0 && _pendingFrom != _pendingId)
         {
             _lastFrom = _pendingFrom;

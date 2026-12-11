@@ -131,6 +131,8 @@ internal static class Program
         LootCorpseTests.Register(runner);
         LootRetryTimingTests.Register(runner);
         LootClaimMismatchTests.Register(runner);
+        LootKillerHoldTests.Register(runner);
+        LootRightsTests.Register(runner);
         BoostNavTests.Register(runner);
         NavHeadingTests.Register(runner);
         LootNothingLineTests.Register(runner);
@@ -203,6 +205,7 @@ internal static class Program
         DebuffRenewTests.Register(runner);
         VoidDebuffTests.Register(runner);
         DebuffPassTests.Register(runner);
+        DebuffWandTests.Register(runner);
         ProfileLoadTests.Register(runner);
         ActivityInterfaceTests.Register(runner);
         CastNoDamageTests.Register(runner);

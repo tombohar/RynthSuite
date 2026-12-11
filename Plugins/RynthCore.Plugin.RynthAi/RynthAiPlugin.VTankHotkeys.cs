@@ -14,6 +14,8 @@ namespace RynthCore.Plugin.RynthAi;
 //   /ra fightselected [on|off]                     Fight the monster I select (no argument: toggle)
 //   /ra meleewalls [on|off]                        Melee through walls (no argument: toggle)
 //   /ra debuffall [on|off]                         Debuff every monster in range before attacking (no argument: toggle)
+//   /ra debuffwand [on|off|status|hit on|off]      Swap to a wand for debuffs (RynthAiPlugin.DebuffWand.cs)
+//   /ra buffwanddefense [on|off|status]            Buff with the best melee-defense wand (RynthAiPlugin.DebuffWand.cs)
 //   /ra meleelow|meleemid|meleehigh                melee attack height
 //   /ra navaddpt                 NavAddPt          waypoint at your position (same as /ra addnavpt)
 //   /ra testitem                 TestItem          the selected item against the loot profile
@@ -62,6 +64,10 @@ public sealed partial class RynthAiPlugin
             case "meleethroughwalls": HandleMeleeWallsCommand(parts); return true;
             case "debuffall":
             case "debuffallfirst": HandleDebuffAllCommand(parts); return true;
+            case "debuffwand":
+            case "debuffwithwand": HandleDebuffWandCommand(parts); return true;      // RynthAiPlugin.DebuffWand.cs
+            case "buffwanddefense":
+            case "buffwanddef":   HandleBuffWandDefenseCommand(parts); return true; // RynthAiPlugin.DebuffWand.cs
             case "meleelow":      SetMeleeAttackHeight(0); return true;
             case "meleemid":
             case "meleemedium":   SetMeleeAttackHeight(1); return true;

@@ -226,7 +226,8 @@ internal static class WeaponList
     /// </summary>
     public static int FindWand(IEnumerable<ItemRule> rules, Func<int, WorldObject?> lookup, Func<WorldObject, bool> isWielded,
         IEnumerable<WorldObject> inventory, bool allowUnlisted, out bool unlisted, Func<WorldObject, bool>? skip = null,
-        Func<WorldObject, int>? rank = null)
+        Func<WorldObject, int>? rank = null, Func<WorldObject, double>? meleeDefense = null,
+        WandRanking.Use use = WandRanking.Use.Any)
     {
         // 2026-10-18 deep dive (Drakkon): the wand is the caster in hand, else a listed caster that is
         // carried and not skipped (lowest rank first, then list order). Any other caster from the pack
@@ -234,17 +235,24 @@ internal static class WeaponList
         // dropped or lost (owner, 2026-10-18), and allowUnlisted. A listed caster that is carried but
         // can't be wielded never opens the pack: the old fallback had Drakkon trying casters he never
         // listed, and the same-name stand-in took any pack item named "Wand" for his lost one.
+        // The order among the candidates is WandRanking's (2026-11-29): with meleeDefense given (Buff
+        // with the best melee-defense wand) the highest melee defense bonus first; then the rank, then
+        // list order. Without it the order is the old one exactly (rank, then list order).
         unlisted = false;
         var pack = inventory as ICollection<WorldObject> ?? new List<WorldObject>(inventory);
         var carried = new HashSet<int>();
         foreach (var wo in pack) carried.Add(wo.Id);
         // A caster already in hand is the one to use, listed or not: it is wielded, so it can be.
+        // That holds with meleeDefense too: a caster in hand is never swapped for another one.
         foreach (var wo in pack)
             if (IsWand(wo) && isWielded(wo)) return wo.Id;
+        bool preferDefense = meleeDefense != null;
         bool anyListedCarried = false;
-        int best = 0, bestRank = int.MaxValue;
+        var cands = new List<WandRanking.Candidate>();
+        int index = 0;
         foreach (var r in rules)
         {
+            int at = index++;
             var wo = lookup(r.Id);
             if (wo == null || !IsWand(wo)) continue;
             if (isWielded(wo)) return r.Id;
@@ -253,16 +261,20 @@ internal static class WeaponList
             if (!carried.Contains(wo.Id)) continue;
             anyListedCarried = true;
             if (skip != null && skip(wo)) continue;   // can't be wielded (requirement, not identified yet, refused)
-            int k = rank?.Invoke(wo) ?? 0;
-            if (k < bestRank) { best = r.Id; bestRank = k; }
+            cands.Add(WandRanking.Make(r.Id, at, rank?.Invoke(wo) ?? 0, preferDefense ? meleeDefense!(wo) : 1.0,
+                WandRanking.RolePreference(r, use)));
         }
+        int best = WandRanking.Best(cands, preferDefense);
         if (best != 0 || anyListedCarried || !allowUnlisted) return best;
+        cands.Clear();
+        index = 0;
         foreach (var wo in pack)
         {
+            int at = index++;
             if (wo.ObjectClass != AcObjectClass.WandStaffOrb || (skip != null && skip(wo))) continue;
-            int k = rank?.Invoke(wo) ?? 0;
-            if (k < bestRank) { best = wo.Id; bestRank = k; }
+            cands.Add(WandRanking.Make(wo.Id, at, rank?.Invoke(wo) ?? 0, preferDefense ? meleeDefense!(wo) : 1.0, 0));
         }
+        best = WandRanking.Best(cands, preferDefense);
         unlisted = best != 0;
         return best;
     }

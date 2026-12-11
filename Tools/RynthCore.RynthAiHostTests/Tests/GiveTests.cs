@@ -58,6 +58,36 @@ internal static class GiveTests
         r.Add("give: /ub givea queues a give-all (0), so an unreadable count there sends the whole object", GiveAllQueuesWholeStack);
         r.Add("give: a target that stays busy for a minute is skipped and counted", BusyGivesUpAfterAMinute);
         r.Add("give: a no-answer re-send that could not go out still counts as a try", FailedResendCountsAsATry);
+        r.Add("give: a saved Give Interval of 150 (the old default) loads as 0; a tuned one is kept", OldGiveIntervalLoadsAsZero);
+        r.Add("give: with the interval at 0 each give goes on the tick the last was answered", ZeroIntervalNoGap);
+    }
+
+    private static void OldGiveIntervalLoadsAsZero()
+    {
+        Check.Eq(new LegacyUiSettings().GiveQueueIntervalMs, 0, "new settings: 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(150), 0, "saved 150 (the default until 2026-10-12) -> 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(0), 0, "0 stays 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(-5), 0, "nonsense -> 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(200), 200, "a tuned value is kept");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(9000), 2000, "clamped to the slider's 2000");
+        var old = System.Text.Json.JsonSerializer.Deserialize("{\"GiveQueueIntervalMs\":150}", RynthAiJsonContext.Default.LegacyUiSettings)!;
+        Check.Eq(old.GiveQueueIntervalMs, 150, "the old profile really carries 150");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(old.GiveQueueIntervalMs), 0, "an old profile with 150 loads as 0");
+    }
+
+    private static void ZeroIntervalNoGap()
+    {
+        var w = new World();
+        w.S.GiveQueueIntervalMs = 0;
+        // The fake server answers every give at once. Run ticks the queue 20 times with the clock
+        // standing still: each answer is seen on the next tick and the next give leaves on that tick,
+        // so all three go with no time passing. With the old 150 ms floor only the first would.
+        w.Run("/ub give Mana Mote to Town Crier");
+        Check.Eq(FakeHost.Gives.Count, 3, "all three given, each as soon as the last was answered, no time passing");
+        var w2 = new World();
+        w2.S.GiveQueueIntervalMs = 150;
+        w2.Run("/ub give Mana Mote to Town Crier");
+        Check.Eq(FakeHost.Gives.Count, 1, "a 150 ms floor (the old default) holds the second give though the server answered");
     }
 
     private sealed class World

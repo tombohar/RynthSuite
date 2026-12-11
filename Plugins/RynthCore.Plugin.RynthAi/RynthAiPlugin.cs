@@ -2637,6 +2637,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         try { NoteHandCastChat(text, chatType); } catch { }   // the player casting by hand (RynthAiPlugin.HandCast.cs), before the refusal handlers
         try { NoteServerPolicyChat(text); } catch { }   // DreamWeave's Thread lines (ServerPolicy)
         try { NoteDoorServerText(text); } catch { }   // "The door is locked!" (the door logic)
+        try { NoteLootRightsText(text); } catch { }   // share lines and "no right to loot" refusals (RynthAiPlugin.LootRights.cs)
         try { ItemToolChat(text); } catch { }   // the key's answers (chest looter)
         try { NearbyChestsChat(text); } catch { }   // the lockpick's and key's answers (Loot Nearby Chests)
         try { _sessionStats?.OnChatWindowText(text); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "session stats chat"); }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using RynthCore.Loot;
@@ -16,7 +16,7 @@ namespace RynthCore.RynthAiHostTests.Tests;
 // did in that log: the first weapon out of a hand in a combat mode waits for a forced stance change
 // (1.25 s), a later one is answered at once, a wield in 60 ms, and a caster wielded in a combat mode
 // switches the stance to Magic by itself.
-internal static class HandSwapTests
+internal static partial class HandSwapTests
 {
     private const uint Player = 0x50000D01;
     private const uint STypeLife = 33;
@@ -129,6 +129,8 @@ internal static class HandSwapTests
         r.Add("hand swap: a burst waits for every step it sent, then finishes one step at a time if some didn't land", BurstSequence);
         r.Add("wand swap burst: peace, both hands and the wand in one tick; the wand in hand one round trip later", BurstFast);
         r.Add("wand swap burst: not right after a stance change (the server could defer peace): the step route", BurstWaitsQuiet);
+        r.Add("debuff wand detour (Swap to a wand for debuffs): Hand Wraps -> peace -> Sceptre -> Magic, then back to both Hand Wraps and Melee", DebuffWandRoundTrip);
+        r.Add("debuff wand detour: Fast Weapon Swap off, the legs still go through peace; the setting off leaves the weapons alone", DebuffWandLegsWithoutFastSwap);
     }
 
     // ── The pure sequence ─────────────────────────────────────────────────────

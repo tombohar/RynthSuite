@@ -22,7 +22,7 @@ internal static class OffhandTests
     private const uint Monster = 0x80001001;
     private const uint Wcid = 434343;
     private const uint Sword = 0x80000401, Dagger = 0x80000402, Great = 0x80000403, Shield = 0x80000404,
-                       Round = 0x80000405, Bow = 0x80000406, Arrows = 0x80000407, Wand = 0x80000408;
+                       Round = 0x80000405, Bow = 0x80000406, Arrows = 0x80000407, Wand = 0x80000408, ThrownAxe = 0x80000409;
     // Two matched pairs of one-handed weapons for dual wield (an element each).
     private const uint ColdA = 0x80000411, ColdB = 0x80000412, FireA = 0x80000413, FireB = 0x80000414;
     private const uint Pack = 0x80000501;
@@ -60,6 +60,7 @@ internal static class OffhandTests
         r.Add("offhand: None -> hands off (a worn shield is never taken off)", NoneHandsOff);
         r.Add("offhand (#rynth-issues 11-28): after buffing stowed both dual-wield weapons, the old main one goes back in the off hand", DualPairBackAfterBuff);
         r.Add("offhand (#rynth-issues 11-28): a shield buffing took off goes back on under a rule's Offhand None (an empty off hand only)", StowedShieldBackUnderNone);
+        r.Add("offhand (R-20261210-070737-27ff): a thrown weapon that does not stack is Thrown by its combat style, and gets its stowed shield put back; a bow is still a Launcher", ThrownByStyle);
         r.Add("offhand: an unlisted shield is never wielded", UnlistedNeverUsed);
         r.Add("offhand: no flip-flop, and a retry cap", NoFlipFlop);
         r.Add("offhand: the Items list (shields aren't weapons, no element) and buffing's wand", ItemsAndBuffing);
@@ -149,6 +150,7 @@ internal static class OffhandTests
     {
         public readonly LegacyUiSettings S = new();
         public readonly CombatManager C;
+        public readonly WorldObjectCache Cache;
         public readonly MonsterDamageStore Store = new();
         public readonly WorldObject Target;
         public int InHand;
@@ -176,6 +178,9 @@ internal static class OffhandTests
             Item(Arrows, "Arrow", 0x100, AmmoSlot);
             FakeHost.Ints[(Arrows, 50)] = 1; FakeHost.Ints[(Arrows, 12)] = 100; FakeHost.Ints[(Arrows, 11)] = 250;
             Item(Wand, "Wand", 0x8000, HeldSlot);
+            // A thrown weapon that doesn't stack: DefaultCombatStyle ThrownWeapon (0x80), MaxStackSize 0 (R-20261210-070737-27ff).
+            Item(ThrownAxe, "Throwing Axe", 0x100, MissileSlot, combatUse: 2);
+            FakeHost.Ints[(ThrownAxe, 46)] = 0x80;
             if (pairs)
             {
                 Item(ColdA, "Cold Sword", 0x1, MeleeSlot, combatUse: 1);
@@ -191,9 +196,10 @@ internal static class OffhandTests
             // ownership read (GetObjectOwnershipInfo: the item's own container field).
             if (contents) { FakeHost.Names[Pack] = "Pack"; FakeHost.ItemTypes[Pack] = 0x200; FakeHost.Containers[Pack] = Player; }
             var host = FakeHost.Create(wielderInfo ? Player : 0);
-            var ids = new List<uint> { Sword, Dagger, Great, Shield, Round, Bow, Arrows, Wand };
+            var ids = new List<uint> { Sword, Dagger, Great, Shield, Round, Bow, Arrows, Wand, ThrownAxe };
             if (pairs) ids.AddRange(new[] { ColdA, ColdB, FireA, FireB });
             var cache = FakeHost.MakeCache(host, Player, ids.ToArray());
+            Cache = cache;
             C = new CombatManager(host, S, cache);
             C.SetPlayerId(Player);
             C.SetDamageStores(null, Store);
@@ -289,6 +295,44 @@ internal static class OffhandTests
         SetFightWeapons(solo, Sword, 0);
         solo.C.NoteOffhandStowed(unchecked((int)Dagger));
         Check.Eq(solo.C.OffhandPlanFor(solo.Target, null, unchecked((int)Dagger)).Id, 0, "no pair last fight: nothing to put back");
+    }
+
+    private static void ThrownByStyle()
+    {
+        var rig = new Rig();
+        var axe = rig.Cache[unchecked((int)ThrownAxe)]!;
+        Check.False(FakeHost.Ints.ContainsKey((ThrownAxe, 11)), "the axe doesn't stack");
+        Check.Eq(CombatManager.MainKindOf(axe), MainHandKind.Thrown, "DefaultCombatStyle 0x80: thrown, though MaxStackSize is 0");
+        Check.Eq(CombatManager.LauncherTypeOf(axe), 0, "and it needs no ammo type");
+        Check.True(CombatManager.IsThrownWeapon(axe), "IsThrownWeapon agrees");
+
+        // A bow by its combat style, and by the old stack test when the style isn't known.
+        FakeHost.Ints[(Bow, 46)] = 0x10;
+        var bow = rig.Cache[unchecked((int)Bow)]!;
+        Check.Eq(CombatManager.MainKindOf(bow), MainHandKind.Launcher, "a bow (style 0x10) is a launcher");
+        FakeHost.Ints[(Bow, 46)] = 0x400;
+        Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)Bow)]!), MainHandKind.Launcher, "an atlatl style is a launcher");
+        FakeHost.Ints.Remove((Bow, 46));
+        Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)Bow)]!), MainHandKind.Launcher, "no style, no stack: a launcher as before");
+        FakeHost.Ints.Remove((ThrownAxe, 46));
+        Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)ThrownAxe)]!), MainHandKind.Launcher, "no style, no stack: a launcher as before");
+        FakeHost.Ints[(ThrownAxe, 11)] = 250;
+        Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)ThrownAxe)]!), MainHandKind.Thrown, "no style but a stack: thrown as before");
+        FakeHost.Ints.Remove((ThrownAxe, 11));
+        FakeHost.Ints[(ThrownAxe, 46)] = 0x80;
+
+        // The shield buffing took off goes back under a thrown weapon (ACE lets a thrown weapon keep one).
+        var back = new Rig();
+        back.List(ThrownAxe);
+        back.C.NoteOffhandStowed(unchecked((int)Shield));
+        var plan = back.C.OffhandPlanFor(back.Target, null, unchecked((int)ThrownAxe));
+        Check.Eq(unchecked((uint)plan.Id), Shield, "the stowed shield is put back with a thrown weapon: " + plan.Source);
+
+        // An ammo launcher can't take one.
+        var bowRig = new Rig();
+        bowRig.List(Bow);
+        bowRig.C.NoteOffhandStowed(unchecked((int)Shield));
+        Check.Eq(bowRig.C.OffhandPlanFor(bowRig.Target, null, unchecked((int)Bow)).Id, 0, "a bow: the shield stays in the pack");
     }
 
     private static void StowedShieldBackUnderNone()

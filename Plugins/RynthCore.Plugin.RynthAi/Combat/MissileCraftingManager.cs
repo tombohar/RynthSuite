@@ -751,6 +751,9 @@ public class MissileCraftingManager
             // (no "crossbow" in the name reads as a bow, and arrows went on at the crossbow).
             if (WorldObjectCache.IsAmmo(item) || !IsPlayerWielded(item) || !LooksLikeMissileWeapon(item))
                 continue;
+            // A thrown weapon is its own ammo: no launcher, nothing to craft for (R-20261210-070737-27ff).
+            if (CombatManager.IsThrownWeapon(item))
+                continue;
 
             // The launcher's AmmoType when known (a crossbow not named so is still a crossbow), else its name.
             int lt = CombatManager.LauncherTypeOf(item);

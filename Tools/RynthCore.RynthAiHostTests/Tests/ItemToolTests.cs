@@ -46,7 +46,7 @@ internal static class ItemToolTests
         r.Add("chest looter: the re-lock wait is the 'Chest re-lock wait (s)' setting, clamped 1..600; after the loot it waits for the close seen (or 2 s); a change applies to the wait running", ChestRelockSetting);
         r.Add("chest looter: after a short re-lock wait the asks follow it (never under 5 s apart), bounded; a long wait still ends when the chest reads locked", ChestRelockProbes);
         // Quick give state machine
-        r.Add("quick give: one give at a time, each after the last landed, paced; done when none is left", GiveOneAtATime);
+        r.Add("quick give: one give at a time, each on the tick the last landed; done when none is left", GiveOneAtATime);
         r.Add("quick give: an NPC that takes one per give: each stack is given again until it is gone (R-20261125-205340-1218)", GiveOnePerStack);
         r.Add("quick give: a refused item is left out; three refusals in a row stop it", GiveRefusals);
         r.Add("quick give: stops when the target vanishes, changes, moves away or a fight starts", GiveStopConditions);
@@ -797,7 +797,14 @@ internal static class ItemToolTests
         env.Run(20_000, () => !qg.Running);
         Check.Eq(string.Join(",", env.Sent.Select(s => s.Item)), "1,2,3", "each item once, in order");
         for (int i = 1; i < env.Sent.Count; i++)
-            Check.True(env.Sent[i].At - env.Sent[i - 1].At >= env.LandMs + QuickGive.PaceMs - 50, $"give {i + 1} waited for the last to land and the pace ({env.Sent[i].At - env.Sent[i - 1].At} ms)");
+        {
+            long gap = env.Sent[i].At - env.Sent[i - 1].At;
+            Check.True(gap >= env.LandMs, $"give {i + 1} waited for the last to land ({gap} ms)");
+            // As fast as UtilityBelt's giver: the next give goes on the tick the last landed, with no
+            // extra pace (it was 350 ms more, plus a 50 ms think, until 2026-12-10).
+            Check.True(gap <= env.LandMs, $"give {i + 1} went on the landing tick, no extra wait ({gap} ms, landing {env.LandMs} ms)");
+        }
+        Check.Eq(QuickGive.PaceMs, 0L, "no pace after a landing");
         Check.Eq(qg.Given, 3, "three given");
         Check.False(qg.Running, "done");
         Check.True(env.Said.Last().Contains("done"), "says it is done: " + env.Said.Last());

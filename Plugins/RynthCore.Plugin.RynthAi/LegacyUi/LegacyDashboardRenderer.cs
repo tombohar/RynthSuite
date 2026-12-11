@@ -1436,6 +1436,9 @@ internal sealed partial class LegacyDashboardRenderer
                 FightSelectedTarget        = s.FightSelectedTarget,
                 MeleeThroughWalls          = s.MeleeThroughWalls,
                 DebuffAllBeforeAttacking   = s.DebuffAllBeforeAttacking,
+                DebuffWithWandInMelee      = s.DebuffWithWandInMelee,
+                DebuffWandSkipWhenHit      = s.DebuffWandSkipWhenHit,
+                BuffWandPrefersDefense     = s.BuffWandPrefersDefense,
                 RingRange                  = s.RingRange,
                 ApproachRange              = s.ApproachRange,
                 CorpseApproachRangeMax     = s.CorpseApproachRangeMax,
@@ -1533,6 +1536,7 @@ internal sealed partial class LegacyDashboardRenderer
                 EnableCombineSalvage       = s.EnableCombineSalvage,
                 CombineBagsDuringSalvage   = s.CombineBagsDuringSalvage,
                 SalvageWithoutPanel        = s.SalvageWithoutPanel,
+                LootSalvageWithoutUst      = s.LootSalvageWithoutUst,
                 LootInterItemDelayMs       = s.LootInterItemDelayMs,
                 LootContentSettleMs        = s.LootContentSettleMs,
                 LootEmptyCorpseMs          = s.LootEmptyCorpseMs,
@@ -1741,6 +1745,9 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.FightSelectedTarget is bool fightSel) s.FightSelectedTarget = fightSel;             // absent = unchanged
             if (p.MeleeThroughWalls is bool meleeWalls) s.MeleeThroughWalls = meleeWalls;               // absent = unchanged
             if (p.DebuffAllBeforeAttacking is bool debuffAll) s.DebuffAllBeforeAttacking = debuffAll;  // absent = unchanged
+            if (p.DebuffWithWandInMelee is bool debuffWand) s.DebuffWithWandInMelee = debuffWand;      // absent = unchanged
+            if (p.DebuffWandSkipWhenHit is bool wandHit) s.DebuffWandSkipWhenHit = wandHit;           // absent = unchanged
+            if (p.BuffWandPrefersDefense is bool wandDef) s.BuffWandPrefersDefense = wandDef;         // absent = unchanged
             s.RingRange                  = p.RingRange;
             s.ApproachRange              = p.ApproachRange;
             s.CorpseApproachRangeMax     = p.CorpseApproachRangeMax;
@@ -1839,6 +1846,7 @@ internal sealed partial class LegacyDashboardRenderer
             s.EnableCombineSalvage       = p.EnableCombineSalvage;
             s.CombineBagsDuringSalvage   = p.CombineBagsDuringSalvage;
             if (p.SalvageWithoutPanel is bool salvNoPanel) s.SalvageWithoutPanel = salvNoPanel; // absent = unchanged
+            if (p.LootSalvageWithoutUst is bool salvNoUst) s.LootSalvageWithoutUst = salvNoUst;   // absent = unchanged
             s.LootInterItemDelayMs       = p.LootInterItemDelayMs;
             s.LootContentSettleMs        = p.LootContentSettleMs;
             s.LootEmptyCorpseMs          = p.LootEmptyCorpseMs;
@@ -2224,6 +2232,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.EnableCombineSalvage     = tmp.EnableCombineSalvage;
         dst.CombineBagsDuringSalvage = tmp.CombineBagsDuringSalvage;
         dst.SalvageWithoutPanel      = tmp.SalvageWithoutPanel;
+        dst.LootSalvageWithoutUst    = tmp.LootSalvageWithoutUst;
         dst.ShowTargetStaminaMana    = tmp.ShowTargetStaminaMana;
         // Item info (/ra iteminfo, "Describe items when selected") and the nav overlay are whole
         // option objects; a hand-edited profile can carry null or out-of-range values.
@@ -2301,6 +2310,9 @@ internal sealed partial class LegacyDashboardRenderer
         dst.FightSelectedTarget      = tmp.FightSelectedTarget;
         dst.MeleeThroughWalls        = tmp.MeleeThroughWalls;
         dst.DebuffAllBeforeAttacking = tmp.DebuffAllBeforeAttacking;
+        dst.DebuffWithWandInMelee    = tmp.DebuffWithWandInMelee;
+        dst.DebuffWandSkipWhenHit    = tmp.DebuffWandSkipWhenHit;
+        dst.BuffWandPrefersDefense   = tmp.BuffWandPrefersDefense;
         dst.RingRange                = tmp.RingRange;
         dst.HandlerRingEvade         = tmp.HandlerRingEvade;   // obsolete (RynthILT's now): carried so the profile keeps it for RynthILT's one-time import
         dst.ApproachRange            = tmp.ApproachRange;
@@ -2490,7 +2502,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.ShowTerrainPassability   = tmp.ShowTerrainPassability;
         dst.NavLabelMode             = NavLabelModes.Clamp(tmp.NavLabelMode);
         dst.NavGuideLine             = tmp.NavGuideLine;
-        dst.GiveQueueIntervalMs      = tmp.GiveQueueIntervalMs;
+        dst.GiveQueueIntervalMs      = LegacyUiSettings.MigrateGiveQueueIntervalMs(tmp.GiveQueueIntervalMs);
         dst.T11ItemAugsOverride      = tmp.T11ItemAugsOverride;   // obsolete (RynthILT's now): carried for its one-time import
         dst.SpellCastIntervalMs      = tmp.SpellCastIntervalMs;
         dst.StuckCastBreakMs         = tmp.StuckCastBreakMs;

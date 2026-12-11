@@ -4313,6 +4313,7 @@ public partial class CombatManager : IDisposable
 
         if (activeTargetId == 0)
         {
+            TickDebuffDetour(null);   // Swap to a wand for debuffs: no target (the fight may be over)
             if (RearmAfterVitalsStep()) return true;
             // No valid target — go to Peace immediately to stop the client
             // from auto-running toward a distant monster.  The 500ms cooldown
@@ -4476,6 +4477,7 @@ public partial class CombatManager : IDisposable
         // motion-replacing actions that truncate the in-flight cast gesture → orphan the cast
         // → strand Player.IsBusy (relog-only wedge). Magic-only (melee re-equips every tick and
         // never arms the flag); bounded by IsCastInFlight (UseDone-seq or 2.5s); re-runs next tick.
+        TickDebuffDetour(targetObj);   // Swap to a wand for debuffs: the detour's stage before the equip reads it
         if (!(CurrentCombatMode == CombatMode.Magic && IsCastInFlight()))
         {
             if (!EquipWeaponAndSetStance(targetObj, "Auto"))
@@ -4762,11 +4764,15 @@ public partial class CombatManager : IDisposable
                         bool handsBlocked = wandId != 0 && (FindWieldedNonWandWeapon(wandId) != 0 || OffhandInSlot() != 0);
                         if (handsBlocked)
                         {
-                            if (ownPending && !_physicalDebuffSkipWarned)
+                            // Swap to a wand for debuffs (on): the detour through peace to the wand and
+                            // back (CombatManager.DebuffWand.cs). Started: this tick's attack waits.
+                            if (_settings.DebuffWithWandInMelee && TryStartDebuffDetour(targetObj, rule, elem))
+                                return true;
+                            if (ownPending && !_physicalDebuffSkipWarned && !_settings.DebuffWithWandInMelee)
                             {
                                 _physicalDebuffSkipWarned = true;
                                 _host.Log($"[CombatCast] debuffs for '{rule.Name}' skipped in {CombatModeName(CurrentCombatMode)} mode — can't swap to the wand with a weapon in hand");
-                                _host.WriteToChat($"[RynthAi] Debuffs aren't cast in melee/missile mode with a weapon in hand (the wand swap doesn't work there). Fighting without them.", 2);
+                                _host.WriteToChat($"[RynthAi] Debuffs aren't cast with a melee weapon or launcher in hand. To swap to a wand for them, turn on Settings > Combat > Debuffs With a Weapon > Swap to a wand for debuffs (or /ra debuffwand on). Fighting without them.", 2);
                             }
                         }
                         else if (wandId != 0 && (ownPending || PassWantsDebuff())
@@ -5949,6 +5955,15 @@ public partial class CombatManager : IDisposable
     /// </summary>
     internal int ChooseWeapon(WorldObject target, MonsterRule? rule, ref string desired, out string source)
     {
+        // Swap to a wand for debuffs: while the detour wants it, the wand, never the fight's weapon
+        // (CombatManager.DebuffWand.cs). The element stays the plan's (the vulns match the weapon).
+        if (DetourWandChoice(target) is int detourWand)
+        {
+            var p = PlanFor(target, rule);
+            if (p.Element.Length > 0) desired = p.Element;
+            source = "debuff wand (Swap to a wand for debuffs)";
+            return detourWand;
+        }
         var plan = PlanFor(target, rule);
         source = plan.Source;
         if (plan.Element.Length > 0) desired = plan.Element;
@@ -6853,11 +6868,11 @@ public partial class CombatManager : IDisposable
     /// player set it for the target (see WeaponSwapTracker.Next); <paramref name="source"/> (the
     /// plan's reason) goes on a hold's log line.
     /// </summary>
-    private WeaponSwapTracker.Step SwapStepFor(int chosenId, int inHandId, bool forThisMonster, string? source)
+    private WeaponSwapTracker.Step SwapStepFor(int chosenId, int inHandId, bool forThisMonster, string? source, bool exempt = false)
     {
         DateTime now = RynthClock.Now;
         FoldServerAnswer(SwapTracker, now);
-        var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster);
+        var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster, exempt: exempt);
         if (SwapTracker.Notice != null)
         {
             _host.Log($"[EquipDiag] {SwapTracker.Notice}");
@@ -7028,7 +7043,7 @@ public partial class CombatManager : IDisposable
         DateTime now = RynthClock.Now;
         if (_host.HasGetLastUseDone && _host.TryGetLastUseDone(out int uSeq, out _)) _swapUseDoneSeq = uSeq;
         if (_host.HasGetLastWeenieError && _host.TryGetLastWeenieError(out int wSeq, out _, out _, out _)) _swapWeenieSeq = wSeq;
-        SwapTracker.Sent(weaponId, inHandId, now);
+        SwapTracker.Sent(weaponId, inHandId, now, exempt: DetourActive);   // a debuff wand detour's leg isn't recorded
         EquippedState.Invalidate();
         if (weaponId == _offhandSentId) _offhandSentId = 0;
         _inHandReadAt = DateTime.MinValue;   // read the hand fresh next time
@@ -7048,6 +7063,7 @@ public partial class CombatManager : IDisposable
         if (inPortal) { _swapSawPortal = true; return; }
         if (!_swapSawPortal) return;
         _swapSawPortal = false;
+        NoteDetourPortal();   // Swap to a wand for debuffs: a detour under way puts the weapons back
         SwapTracker.NewPlace();
         AmmoTracker.NewPlace();
         OffhandTracker.NewPlace();
@@ -7228,7 +7244,8 @@ public partial class CombatManager : IDisposable
 
         // Fast Weapon Swap: a hands swap is under way (weapons back after heals, or this one): it goes on
         // with this fight's weapons, or ends for a wand. True = wait for it.
-        if (_settings.FastWeaponSwap && _rearmSwap.Active && FightJoinsHandsSwap(target, rule, targetWeaponId, weaponObj))
+        // A debuff wand detour's legs are hands swaps whatever Fast Weapon Swap says (CombatManager.DebuffWand.cs).
+        if ((_settings.FastWeaponSwap || DetourActive) && _rearmSwap.Active && FightJoinsHandsSwap(target, rule, targetWeaponId, weaponObj))
         {
             LastCombatSkipReason = "hand-swap";
             return false;
@@ -7293,9 +7310,11 @@ public partial class CombatManager : IDisposable
         }
         else if (inHand != targetWeaponId)
         {
-            var step = SwapStepFor(targetWeaponId, inHand, ForThisMonster(targetWeaponId), weaponSource);
+            // A debuff wand detour's swaps are exempt from the dwell and the window cap (DebuffWandDetour
+            // bounds them), and never wait for a target switch to settle or a low target.
+            var step = SwapStepFor(targetWeaponId, inHand, ForThisMonster(targetWeaponId), weaponSource, exempt: DetourActive);
             if (step == WeaponSwapTracker.Step.Wait) { NoteWeaponHold(wantedId, inHand, ""); if (inHand != 0) _equippedWeaponId = inHand; return false; }
-            if (step == WeaponSwapTracker.Step.Swap && inHand != 0
+            if (step == WeaponSwapTracker.Step.Swap && inHand != 0 && !DetourActive
                 && SwapDeferReason(target, targetWeaponId, inHand, out bool settling) is string defer)
             {
                 LogSwapDefer(targetWeaponId, inHand, defer);
@@ -7346,7 +7365,10 @@ public partial class CombatManager : IDisposable
         // fight's stance. The client's own use took 1.4-1.7 s and paid a forced stance change.
         // Another caster wanted (2026-11-11, WandSwapRules): the same, then Magic. The client's own use
         // went Magic, peace, bare hands, peace, Magic.
-        if (WandSwapRules.UseHandsSwap(_settings.FastWeaponSwap, allowWield, inHand, targetWeaponId, WeaponKind(inHand))
+        // A debuff wand detour (CombatManager.DebuffWand.cs): both of its legs go this way, the weapon to the
+        // wand too (peace, the weapons into the pack, the wand, Magic), Fast Weapon Swap on or off.
+        if ((WandSwapRules.UseHandsSwap(_settings.FastWeaponSwap, allowWield, inHand, targetWeaponId, WeaponKind(inHand))
+             || DetourHandsSwap(allowWield, inHand, targetWeaponId))
             && TryStartFightHandsSwap(target, rule, targetWeaponId, desiredMode))
         {
             LastCombatSkipReason = "hand-swap";
@@ -8320,8 +8342,7 @@ public partial class CombatManager : IDisposable
         // missile-weapon slot and is its own ammo. Launchers don't stack; thrown weapons do.
         // Without this, a thrown-weapon character never counted as having ammo and combat
         // held its target in the wrong mode forever.
-        if ((loc & MissileWeaponSlot) != 0 && item.ObjectClass == AcObjectClass.MissileWeapon
-            && item.Values(LongValueKey.MaxStackSize, 0) > 1)
+        if ((loc & MissileWeaponSlot) != 0 && IsThrownWeapon(item))
             return true;
 
         // Name-based fallback for items in non-ammo slots that still match
@@ -8630,6 +8651,14 @@ public partial class CombatManager : IDisposable
         // monster's debuff instead of the attack, while the pass has one.
         if (_settings.DebuffAllBeforeAttacking && TryDebuffPassCast()) return;
 
+        // Swap to a wand for debuffs: the wand is out for the debuffs only. Nothing else is cast; the
+        // detour sees nothing left and the weapons go back (CombatManager.DebuffWand.cs).
+        if (DetourActive)
+        {
+            LastCombatSkipReason = "debuff-wand-detour"; // D4 record-only
+            return;
+        }
+
         // A rule with no attack shape on means no offensive cast at this monster: a script's choice
         // is no exception (it used to be asked first, and cast at a monster the owner turned casting off for).
         if (rule != null && PickBaseShape(rule) < 0)
@@ -8795,6 +8824,9 @@ public partial class CombatManager : IDisposable
         // table went to Slash (listed first), so a fire wand cast Blades (2026-09-30).
         if (target == null) return WeaponPlanner.FallbackOrder[0];
         var plan = PlanFor(target, rule);
+        // A debuff wand detour: the wand in hand is only there for the debuffs, which are for the
+        // fight's weapon (its element's vuln), not the wand's element.
+        if (DetourActive) return plan.Element.Length > 0 ? plan.Element : WeaponPlanner.FallbackOrder[0];
         // The plan's wand isn't the one in hand (the swap was held: the target is nearly dead, a
         // swap is resting, the off hand blocks it): the wand in hand casts its own element (owner's
         // rule, 2026-09-30: "the wand should always cast its element"). The plan's element went

@@ -109,16 +109,36 @@ public partial class CombatManager
         return WorldObjectCache.IsAmmo(wo);
     }
 
-    /// <summary>A thrown weapon (a missile weapon that stacks and isn't ammo): its own ammo.</summary>
-    private static bool IsThrownWeapon(WorldObject? wo) =>
-        wo != null && wo.ObjectClass == AcObjectClass.MissileWeapon && !IsAmmoItem(wo)
-        && wo.Values(LongValueKey.MaxStackSize, 0) > 1;
+    /// <summary>PropertyInt 46 (DefaultCombatStyle): what ACE's IsThrownWeapon and IsAmmoLauncher read.</summary>
+    internal const int PropDefaultCombatStyle = 46;
+    // ACE CombatStyle bits: Bow 0x10, Crossbow 0x20, ThrownWeapon 0x80, Atlatl 0x400.
+    private const int StyleBow = 0x10, StyleCrossbow = 0x20, StyleThrown = 0x80, StyleAtlatl = 0x400;
+
+    /// <summary>
+    /// Thrown or launcher by DefaultCombatStyle, as ACE does: true = a thrown weapon, false = a bow,
+    /// crossbow or atlatl, null = not known (0, or a style that says neither).
+    /// </summary>
+    internal static bool? ThrownByStyle(WorldObject wo)
+    {
+        int style = wo.Values(PropDefaultCombatStyle, 0);
+        if (style == StyleThrown) return true;
+        if (style == StyleBow || style == StyleCrossbow || style == StyleAtlatl) return false;
+        return null;
+    }
+
+    /// <summary>A thrown weapon (a missile weapon that isn't ammo): its own ammo. By DefaultCombatStyle when it is
+    /// known (a thrown weapon needn't stack, R-20261210-070737-27ff), else by stacking.</summary>
+    internal static bool IsThrownWeapon(WorldObject? wo)
+    {
+        if (wo == null || wo.ObjectClass != AcObjectClass.MissileWeapon || IsAmmoItem(wo)) return false;
+        return ThrownByStyle(wo) ?? wo.Values(LongValueKey.MaxStackSize, 0) > 1;
+    }
 
     /// <summary>The ammo type a weapon needs; 0 for anything but a launcher whose type is known (thrown, melee, wand).</summary>
     internal static int LauncherTypeOf(WorldObject? wo)
     {
         if (wo == null || wo.ObjectClass != AcObjectClass.MissileWeapon || IsAmmoItem(wo)) return 0;
-        bool stackable = wo.Values(LongValueKey.MaxStackSize, 0) > 1;
+        bool stackable = IsThrownWeapon(wo);   // thrown: its own ammo
         return MissileAmmo.LauncherAmmoType(wo.Values((int)MissileAmmo.PropAmmoType, 0), wo.Name, stackable);
     }
 

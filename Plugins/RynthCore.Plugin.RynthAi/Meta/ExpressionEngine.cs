@@ -3691,6 +3691,7 @@ internal sealed partial class ExpressionEngine
             ["UnboxAetheriaWhenIdle"] = (() => B(s.UnboxAetheriaWhenIdle), v => s.UnboxAetheriaWhenIdle = ToDouble(v) != 0),
             ["EnableCombineSalvage"]= (() => B(s.EnableCombineSalvage),v => s.EnableCombineSalvage= ToDouble(v) != 0),
             ["SalvageWithoutPanel"] = (() => B(s.SalvageWithoutPanel), v => s.SalvageWithoutPanel = ToDouble(v) != 0),
+            ["LootSalvageWithoutUst"] = (() => B(s.LootSalvageWithoutUst), v => s.LootSalvageWithoutUst = ToDouble(v) != 0),
             ["PeaceModeWhenIdle"]   = (() => B(s.PeaceModeWhenIdle),   v => s.PeaceModeWhenIdle   = ToDouble(v) != 0),
             ["ChatLootRule"]    = (() => B(s.ChatLootRule),    v => s.ChatLootRule    = ToDouble(v) != 0),
             ["ChatLootPickups"]      = (() => B(s.ChatLootPickups),      v => s.ChatLootPickups      = ToDouble(v) != 0),
@@ -3779,6 +3780,9 @@ internal sealed partial class ExpressionEngine
             ["FightSelectedTarget"] = (() => B(s.FightSelectedTarget), v => s.FightSelectedTarget = ToDouble(v) != 0),
             ["MeleeThroughWalls"]   = (() => B(s.MeleeThroughWalls),   v => s.MeleeThroughWalls   = ToDouble(v) != 0),
             ["DebuffAllBeforeAttacking"] = (() => B(s.DebuffAllBeforeAttacking), v => s.DebuffAllBeforeAttacking = ToDouble(v) != 0),
+            ["DebuffWithWandInMelee"] = (() => B(s.DebuffWithWandInMelee), v => s.DebuffWithWandInMelee = ToDouble(v) != 0),
+            ["DebuffWandSkipWhenHit"] = (() => B(s.DebuffWandSkipWhenHit), v => s.DebuffWandSkipWhenHit = ToDouble(v) != 0),
+            ["BuffWandPrefersDefense"] = (() => B(s.BuffWandPrefersDefense), v => s.BuffWandPrefersDefense = ToDouble(v) != 0),
             ["RingRange"]           = (() => I(s.RingRange),           v => { if (int.TryParse(v, out int i)) s.RingRange        = i; }),
             ["ApproachRange"]       = (() => I(s.ApproachRange),       v => { if (int.TryParse(v, out int i)) s.ApproachRange    = i; }),
             ["MinRingTargets"]      = (() => I(s.MinRingTargets),      v => { if (int.TryParse(v, out int i)) s.MinRingTargets   = i; }),
@@ -4592,8 +4596,9 @@ internal sealed partial class ExpressionEngine
 
             int start = _p;
 
-            // A word: letters, digits, underscores, dots (decimal numbers), and backslash
-            // escapes, each of which stands for the character after it ("p\@cMan\$" = p@cMan$).
+            // A word: letters, digits, underscores, dots (decimal numbers), apostrophes, and
+            // backslash escapes, each of which stands for the character after it
+            // ("p\@cMan\$" = p@cMan$).
             var word = new System.Text.StringBuilder();
             bool escaped = false;
             ReadWord(word, ref escaped);
@@ -4692,7 +4697,11 @@ internal sealed partial class ExpressionEngine
             return value;
         }
 
-        private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '.';
+        // An apostrophe is part of the text, as in UtilityBelt, where it is no operator:
+        // "==Curator of Torment's Mask" compares with the whole name. It used to end the
+        // word, so the text was "Curator of Torment" and the rest was dropped; a meta's
+        // loot check by an item's name never matched (R-20261210-231355-6fd5).
+        private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == '\'';
 
         private void ReadWord(System.Text.StringBuilder sb, ref bool escaped)
         {

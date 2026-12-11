@@ -5981,7 +5981,11 @@ public partial class BuffManager : IDisposable
             return StanceSettled(urgentHeal);
         }
 
-        int wandId = FindWandInItems();
+        // Buffing: the melee-defense ranking when that setting is on. A swap under way keeps its wand then
+        // (a heal asking between two steps would otherwise point it at the first listed caster and back).
+        int wandId = _settings.BuffWandPrefersDefense && _wandSwap.Active && _wandSwapWandId != 0
+            ? _wandSwapWandId
+            : FindWandInItems(forBuff);
         if (wandId == 0)
         {
             // No wand available — try to switch mode anyway (bare-handed magic).
@@ -6501,14 +6505,24 @@ public partial class BuffManager : IDisposable
     /// doesn't swap one listed wand for another). The pack is searched only when the Items list
     /// has no wand at all and WieldUnlistedWandWhenNoneListed is on, by object class only.
     /// Shares WeaponList.FindWand with CombatManager.FindWandInItems.
+    /// <paramref name="forBuff"/>: the wand buffing takes out. With "Buff with the best melee-defense
+    /// wand" (BuffWandPrefersDefense) it is the listed caster with the best melee defense bonus first
+    /// (WandRanking); a heal's wand (forBuff false) keeps the usual order, so the setting never changes
+    /// what a vital spell swaps to or whether the vital wand gate lets it.
     /// </summary>
-    private int FindWandInItems()
+    private int FindWandInItems(bool forBuff = false)
     {
         if (_worldObjectCache == null) return 0;
         var cache = _worldObjectCache;
+        bool byDefense = forBuff && _settings.BuffWandPrefersDefense;
         return WeaponList.FindWand(_settings.ItemRules, i => cache[i], wo => WorldObjectCache.IsWieldedByPlayer(_host, wo),
-            cache.GetInventory(), _settings.WieldUnlistedWandWhenNoneListed, out _, SkipBuffWand, BuffWandRank);
+            cache.GetInventory(), _settings.WieldUnlistedWandWhenNoneListed, out _, SkipBuffWand, BuffWandRank,
+            meleeDefense: byDefense ? WandRanking.WeaponDefenseOf : null,
+            use: forBuff ? WandRanking.Use.Buff : WandRanking.Use.Any);
     }
+
+    /// <summary>The wand buffing would take out now (/ra buffwanddefense status); 0 = none.</summary>
+    internal int BuffWandChoice() => FindWandInItems(forBuff: true);
 
     /// <summary>0 = no wield requirement (a plain caster: the surest), 1 = a requirement it meets.</summary>
     private int BuffWandRank(WorldObject wo) => WieldRequirements.Has(_host, unchecked((uint)wo.Id)) ? 1 : 0;

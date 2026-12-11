@@ -12,8 +12,10 @@
 //  from the Item Tool panel's button or a /ra itemtool command Tom types (the plugin checks the
 //  source before Start).
 //
-//  Pacing: one give in flight at a time. The next goes after the last LANDED (the item left the
-//  pack, or its stack shrank) plus PaceMs; a give with no answer in ConfirmMs, or one the server
+//  Pacing: one give in flight at a time. The next goes on the tick the last LANDED (the item left
+//  the pack, or its stack shrank), as UtilityBelt's giver and the /ub give queue do; until
+//  2026-12-10 it waited PaceMs (350 ms) more and looked only every 50 ms, which players found slow
+//  next to UtilityBelt. A give with no answer in ConfirmMs, or one the server
 //  refused (WeenieError / InventoryServerSaveFailed), counts as a refusal and the item is left out
 //  for the rest of the run. MaxRefusals in a row stop the run.
 //
@@ -67,11 +69,11 @@ internal sealed class QuickGive
 
     /// <summary>The target must be this near to start; it ends the run if it gets farther than <see cref="StopMeters"/>.</summary>
     public const double StartMeters = 10, StopMeters = 15;
-    public const long PaceMs = 350, ConfirmMs = 6000, RefuseBackoffMs = 1000, HoldMaxMs = 60_000, GoneMs = 1500;
+    public const long PaceMs = 0, ConfirmMs = 6000, RefuseBackoffMs = 1000, HoldMaxMs = 60_000, GoneMs = 1500;
     public const int MaxRefusals = 3, MaxSendFails = 5, MaxGives = 2000;
     /// <summary>The largest Amount (units a round) and Every (seconds between rounds).</summary>
     public const int MaxAmount = 1_000_000, MaxEverySec = 86_400;
-    private const long ThinkMs = 50;
+    private const long ThinkMs = 0;   // every tick: a landing is acted on at once (it was 50 ms)
 
     private readonly IQuickGiveEnv _env;
     private readonly HashSet<int> _skip = new();
@@ -303,6 +305,7 @@ internal sealed class QuickGive
             _refusals = 0;
             State = Phase.Pending;
             _nextAt = now + PaceMs;
+            TickPending(now);   // PaceMs 0: the next give goes on this same tick
             return;
         }
         if (_env.RefusalSeq() != _refusalSeqAtSend) { Refused(now, "the server refused it"); return; }

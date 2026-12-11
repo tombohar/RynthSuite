@@ -672,6 +672,20 @@ internal sealed class LegacyAdvancedSettingsUi
                                      "the weapon of that element. A slayer of another element only when no weapon of that\n" +
                                      "element exists. Off: a slayer is always used first. Default off.");
 
+                ImGui.Spacing();
+                ImGui.Text("Debuffs With a Weapon");
+                ImGui.Checkbox("Swap to a wand for debuffs", ref _settings.DebuffWithWandInMelee);
+                if (ImGui.IsItemHovered())
+                    SafeImGui.SetTooltip(LegacyUiSettings.DebuffWithWandInMeleeTip);
+                if (_settings.DebuffWithWandInMelee)
+                {
+                    ImGui.Indent();
+                    ImGui.Checkbox("Not while a monster is hitting you", ref _settings.DebuffWandSkipWhenHit);
+                    if (ImGui.IsItemHovered())
+                        SafeImGui.SetTooltip(LegacyUiSettings.DebuffWandSkipWhenHitTip);
+                    ImGui.Unindent();
+                }
+
                 ImGui.Separator();
                 ImGui.Spacing();
                 ImGui.Checkbox("Use Native Attack", ref _settings.UseNativeAttack);
@@ -1070,6 +1084,9 @@ internal sealed class LegacyAdvancedSettingsUi
                         "(the Conclave attributes, the Clutch defenses, the Chants masteries, the Wards,\n" +
                         "the Winds, the Endless Well), so every member gets it. Never a lower level than\n" +
                         "the self buff it replaces. Solo it never applies. Off by default.");
+                ImGui.Checkbox("Buff with the best melee-defense wand", ref _settings.BuffWandPrefersDefense);
+                if (ImGui.IsItemHovered())
+                    SafeImGui.SetTooltip(LegacyUiSettings.BuffWandPrefersDefenseTip);
 
                 ImGui.Spacing();
                 if (ImGui.Button("Force Buff##forceBuff") && _forceBuff != null) _forceBuff();
@@ -1246,6 +1263,9 @@ internal sealed class LegacyAdvancedSettingsUi
                 ImGui.Checkbox("Salvage Without The Panel", ref _settings.SalvageWithoutPanel);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip("Salvage (and combine bags) by sending the salvage request to the server directly: AC's salvage panel never opens. A request that changes nothing is tried once through the panel. Needs an engine with plugin API v82.");
+                ImGui.Checkbox("Loot Salvage Without A UST", ref _settings.LootSalvageWithoutUst);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("With no UST (salvaging tool) in your pack, still take items only a Salvage rule wants and keep them in the pack, for a character that salvages elsewhere. Off: they stay on the corpse.");
 
                 ImGui.Spacing();
                 ImGui.Separator();

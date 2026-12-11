@@ -27,6 +27,7 @@ internal static class MissileCraftingTests
     {
         r.Add("missile crafting: a stowed bow that still reads wielded is not the launcher (no arrows at a crossbow)", StowedBowNotLauncher);
         r.Add("missile crafting: wielded quarrels are not taken for a bow launcher", AmmoNotLauncher);
+        r.Add("missile crafting (R-20261210-070737-27ff): a thrown weapon that does not stack is no launcher: no 'no Arrow wielded' every 5 s", ThrownNotLauncher);
         r.Add("missile crafting: an ammo wield the server ignores backs off after 2 tries", IgnoredWieldBacksOff);
         r.Add("missile crafting: a bow in hand with its arrows in the pack still gets them wielded", BowInHandArrowsInPack);
         r.Add("missile crafting: in a fight the carried arrows go on at once, better ones are not crafted (no Peace, no combine)", FightWieldsCarried);
@@ -67,6 +68,31 @@ internal static class MissileCraftingTests
         Idle(cm);
         Check.Eq(cm.State, MissileCraftingManager.CraftState.Idle, "no launcher: crafting idles");
         Check.Eq(FakeHost.Uses.Count, 0, "the quarrels never pass for a bow");
+    }
+
+    /// <summary>A thrown weapon in hand (DefaultCombatStyle 0x80, MaxStackSize 0) with arrows in the pack: its own ammo, nothing to craft or wield.</summary>
+    private static void ThrownNotLauncher()
+    {
+        var cm = Rig(crossbowInHand: false, arrange: () =>
+        {
+            FakeHost.Containers.Remove(Bow);
+            FakeHost.Names[Bow] = "Throwing Club";
+            FakeHost.Ints[(Bow, 46)] = 0x80;
+        });
+        Idle(cm);
+        Check.Eq(cm.State, MissileCraftingManager.CraftState.Idle, "a thrown weapon: crafting idles");
+        Check.Eq(FakeHost.Uses.Count, 0, "no arrow wield");
+        Check.False(FakeHost.Logs.Any(l => l.Contains("MissileCraft: no")), "no 'no Arrow wielded' line");
+
+        // The same item as a bow by its style is still evaluated.
+        var bow = Rig(crossbowInHand: false, arrange: () =>
+        {
+            FakeHost.Containers.Remove(Bow);
+            FakeHost.Names[Bow] = "Throwing Club";
+            FakeHost.Ints[(Bow, 46)] = 0x10;
+        });
+        Idle(bow);
+        Check.True(FakeHost.Logs.Any(l => l.Contains("MissileCraft: no")), "a bow by its style is a launcher needing ammo");
     }
 
     /// <summary>Bow in hand, arrows in the pack, and the server never puts them on.</summary>

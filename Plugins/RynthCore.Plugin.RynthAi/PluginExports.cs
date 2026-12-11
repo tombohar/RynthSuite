@@ -308,7 +308,10 @@ public static unsafe class PluginExports
             if (!msg.IsGameEvent) return;
             if (msg.EventType == RynthCore.PluginSdk.Net.GameEventType.TransientString
                 && RynthCore.PluginSdk.Net.SystemText.TryParse(msg.EventBody, true, out var text))
+            {
                 Runtime.Plugin?.NoteDoorServerText(text.Text);
+                Runtime.Plugin?.NoteLootRightsText(text.Text);
+            }
             else if (MonsterStats.CombatEvents.IsCombatEvent(msg.EventType))
                 Runtime.Plugin?.NoteCombatEvent(msg.EventType, msg.EventBody);
         }

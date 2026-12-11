@@ -31,6 +31,7 @@ internal static class ExpressionTests
         r.Add("expr: + concatenates text, other operators read text as 0", TextCoercion);
         r.Add("expr: backtick strings", Backticks);
         r.Add("expr: empty input, trailing text, stray characters", ParserEdges);
+        r.Add("expr (R-20261210-231355-6fd5): an apostrophe is part of plain text (Curator of Torment's Mask)", ApostropheInText);
         r.Add("expr: truthiness (ToBool)", Truthiness);
         r.Add("expr: recursion and paren caps return an error instead of crashing", RecursionCaps);
         r.Add("expr: session variables", Variables);
@@ -229,6 +230,35 @@ internal static class ExpressionTests
         Is(e, "!1", "");               // there is no logical not; use ==0 or isfalse[]
         Is(e, "a.b_c9", "a.b_c9");     // identifiers keep dots and underscores
         Check.Eq(e.Evaluate(null!), "", "null input");
+    }
+
+    // R-20261210-231355-6fd5: a Curator of Torment meta looted only once the open corpse held an
+    // item named "...Curator of Torment's Mask", tested with "==Curator of Torment's Mask" in
+    // plain text. The apostrophe ended the text, so it compared with "Curator of Torment" and
+    // the meta never looted.
+    private static void ApostropheInText()
+    {
+        var e = Engine();
+        Is(e, "Curator of Torment's Mask", "Curator of Torment's Mask");
+        Is(e, "It's", "It's");
+        Is(e, "`Curator of Torment's Mask`==Curator of Torment's Mask", "1");
+        Is(e, "`Curator of Torment's Mask`==Curator of Torment", "0");
+        Is(e, "`Curator of Torment's Mask`==Curator of Torment\\'s Mask", "1");   // the escape still works
+        Is(e, "Asheron's+` Castle`", "Asheron's Castle");
+
+        FakeHost.Reset();
+        const uint shard = 0x60000001, pyreal = 0x60000002;
+        FakeHost.Names[shard] = "[Normal] Shard of the Curator of Torment's Mask";
+        FakeHost.Names[pyreal] = "Pyreal";
+        var host = FakeHost.Create();
+        var cache = FakeHost.MakeCache(host, Player, new[] { shard, pyreal }, new Dictionary<uint, float>());
+        var w = Engine(host, playerId: Player);
+        w.SetObjectCache(cache);
+        // The meta's own check, on a list of the two items in place of the open corpse.
+        Is(w, "listcount[listfilter[listcreate[wobjectfindbyid[0x60000001],wobjectfindbyid[0x60000002]],"
+            + "`strlen[wobjectgetname[$1]]>25&&wobjectgetname[$1]{-25:}==Curator of Torment's Mask`]]", "1");
+        Is(w, "listcount[listfilter[listcreate[wobjectfindbyid[0x60000002]],"
+            + "`strlen[wobjectgetname[$1]]>25&&wobjectgetname[$1]{-25:}==Curator of Torment's Mask`]]", "0");
     }
 
     private static void Truthiness()

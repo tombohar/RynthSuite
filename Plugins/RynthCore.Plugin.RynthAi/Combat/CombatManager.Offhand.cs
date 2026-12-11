@@ -104,7 +104,7 @@ public partial class CombatManager
         if (wo.ObjectClass == AcObjectClass.MissileWeapon)
         {
             if (IsAmmoItem(wo)) return MainHandKind.None;
-            return wo.Values(LongValueKey.MaxStackSize, 0) > 1 ? MainHandKind.Thrown : MainHandKind.Launcher;
+            return IsThrownWeapon(wo) ? MainHandKind.Thrown : MainHandKind.Launcher;
         }
         if (wo.ObjectClass == AcObjectClass.MeleeWeapon)
             return IsTwoHandedItem(wo) ? MainHandKind.TwoHanded : MainHandKind.OneHandedMelee;

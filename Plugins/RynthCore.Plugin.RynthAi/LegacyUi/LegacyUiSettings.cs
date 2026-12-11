@@ -211,6 +211,9 @@ public sealed class LegacyUiSettings
     // Salvage (and combine bags) by sending the 0x027D salvage request straight to the server, no
     // salvage panel on screen (engine API v82 SalvageDirect; default on, the panel when unsupported).
     public bool SalvageWithoutPanel = true;
+    // With no UST carried, an item only a Salvage rule wants is still taken and kept in the pack (a character that
+    // loots and leaves the salvaging to another; R-20261210-161434-5396). Off: it is left on the corpse, as before.
+    public bool LootSalvageWithoutUst = false;
 
     public bool ShowTargetStaminaMana;
 
@@ -453,6 +456,33 @@ public sealed class LegacyUiSettings
     public bool DebuffAllBeforeAttacking;
     internal const string DebuffAllBeforeAttackingTip =
         "Casts each monster's Monsters-rule debuffs on every monster in range, nearest first, before attacking any (/ra debuffall).";
+    // Swap to a wand for debuffs (2026-11-29, on by default since 2026-12-10, /ra debuffwand): a melee or missile fight
+    // whose monster has debuffs due goes weapon -> peace -> wand -> Magic, casts them (and the pass's,
+    // with DebuffAllBeforeAttacking), then peace -> weapons -> Melee/Missile. One detour per monster per
+    // fight, capped and timed out (DebuffWandDetour; CombatManager.DebuffWand.cs). Off: debuffs are not
+    // cast with a weapon in hand, as before. A profile saved before this setting loads it as on (asked for 2026-12-10: default to switching).
+    public bool DebuffWithWandInMelee = true;
+    internal const string DebuffWithWandInMeleeTip =
+        "With a melee weapon or a launcher in hand, a monster whose Monsters rule has debuffs (Imperil, vulns,\n" +
+        "Void ones) due: peace, the wand out, Magic, the debuffs, then the weapons back and the fight goes on.\n" +
+        "The wand is the buff wand (with 'Buff with the best melee-defense wand', the best melee-defense one).\n" +
+        "Each monster at most once a fight; a few seconds without weapon or shield each time. On by default.\n" +
+        "Off: no debuffs with a weapon in hand. /ra debuffwand [on|off]";
+    // With DebuffWithWandInMelee: no detour while a monster is hitting you in melee (MonsterOnYou). On by
+    // default (it only matters with the detour on). /ra debuffwand hit [on|off].
+    public bool DebuffWandSkipWhenHit = true;
+    internal const string DebuffWandSkipWhenHitTip =
+        "No wand detour while a monster is hitting you in melee (one within 6 m hit you in the last 4 s):\n" +
+        "the fight goes on with the weapon. On by default. /ra debuffwand hit [on|off]";
+    // Buff with the best melee-defense wand (2026-11-29, off by default, /ra buffwanddefense): the wand buffing
+    // pulls out (and the debuff detour's) is the carried, wieldable, listed caster with the highest melee
+    // defense bonus (PropertyFloat 29), then the usual order (no wield requirement first, then the Items
+    // list). A caster already in hand is still used as it is. WandRanking.
+    public bool BuffWandPrefersDefense;
+    internal const string BuffWandPrefersDefenseTip =
+        "When buffing has to take a wand out, use the listed caster with the highest melee defense bonus\n" +
+        "(the defense you keep while buffing or debuffing with it), then the usual order. A caster already\n" +
+        "in hand is used as it is. Off: the first listed caster. /ra buffwanddefense [on|off]";
     public int RingRange = 5;
     // Obsolete since 2026-10-20 (unused here, kept so profiles still load and carry it): the Empyrean
     // Handler lethal-ring evade is Infinite Leaftide's and lives in RynthILT now (its ILT settings,
@@ -752,7 +782,17 @@ public sealed class LegacyUiSettings
     /// </summary>
     public List<string> MonsterNameBlacklist { get; set; } = new();
 
+    /// <summary>
+    /// Minimum gap (ms) between two give sends; 0 = the next give goes as soon as the server has
+    /// answered the last one (one give in flight, as UtilityBelt's giver). The default was 150
+    /// until 2026-10-12; <see cref="MigrateGiveQueueIntervalMs"/> reads that old saved default as 0.
+    /// </summary>
     public int GiveQueueIntervalMs = 0;
+
+    /// <summary>A saved GiveQueueIntervalMs: the old default (150, which held every give to at least
+    /// 150 ms however fast the server answered) and nonsense values become 0; a tuned value is kept.</summary>
+    public static int MigrateGiveQueueIntervalMs(int saved)
+        => saved > 0 && saved != 150 ? Math.Min(saved, 2000) : 0;
 
     /// <summary>
     /// Obsolete since 2026-10-20 (kept so profiles still load and carry it): the item augmentation
@@ -1713,6 +1753,9 @@ public sealed class SettingsBridgePayload
     public bool? FightSelectedTarget { get; set; }
     public bool? MeleeThroughWalls { get; set; }            // Melee through walls; absent (an engine without the row) = unchanged
     public bool? DebuffAllBeforeAttacking { get; set; }     // Debuff every monster in range before attacking; absent = unchanged
+    public bool? DebuffWithWandInMelee { get; set; }        // Swap to a wand for debuffs; absent (an engine without the row) = unchanged
+    public bool? DebuffWandSkipWhenHit { get; set; }        // ... not while a monster is hitting you; absent = unchanged
+    public bool? BuffWandPrefersDefense { get; set; }       // Buff with the best melee-defense wand; absent = unchanged
     public int RingRange { get; set; }
     public int ApproachRange { get; set; }
     public double CorpseApproachRangeMax { get; set; }
@@ -1822,6 +1865,7 @@ public sealed class SettingsBridgePayload
     public bool EnableCombineSalvage { get; set; }
     public bool CombineBagsDuringSalvage { get; set; }
     public bool? SalvageWithoutPanel { get; set; }   // absent from an older engine: unchanged
+    public bool? LootSalvageWithoutUst { get; set; } // absent from an older engine: unchanged
     public int LootInterItemDelayMs { get; set; }
     public int LootContentSettleMs { get; set; }
     public int LootEmptyCorpseMs { get; set; }

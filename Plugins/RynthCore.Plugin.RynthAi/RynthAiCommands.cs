@@ -76,6 +76,8 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra dfheight [on|off|status|window] — Dirty Fighting rotation: attack heights by the effects on the target");
         ChatLine("[RynthAi] /ra meleewalls [on|off] — Melee through walls: melee reaches a monster within 4 m behind a wall (not a building's)");
         ChatLine("[RynthAi] /ra debuffall [on|off] — Debuff every monster in range before attacking (toggle)");
+        ChatLine("[RynthAi] /ra debuffwand [on|off|status|hit on|off] — Swap to a wand for debuffs with a melee weapon or launcher in hand (toggle)");
+        ChatLine("[RynthAi] /ra buffwanddefense [on|off|status] — Buff with the best melee-defense wand (toggle)");
         ChatLine("[RynthAi] /ra cast <spellId> — cast spell on current target");
         ChatLine("[RynthAi] /ra buffs         — show active buff timers");
         ChatLine("[RynthAi] /ra buffitems [list|allow|block|add|addselected|remove|repeat|open] — the buff items RynthAi may use");

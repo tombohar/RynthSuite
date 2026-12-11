@@ -12,7 +12,10 @@
 //  Debuffs go out through the same cast path as the fight target's own: one
 //  at a time, its result read from chat (landed, resisted, fizzled, refused).
 //  Melee and missile with a weapon in hand cast no debuffs at all (the wand
-//  swap doesn't work there), so the pass doesn't run in those modes.
+//  swap doesn't work there), so the pass doesn't run in those modes, unless
+//  "Swap to a wand for debuffs" is on (CombatManager.DebuffWand.cs): its detour
+//  to the wand then casts the pass's debuffs too, before the weapons go back.
+//  The pet summon isn't held for that (it only waits in Magic or peace).
 // ============================================================================
 
 using System;

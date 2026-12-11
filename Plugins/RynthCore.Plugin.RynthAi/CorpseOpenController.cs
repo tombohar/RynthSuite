@@ -582,6 +582,25 @@ public sealed partial class RynthAiPlugin
             return;
         }
 
+        // The server's answer to an open the looter sent for a corpse that has turned out not to be
+        // ours (the claim was dropped when the killer's name landed): let it go, don't loot it. A
+        // corpse the player opened by hand has no recent open of ours and is looted as before.
+        if (_lastOpenAttemptCorpseId == sid && CorpseNowMs - _lastOpenSentAt < LateOpenAnswerMs
+            && _objectCache?[sid] is { } lateCorpse)
+        {
+            CorpseLootDecision late = EvaluateCorpseLootDecision(lateCorpse);
+            if (!late.ShouldLoot && !string.IsNullOrWhiteSpace(late.KillerName))
+            {
+                Host.Log($"[RynthAi] Corpse loot: 0x{objectId:X8} opened late but killer='{late.KillerName}' is not ours ({late.Reason}); released, not looted (R-20261209-172633-ab6a).");
+                _completedCorpses[sid] = CorpseNowMs;
+                _corpseCooldownUntil.Remove(sid);
+                if (_targetCorpseId == sid)
+                    ResetCorpseTarget();
+                CloseCorpseContainer(sid, "not our corpse");
+                return;
+            }
+        }
+
         _corpseCooldownUntil.Remove(sid);
         bool sameCorpse = _targetCorpseId == sid;
         bool switchedTarget = _targetCorpseId != 0 && _targetCorpseId != sid;
@@ -806,6 +825,7 @@ public sealed partial class RynthAiPlugin
     private void TickCorpseOpening()
     {
         _lootSkipWhy = string.Empty;
+        DrainLootRightsLines();   // before the use check reads the answers (RynthAiPlugin.LootRights.cs)
         TickCorpseOpeningCore();
         WatchLootStall();
     }
@@ -1170,6 +1190,9 @@ public sealed partial class RynthAiPlugin
         }
         _openHeldBySalvageLogged = false;
         _corpseHoldFrozenAge = -1;
+        // The killer isn't known yet: the open waits for the ID (R-20261209-172633-ab6a).
+        if (HoldOpenForKiller(targetCorpse, now))
+            return;
 
         // One server action at a time (2026-10-06, ActionPacer): no open while the server is still
         // answering another action - a kit, a cast, a stance change, or the last open itself (a
@@ -1507,8 +1530,13 @@ public sealed partial class RynthAiPlugin
         TryRequestCorpseId(corpse, longDesc);
         string killerName = ExtractCorpseKillerName(longDesc) ?? string.Empty;
         string myName = GetPlayerNameForLootOwnership();
-        bool inFellowship = _fellowshipTracker?.IsInFellowship == true;
+        bool inFellowship = InFellowshipOverride?.Invoke() ?? _fellowshipTracker?.IsInFellowship == true;
         bool killerIsFellow = !string.IsNullOrWhiteSpace(killerName) && _fellowshipTracker?.IsMember(killerName) == true;
+        _lootShares.Observe(inFellowship, CorpseNowMs);
+        // A fellow whose kills the server refuses us (no Share Loot): learned from the share lines and from
+        // a refusal (RynthAiPlugin.LootRights.cs). Unknown still tries once.
+        bool killerNoShare = inFellowship && !string.IsNullOrWhiteSpace(killerName)
+            && _lootShares.For(killerName, FellowMembersKey()) == LootShareTracker.Share.No;
 
         if (settings == null)
         {
@@ -1572,6 +1600,21 @@ public sealed partial class RynthAiPlugin
                 ShouldLoot = false,
                 ModeName = modeName,
                 Reason = notRare,
+                KillerName = killerName,
+                PlayerName = myName,
+                LongDesc = longDesc,
+                InFellowship = inFellowship,
+                KillerIsFellow = killerIsFellow
+            };
+        }
+
+        if (lootOwnership >= 2 && killerNoShare && killerIsFellow)
+        {
+            return new CorpseLootDecision
+            {
+                ShouldLoot = false,
+                ModeName = modeName,
+                Reason = $"The fellow '{killerName}' does not share loot; the server refuses their kills (R-20261211-035331-2b70).",
                 KillerName = killerName,
                 PlayerName = myName,
                 LongDesc = longDesc,
@@ -1651,6 +1694,20 @@ public sealed partial class RynthAiPlugin
 
         if (inFellowship)
         {
+            if (killerNoShare)
+            {
+                return new CorpseLootDecision
+                {
+                    ShouldLoot = false,
+                    ModeName = modeName,
+                    Reason = $"The fellow '{killerName}' does not share loot; the server refuses their kills (R-20261211-035331-2b70).",
+                    KillerName = killerName,
+                    PlayerName = myName,
+                    LongDesc = longDesc,
+                    InFellowship = inFellowship,
+                    KillerIsFellow = killerIsFellow
+                };
+            }
             if (killerIsFellow)
             {
                 return new CorpseLootDecision
@@ -2081,7 +2138,11 @@ public sealed partial class RynthAiPlugin
             bool classified = ClassifyItemAgainstProfile(item, settings, out string actionLabel, out bool isSalvage, out string ruleLabel);
             // Nothing to salvage with: an item only a Salvage rule wants stays on the corpse.
             bool noUst = classified && isSalvage && _salvageManager != null && !_salvageManager.HasUst();
-            if (noUst) { classified = false; NoteNoUstLeft(item.Name); }
+            // Loot Salvage Without A UST (R-20261210-161434-5396): taken all the same and kept in the pack,
+            // not queued for salvage here (another character salvages it).
+            bool noUstKept = noUst && settings.LootSalvageWithoutUst;
+            if (noUstKept) { noUst = false; isSalvage = false; }
+            else if (noUst) { classified = false; NoteNoUstLeft(item.Name); }
 
             // Per-item decision to the LOG, not just chat. The "Loot rule:" line
             // below uses ChatLine (Host.WriteToChat), so nothing about WHY an item
@@ -2098,7 +2159,8 @@ public sealed partial class RynthAiPlugin
             // is the cause.
             // Once per item per open, and again only if the verdict changes (a matched item was
             // re-printed before every pickup: ~200 lines for a 20-keeper chest).
-            string verdict = classified ? $"KEEP [{actionLabel}] rule='{ruleLabel}'" : noUst ? $"leave (Salvage rule '{ruleLabel}', no UST carried)" : "leave";
+            string verdict = noUstKept ? $"KEEP [{actionLabel}] rule='{ruleLabel}' (Salvage rule, no UST carried: kept in the pack, not salvaged)"
+                : classified ? $"KEEP [{actionLabel}] rule='{ruleLabel}'" : noUst ? $"leave (Salvage rule '{ruleLabel}', no UST carried)" : "leave";
             if (!_lootEvalLogged.TryGetValue(item.Id, out string? loggedVerdict) || loggedVerdict != verdict)
             {
                 _lootEvalLogged[item.Id] = verdict;
@@ -3931,7 +3993,7 @@ public sealed partial class RynthAiPlugin
         long now = Environment.TickCount64;
         if (now - _noUstLeftSaidAt < 5 * 60_000) return;
         _noUstLeftSaidAt = now;
-        ChatLine($"[RynthAi] No UST in your pack: leaving salvage items on corpses (first: {name}). Carry a Ust to salvage.");
+        ChatLine($"[RynthAi] No UST in your pack: leaving salvage items on corpses (first: {name}). Carry a Ust to salvage, or turn on Loot Salvage Without A UST to take them anyway.");
     }
 
     private bool ClassifyItemAgainstProfile(WorldObject item, LegacyUiSettings settings, out string actionLabel, out bool isSalvage, out string ruleLabel) =>
@@ -4710,6 +4772,62 @@ public sealed partial class RynthAiPlugin
     // Last corpse an open was sent for (AbandonCurrentCorpse: was this a failed open,
     // or a corpse the bot never reached?).
     private int _lastOpenAttemptCorpseId;
+    private long _lastOpenSentAt;
+
+    /// <summary>Test seam: stands in for the fellowship tracker's in-fellowship read.</summary>
+    internal Func<bool>? InFellowshipOverride;
+
+    /// <summary>How long a claimed corpse's open waits for its killer's name (the ID answer takes
+    /// well under a second; 43 ms in R-20261209-172633-ab6a).</summary>
+    internal const long KillerIdWaitMs = 1800;
+
+    /// <summary>A late open answer for a corpse the looter sent an open for counts as the looter's own
+    /// for this long; later than that it is the player's open.</summary>
+    internal const long LateOpenAnswerMs = 15_000;
+
+    internal enum KillerOpenHold { Open, Wait, Skip }
+
+    /// <summary>
+    /// Loot From = My Kills Only or Fellowship Kills: a corpse whose killer is unknown is claimed
+    /// tentatively, but its open waits for the ID. Opening it at once opened a fellow's corpse whose
+    /// killer name landed 43 ms later (R-20261209-172633-ab6a). Past the wait: Skip in a fellowship,
+    /// Open outside one (the server refuses others' corpses there). Own death corpses never wait.
+    /// </summary>
+    internal static KillerOpenHold KillerOpenHoldFor(int lootOwnership, bool ownDeathCorpse, string? killerName, bool inFellowship, long waitedMs)
+    {
+        if (lootOwnership >= 2 || ownDeathCorpse || !string.IsNullOrWhiteSpace(killerName))
+            return KillerOpenHold.Open;
+        if (waitedMs < KillerIdWaitMs)
+            return KillerOpenHold.Wait;
+        return inFellowship ? KillerOpenHold.Skip : KillerOpenHold.Open;
+    }
+
+    private int _killerWaitFor;
+    private long _killerWaitSince;
+
+    /// <summary>True while the open of the claimed corpse waits for its killer's name.</summary>
+    private bool HoldOpenForKiller(WorldObject corpse, long now)
+    {
+        CorpseLootDecision d = EvaluateCorpseLootDecision(corpse);
+        if (_killerWaitFor != corpse.Id)
+        {
+            _killerWaitFor = corpse.Id;
+            _killerWaitSince = now;
+        }
+        int ownership = _dashboard?.Settings?.LootOwnership ?? 0;
+        switch (KillerOpenHoldFor(ownership, d.IsOwnDeathCorpse, d.KillerName, d.InFellowship, now - _killerWaitSince))
+        {
+            case KillerOpenHold.Wait:
+                return true;
+            case KillerOpenHold.Skip:
+                LootDiag($"[RynthAi] Corpse loot: 0x{(uint)corpse.Id:X8} has no killer after {KillerIdWaitMs} ms; in a fellowship it is skipped (R-20261209-172633-ab6a).");
+                MarkCorpseCooldown(corpse.Id, 10_000);
+                ResetCorpseTarget();
+                return true;
+            default:
+                return false;
+        }
+    }
 
     /// <summary>Sends one open. False when the use-refusal watch acted instead (nothing sent).</summary>
     private bool AttemptOpenCorpse(int corpseId)
@@ -4742,6 +4860,7 @@ public sealed partial class RynthAiPlugin
         }
 
         _lastOpenAttemptCorpseId = corpseId;
+        _lastOpenSentAt = now;
         StopCorpseMovement();
         int seqBefore = watch ? Host.GetUseDoneSeq() : 0;
         RynthCore.Plugin.RynthAi.ItemInfo.SelfSelect.SelectAsBot(Host, unchecked((uint)corpseId));
