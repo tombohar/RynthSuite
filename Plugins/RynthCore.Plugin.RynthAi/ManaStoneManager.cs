@@ -79,6 +79,12 @@ internal sealed class ManaStoneManager
     // can refill gear with tapping off, where nothing else ever tells us it is charged.
     private readonly Dictionary<int, long> _stoneIdRequestedAt = new();
     private const long StoneIdRetryMs = 5 * 60 * 1000;
+    // A drain RynthAi didn't do (by hand, or another plugin) charges a stone it already read as empty,
+    // and an appraised stone is never asked again, so the charged stone stayed "empty" for good
+    // (Greater Mana Stone filled by hand from Viamontian Laced Boots, Sollerets at 16%, 2026-12-11).
+    // Until this time, stones are identified again even with appraisal data, all in one pass.
+    private long _recheckStonesUntil;
+    private const long RecheckStonesMs = 2 * 60 * 1000;
 
     // The server said the worn gear is full ("Your items are fully charged." / "You have no items
     // equipped that need mana."). Worn-item mana is read from appraisals too, so the gear can still read
@@ -335,6 +341,14 @@ internal sealed class ManaStoneManager
         {
             _serverSaidGearLowAt = 0;
             _gearFullSnapshotDue = true;
+        }
+
+        if (_state != TapState.TappingItem && text.Contains("The Mana Stone drains"))
+        {
+            _recheckStonesUntil = NowMs + RecheckStonesMs;
+            _stoneIdRequestedAt.Clear();
+            _host.Log("[RynthAi] ManaStone: a stone was charged outside RynthAi - identifying the stones again.");
+            return;
         }
 
         if (_state == TapState.TappingItem)
@@ -1065,7 +1079,7 @@ internal sealed class ManaStoneManager
             else if (_stoneKnownCharged.Contains(item.Id)) mana = 1;   // the server said charged; amount unknown
             else
             {
-                if (read == null && !requestedId) requestedId = RequestStoneId(item.Id, now);
+                if (read == null && (!requestedId || now < _recheckStonesUntil)) requestedId |= RequestStoneId(item.Id, now);
                 continue;
             }
 
@@ -1083,7 +1097,7 @@ internal sealed class ManaStoneManager
     private bool RequestStoneId(int id, long now)
     {
         if (!_host.HasRequestId) return false;
-        if (_host.HasHasAppraisalData && _host.HasAppraisalData(unchecked((uint)id))) return false;
+        if (now >= _recheckStonesUntil && _host.HasHasAppraisalData && _host.HasAppraisalData(unchecked((uint)id))) return false;
         if (_stoneIdRequestedAt.TryGetValue(id, out long at) && now - at < StoneIdRetryMs) return false;
         if (!_host.RequestId(unchecked((uint)id))) return false;   // refused (a death or a portal): asked again next pass, not in 5 minutes
         _stoneIdRequestedAt[id] = now;
