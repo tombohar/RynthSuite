@@ -245,6 +245,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         RynthCore.Plugin.Shared.ImGuiNativeBinding.Ensure(msg => RynthLog.Write(LogCat.UI, msg));
         // RynthAi's own dashboard window (RynthAiPlugin.Dashboard.cs): the engine's look, and its prefs.
         RynthCore.Plugin.Shared.RynthUi.RynthUi.Init(Host);
+        InitEditors();   // the Meta, Loot Editor and Nav windows (RynthAiPlugin.Editors.cs)
         _dashPrefs = RynthCore.Plugin.RynthAi.Dashboard.DashboardPrefs.Load();
         _dashboard = new LegacyDashboardRenderer(Host);
         _killClock.MacroRunning = () => _dashboard?.Settings.IsMacroRunning == true;
@@ -1746,6 +1747,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             Guard(TickStep.ItemTool, TickItemTool);   // the Item Tool: chest looter + Quick give (RynthAiPlugin.ItemTool.cs)
             Guard(TickStep.TimedCommands, TickTimedCommands);   // commands every N seconds (RynthAiPlugin.TimedCommands.cs)
             Guard(TickStep.CommandButtons, TickCommandButtons);   // the Command Buttons lists (RynthAiPlugin.CommandButtons.cs)
+            Guard(TickStep.Editors, TickEditors);   // the Meta, Loot Editor and Nav windows' data (RynthAiPlugin.Editors.cs)
             if (diag) Host.Log("[RynthAi] OnTick: after drain give queue");
             Guard(TickStep.Jumper, () => _jumper?.Tick());
             if (diag) Host.Log("[RynthAi] OnTick: after jumper tick");

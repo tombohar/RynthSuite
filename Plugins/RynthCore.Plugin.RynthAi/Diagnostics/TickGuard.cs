@@ -31,6 +31,7 @@ internal enum TickStep
     ItemTool,
     TimedCommands,
     CommandButtons,
+    Editors,
     Jumper,
     Dashboard,
     // In world.

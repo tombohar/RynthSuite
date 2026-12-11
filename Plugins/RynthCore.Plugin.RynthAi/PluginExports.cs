@@ -208,6 +208,24 @@ public static unsafe class PluginExports
                 int drawn = plugin.RenderFeatureSearch(popped, out want);
                 if (drawn != 1) return drawn;
             }
+            else if (name.SequenceEqual("window:meta"u8))
+            {
+                // The Meta window (RynthAiPlugin.Editors.cs, the engine's until 2026-12-10): 1 drawn, 0 not ready, -2 failed.
+                int drawn = plugin.RenderMetaEditor(popped, out want);
+                if (drawn != 1) return drawn;
+            }
+            else if (name.SequenceEqual("window:looteditor"u8))
+            {
+                // The Loot Editor window (RynthAiPlugin.Editors.cs, the engine's until 2026-12-10): 1 drawn, 0 not ready, -2 failed.
+                int drawn = plugin.RenderLootEditor(popped, out want);
+                if (drawn != 1) return drawn;
+            }
+            else if (name.SequenceEqual("window:nav"u8))
+            {
+                // The Nav window (RynthAiPlugin.Editors.cs, the engine's until 2026-12-10): 1 drawn, 0 not ready, -2 failed.
+                int drawn = plugin.RenderNavWindow(popped, out want);
+                if (drawn != 1) return drawn;
+            }
             else if (name.SequenceEqual("window:acmaps"u8))
             {
                 // The ACMAPS Maps window (RynthAiPlugin.AcMaps.cs): 1 drawn, 0 not ready, -2 failed.
@@ -800,6 +818,16 @@ public static unsafe class PluginExports
             if (ansiJson == IntPtr.Zero) return;
             string? json = Marshal.PtrToStringAnsi(ansiJson);
             if (string.IsNullOrEmpty(json)) return;
+            ApplyNavCommand(json);
+        }
+        catch { }
+    }
+
+    /// <summary>A Nav panel command (the engine's, through the export, or RynthAi's own Nav window). Plugin tick.</summary>
+    internal static void ApplyNavCommand(string json)
+    {
+        try
+        {
             var cmd = JsonSerializer.Deserialize(json, RynthAiJsonContext.Default.NavCommand);
             // The Nav panel's Route / Follow / Hunt buttons and a jump's Try it (RynthAiPlugin.NavPanel.cs).
             if (cmd != null && Runtime.Plugin?.HandleNavPanelCommand(cmd) == true) return;

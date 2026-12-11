@@ -283,6 +283,7 @@ AmmoAutoPluginTests.Register(runner);
         LootProfilePickerTests.Register(runner);
         RechargeHoldTests.Register(runner);
         LosLineTests.Register(runner);
+        EditorWindowsTests.Register(runner);
         return runner.Run("RynthAi host tests", args.Length > 0 ? args[0] : null);
     }
 }

@@ -134,6 +134,32 @@ internal static class SectionsManifest
     public const string DayNightTitle = RynthAiPlugin.DayNightTitle, DayNightSurface = RynthAiPlugin.DayNightSurface;
 
     /// <summary>
+    /// The Meta and Loot Editor windows (RynthAiPlugin.Editors.cs, 2026-12-10): RynthCore's engine panels
+    /// of those titles, moved into RynthAi; "takeOver" takes their places on an engine that still has
+    /// them (plugin API v89).
+    /// </summary>
+    public const string MetaEditorTitle = RynthAiPlugin.MetaEditorTitle, MetaEditorSurface = RynthAiPlugin.MetaEditorSurface,
+        LootEditorTitle = RynthAiPlugin.LootEditorTitle, LootEditorSurface = RynthAiPlugin.LootEditorSurface,
+        NavWindowTitle = RynthAiPlugin.NavWindowTitle, NavWindowSurface = RynthAiPlugin.NavWindowSurface;
+
+    private static void EditorWindow(Utf8JsonWriter w, string id, string title, string surface, int width, int height, int minWidth, int minHeight)
+    {
+        w.WriteStartObject();
+        w.WriteString("id", id);
+        w.WriteString("title", title);
+        w.WriteString("surface", surface);
+        w.WriteString("icon", "");
+        w.WriteNumber("width", width);
+        w.WriteNumber("height", height);
+        w.WriteNumber("minWidth", minWidth);
+        w.WriteNumber("minHeight", minHeight);
+        w.WriteBoolean("bar", false);
+        w.WriteBoolean("edgeToEdge", true);
+        w.WriteBoolean("takeOver", true);
+        w.WriteEndObject();
+    }
+
+    /// <summary>
     /// The manifest JSON for <paramref name="views"/> (UTF-8 text, schema version 1), with the dashboard
     /// window when <paramref name="dashboard"/>, the Monster Stats window when <paramref name="monsterStats"/>,
     /// the Timed Commands window when <paramref name="timedCommands"/>, the Active Gear window when
@@ -143,14 +169,14 @@ internal static class SectionsManifest
     /// </summary>
     public static string Build(IReadOnlyList<View> views, IReadOnlyList<Section> sections, bool dashboard = false, bool monsterStats = false,
         bool timedCommands = false, bool activeGear = false, bool featureSearch = false, bool acMaps = false,
-        bool commandButtons = false, bool tradeShop = false, bool dayNight = false)
+        bool commandButtons = false, bool tradeShop = false, bool dayNight = false, bool editors = false)
     {
         using var stream = new MemoryStream(4096);
         using (var w = new Utf8JsonWriter(stream))
         {
             w.WriteStartObject();
             w.WriteNumber("version", 1);
-            bool windows = dashboard || monsterStats || timedCommands || activeGear || featureSearch || acMaps || commandButtons || tradeShop || dayNight;
+            bool windows = dashboard || monsterStats || timedCommands || activeGear || featureSearch || acMaps || commandButtons || tradeShop || dayNight || editors;
             if (windows)
                 w.WriteStartArray("windows");
             if (dashboard)
@@ -293,6 +319,14 @@ internal static class SectionsManifest
                 w.WriteBoolean("fitHeight", true);
                 w.WriteString("scale", "draw");
                 w.WriteEndObject();
+            }
+            if (editors)
+            {
+                // The engine's Meta, Loot Editor and Nav panels' places (their sizes, no bar buttons: the
+                // dashboard's keys, /rc meta, /rc looteditor and /rc nav open them).
+                EditorWindow(w, "meta", MetaEditorTitle, MetaEditorSurface, 440, 540, 380, 300);
+                EditorWindow(w, "looteditor", LootEditorTitle, LootEditorSurface, 600, 560, 440, 320);
+                EditorWindow(w, "nav", NavWindowTitle, NavWindowSurface, 400, 680, 360, 440);
             }
             if (windows)
                 w.WriteEndArray();
