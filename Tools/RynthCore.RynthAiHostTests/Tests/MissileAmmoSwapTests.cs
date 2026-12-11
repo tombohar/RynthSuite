@@ -73,6 +73,8 @@ internal static class MissileAmmoSwapTests
         Check.True(MissileAmmo.IsThrown(true, 0, 0), "a stack in the missile slot is thrown");
         Check.True(MissileAmmo.IsThrown(false, 0, 0), "a single one that needs no ammo type too (a server's bombs)");
         Check.True(MissileAmmo.IsThrown(false, 0, MissileAmmo.ThrownStyle), "and identified as thrown");
+        Check.Eq(MissileAmmo.LauncherAmmoType(0x200, "Razor Bomb", false), 0, "an ammo type no ammo has: none needed");
+        Check.Eq(MissileAmmo.LauncherAmmoType(0x2, "Razor", false), 2, "a real one still counts");
         Check.False(MissileAmmo.IsThrown(false, 1, 0), "a bow isn't");
         Check.False(MissileAmmo.IsThrown(false, 0, 0x10), "nor one identified as a bow");
         Check.True(MissileAmmo.CanShoot(2, 2), "quarrels in a crossbow");

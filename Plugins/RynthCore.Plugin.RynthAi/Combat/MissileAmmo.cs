@@ -39,6 +39,8 @@ internal static class MissileAmmo
     public const uint PropValidLocations = 9, PropMaxStackSize = 11, PropStackSize = 12, PropAmmoType = 50;
     public const int AmmoSlot = 0x00800000, MissileWeaponSlot = 0x00400000;
     public const int Arrow = 0x1, Bolt = 0x2, Atlatl = 0x4;
+    /// <summary>Every AmmoType there is: arrow, bolt and atlatl, their crystal and their chorizite kinds.</summary>
+    public const int KnownAmmoTypes = 0x1FF;
     /// <summary>DamageType Base: prismatic ammo, the launcher decides the element.</summary>
     public const int DamageTypeBase = 0x10000000;
 
@@ -49,7 +51,7 @@ internal static class MissileAmmo
     public static int LauncherAmmoType(int ammoTypeProp, string? name, bool stackable)
     {
         if (stackable) return 0;                       // thrown: its own ammo
-        if (ammoTypeProp > 0) return ammoTypeProp;
+        if ((ammoTypeProp & KnownAmmoTypes) != 0) return ammoTypeProp;   // a type no ammo has says nothing
         string n = name ?? "";
         if (n.IndexOf("crossbow", StringComparison.OrdinalIgnoreCase) >= 0) return Bolt;
         if (n.IndexOf("atlatl", StringComparison.OrdinalIgnoreCase) >= 0) return Atlatl;
