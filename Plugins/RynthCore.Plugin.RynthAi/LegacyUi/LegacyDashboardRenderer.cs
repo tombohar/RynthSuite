@@ -1405,6 +1405,7 @@ internal sealed partial class LegacyDashboardRenderer
                 WeaponSwapSettleMs         = s.WeaponSwapSettleMs,
                 WeaponSwapMinHealthPct     = s.WeaponSwapMinHealthPct,
                 WeaponSwapMinGainPct       = s.WeaponSwapMinGainPct,
+                WeaponSwapsPerMinute       = s.WeaponSwapsPerMinute,
                 SlayerMatchesElement       = s.SlayerMatchesElement,
                 // Spell Combat
                 SpellCastIntervalMs        = s.SpellCastIntervalMs,
@@ -1709,6 +1710,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.WeaponSwapSettleMs is int wsSettle)         s.WeaponSwapSettleMs = Math.Clamp(wsSettle, 0, 3000);
             if (p.WeaponSwapMinHealthPct is int wsHealth)     s.WeaponSwapMinHealthPct = Math.Clamp(wsHealth, 0, 100);
             if (p.WeaponSwapMinGainPct is int wsGain)         s.WeaponSwapMinGainPct = Math.Clamp(wsGain, 0, 200);
+            if (p.WeaponSwapsPerMinute is int wsPerMin)       s.WeaponSwapsPerMinute = Math.Clamp(wsPerMin, 0, 30);
             if (p.SlayerMatchesElement is bool slayerElem)    s.SlayerMatchesElement = slayerElem;   // absent = unchanged
             // Spell Combat
             s.SpellCastIntervalMs        = p.SpellCastIntervalMs;
@@ -2383,6 +2385,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.WeaponSwapSettleMs       = Math.Clamp(tmp.WeaponSwapSettleMs, 0, 3000);
         dst.WeaponSwapMinHealthPct   = Math.Clamp(tmp.WeaponSwapMinHealthPct, 0, 100);
         dst.WeaponSwapMinGainPct     = Math.Clamp(tmp.WeaponSwapMinGainPct, 0, 200);
+        dst.WeaponSwapsPerMinute     = Math.Clamp(tmp.WeaponSwapsPerMinute, 0, 30);
         dst.SlayerMatchesElement     = tmp.SlayerMatchesElement;
         dst.UseNativeAttack          = tmp.UseNativeAttack;
         dst.WieldUnlistedWandWhenNoneListed = tmp.WieldUnlistedWandWhenNoneListed;

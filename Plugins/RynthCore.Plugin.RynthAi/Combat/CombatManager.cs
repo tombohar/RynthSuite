@@ -6883,6 +6883,7 @@ public partial class CombatManager : IDisposable
     /// </summary>
     private WeaponSwapTracker.Step SwapStepFor(int chosenId, int inHandId, bool forThisMonster, string? source)
     {
+        SwapTracker.MaxSwapsPerWindow = _settings.WeaponSwapsPerMinute > 0 ? _settings.WeaponSwapsPerMinute : int.MaxValue;
         DateTime now = RynthClock.Now;
         FoldServerAnswer(SwapTracker, now);
         var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster);

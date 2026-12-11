@@ -660,6 +660,10 @@ internal sealed class LegacyAdvancedSettingsUi
                     ImGui.SetTooltip("A target at or under this health is finished with the weapon in hand\n" +
                                      "(same kind of weapon only). A swap under way always completes. 0 = off.");
                 ImGui.SetNextItemWidth(150);
+                ImGui.SliderInt("Weapon Swaps Per Minute", ref _settings.WeaponSwapsPerMinute, 0, 30);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Past this many, it keeps the weapon in hand. 0 = no limit.");
+                ImGui.SetNextItemWidth(150);
                 ImGui.SliderInt("Weakness Swap Min Gain %", ref _settings.WeaponSwapMinGainPct, 0, 200);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip("Auto (weakness) picks only: swap to another element only when it does at least this\n" +

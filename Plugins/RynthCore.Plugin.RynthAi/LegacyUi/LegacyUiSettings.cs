@@ -889,6 +889,8 @@ public sealed class LegacyUiSettings
     /// <summary>A weakness pick (Auto) swaps only for at least this % more damage than the weapon
     /// in hand (WeaponPlanner.KeepInHand). Damage tab, slayer and Monsters rule picks always swap. 0 = off.</summary>
     public int WeaponSwapMinGainPct = 20;
+    /// <summary>The most weapon swaps that land inside a minute (WeaponSwapTracker.MaxSwapsPerWindow). 0 = no limit.</summary>
+    public int WeaponSwapsPerMinute = 4;
     /// <summary>
     /// Slayer Must Match Element (2026-12-08, WeaponPlanner step 2): a slayer of the monster is used
     /// only when its element is the one wanted (the Monsters rule's damage type, else the monster's
@@ -1673,6 +1675,7 @@ public sealed class SettingsBridgePayload
     public int? WeaponSwapSettleMs { get; set; }
     public int? WeaponSwapMinHealthPct { get; set; }
     public int? WeaponSwapMinGainPct { get; set; }
+    public int? WeaponSwapsPerMinute { get; set; }
     // Slayer Must Match Element (2026-12-08). Absent = unchanged.
     public bool? SlayerMatchesElement { get; set; }
 
