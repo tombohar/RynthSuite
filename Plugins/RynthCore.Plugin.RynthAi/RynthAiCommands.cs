@@ -4084,6 +4084,7 @@ public sealed partial class RynthAiPlugin
         // hazard is sighted in this same landblock.
         _dunPatrolActive        = true;
         _dunPatrolRoute         = route;
+        route.PatrolWalk        = true;
         _dunPatrolLandblock     = b.World.Landblock;
         _dunPatrolFollowTriedLb = uint.MaxValue;
         _dunPatrolHazardVersion = _objectCache?.HazardVersion ?? 0;

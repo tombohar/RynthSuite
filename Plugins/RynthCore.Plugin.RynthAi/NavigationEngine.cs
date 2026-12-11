@@ -2853,6 +2853,9 @@ internal sealed partial class NavigationEngine
         return Math.Sqrt(cx * cx + cy * cy);
     }
 
+    /// <summary>Stuck this near a waypoint the patrol laid, it is passed (BeginRecovery).</summary>
+    private const double PatrolBlockedYd = 4.0;
+
     private void BeginRecovery(NavRouteParser route)
     {
         // The waypoint is in another area: no detour or escape can reach it, and
@@ -2870,6 +2873,25 @@ internal sealed partial class NavigationEngine
         _lastStuckAt    = Now;
         _lastStuckCount = _stuckCount;
         StopMovement();
+
+        // A patrol waypoint the map put on top of something it doesn't know is there (a room's middle with a
+        // crystal on it): this near, the room has been looked into. Only the patrol's own: a player's route
+        // never skips a waypoint.
+        int at = _settings.ActiveNavIndex;
+        if (route.PatrolWalk && IndexValid(at, route) && route.Points[at].Type == NavPointType.Point
+            && TryGetPos(out double hereNs, out double hereEw))
+        {
+            double dN = route.Points[at].NS - hereNs, dE = route.Points[at].EW - hereEw;
+            double yd = Math.Sqrt(dN * dN + dE * dE) * 240.0;
+            if (yd <= PatrolBlockedYd)
+            {
+                _host.Log($"Nav: patrol waypoint [{at}] is blocked {yd:F1}yd off - passing it | {where}");
+                _stuckCount = 0;
+                _settings.NavIsStuck = false;
+                Advance(route);
+                return;
+            }
+        }
 
         // Escalation ladder, keyed on how many consecutive watchdog windows have
         // passed without real movement. Each rung is tried once per stuck streak;
