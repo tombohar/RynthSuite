@@ -82,9 +82,10 @@ internal sealed class ManaStoneManager
     // A drain RynthAi didn't do (by hand, or another plugin) charges a stone it already read as empty,
     // and an appraised stone is never asked again, so the charged stone stayed "empty" for good
     // (Greater Mana Stone filled by hand from Viamontian Laced Boots, Sollerets at 16%, 2026-12-11).
-    // Until this time, stones are identified again even with appraisal data, all in one pass.
-    private long _recheckStonesUntil;
-    private const long RecheckStonesMs = 2 * 60 * 1000;
+    // Set by such a drain: on the next think pass every carried stone with no charge read is identified
+    // again, appraised or not, whether or not the gear needs mana yet (only the refill path looked, so a
+    // stone charged while the gear was fine was missed once the gear ran low). Stays set until all are asked.
+    private bool _recheckStones;
 
     // The server said the worn gear is full ("Your items are fully charged." / "You have no items
     // equipped that need mana."). Worn-item mana is read from appraisals too, so the gear can still read
@@ -308,6 +309,8 @@ internal sealed class ManaStoneManager
         if (now - _lastThinkAt < ThinkIntervalMs) return;
         _lastThinkAt = now;
 
+        if (_recheckStones) RecheckStones(now);
+
         if (_state == TapState.Idle)
             TryBeginAction();
     }
@@ -345,8 +348,7 @@ internal sealed class ManaStoneManager
 
         if (_state != TapState.TappingItem && text.Contains("The Mana Stone drains"))
         {
-            _recheckStonesUntil = NowMs + RecheckStonesMs;
-            _stoneIdRequestedAt.Clear();
+            _recheckStones = true;
             _host.Log("[RynthAi] ManaStone: a stone was charged outside RynthAi - identifying the stones again.");
             return;
         }
@@ -1079,7 +1081,7 @@ internal sealed class ManaStoneManager
             else if (_stoneKnownCharged.Contains(item.Id)) mana = 1;   // the server said charged; amount unknown
             else
             {
-                if (read == null && (!requestedId || now < _recheckStonesUntil)) requestedId |= RequestStoneId(item.Id, now);
+                if (read == null && !requestedId) requestedId = RequestStoneId(item.Id, now);
                 continue;
             }
 
@@ -1090,15 +1092,34 @@ internal sealed class ManaStoneManager
     }
 
     /// <summary>
+    /// After a drain RynthAi didn't do: identifies again every carried stone with no charge read (one of
+    /// them is charged now). A refused request (a death, a portal) leaves the recheck for the next pass.
+    /// </summary>
+    private void RecheckStones(long now)
+    {
+        if (!_host.HasRequestId) { _recheckStones = false; return; }
+        int playerId = unchecked((int)_host.GetPlayerId());
+        bool all = true;
+        foreach (var item in RefillCandidates())
+        {
+            if (!IsRefillStone(item) || IsEternal(item)) continue;
+            if (!IsOwnedByPlayer(item, playerId) || !InPack(item.Id)) continue;
+            if (ReadStoneMana(item.Id) is > 0) continue;
+            if (!RequestStoneId(item.Id, now, recheck: true)) all = false;
+        }
+        if (all) _recheckStones = false;
+    }
+
+    /// <summary>
     /// Identifies a stone whose charge can't be read (at most every 5 minutes), so a charged one shows
     /// its charge. Not when it already has appraisal data: ACE leaves CurrentMana out for an empty
     /// stone, so an appraised stone with no readable charge is empty.
     /// </summary>
-    private bool RequestStoneId(int id, long now)
+    private bool RequestStoneId(int id, long now, bool recheck = false)
     {
         if (!_host.HasRequestId) return false;
-        if (now >= _recheckStonesUntil && _host.HasHasAppraisalData && _host.HasAppraisalData(unchecked((uint)id))) return false;
-        if (_stoneIdRequestedAt.TryGetValue(id, out long at) && now - at < StoneIdRetryMs) return false;
+        if (!recheck && _host.HasHasAppraisalData && _host.HasAppraisalData(unchecked((uint)id))) return false;
+        if (!recheck && _stoneIdRequestedAt.TryGetValue(id, out long at) && now - at < StoneIdRetryMs) return false;
         if (!_host.RequestId(unchecked((uint)id))) return false;   // refused (a death or a portal): asked again next pass, not in 5 minutes
         _stoneIdRequestedAt[id] = now;
         _host.Log($"[RynthAi] ManaStone: identifying stone 0x{(uint)id:X8} (its charge can't be read).");
