@@ -2963,12 +2963,25 @@ public partial class BuffManager : IDisposable
         if (playerId == 0) return false;
         if (HeldCastBlocksItemUse(out string heldWhy)) return VitalNo(heldWhy);
         if (fromPack) _host.Log($"[RynthAi] Vitals: using {kit.Name} from the pack.");
-        _host.UseOnFor(unchecked((uint)kit.Id), playerId, "Buff", "vitals: healing kit on yourself");
+        UseKitOnSelf(kit, playerId, "vitals: healing kit on yourself");
         _lastCastAttempt = RynthClock.Now;
         MarkKitUsed();
         NoteKitInFlight(kit);
         NoteHealSent(kit.Name ?? "healing kit");
         return true;
+    }
+
+    /// <summary>
+    /// A kit on the player. One whose Usable (int 16) names no target (its high word is 0: a server's one-click
+    /// kits, such as Project ACX's) takes a plain use: the retail client and others refuse to use it on anything.
+    /// </summary>
+    private void UseKitOnSelf(WorldObject kit, uint playerId, string why)
+    {
+        int usable = kit.Values(16, 0);
+        if (usable > 0 && (usable & unchecked((int)0xFFFF0000)) == 0)
+            _host.UseFor(unchecked((uint)kit.Id), "Buff", why);
+        else
+            _host.UseOnFor(unchecked((uint)kit.Id), playerId, "Buff", why);
     }
 
     /// <summary>
@@ -3012,7 +3025,7 @@ public partial class BuffManager : IDisposable
         if (playerId == 0) return false;
         if (HeldCastBlocksItemUse(out _)) return false;
         _host.Log($"[RynthAi] Vitals: using {kit.Name} from the pack.");
-        _host.UseOnFor(unchecked((uint)kit.Id), playerId, "Buff", "vitals: stamina kit on yourself");
+        UseKitOnSelf(kit, playerId, "vitals: stamina kit on yourself");
         _vitalActionsSent++;
         _lastCastAttempt = RynthClock.Now;
         MarkKitUsed(stamina: true);
