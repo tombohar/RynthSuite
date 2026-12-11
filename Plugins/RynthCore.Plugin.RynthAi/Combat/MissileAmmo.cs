@@ -57,6 +57,17 @@ internal static class MissileAmmo
         return 0;
     }
 
+    /// <summary>DefaultCombatStyle (int 46, in an identify) of a thrown weapon.</summary>
+    public const int PropDefaultCombatStyle = 46, ThrownStyle = 0x80;
+
+    /// <summary>
+    /// A missile weapon in the missile-weapon slot is thrown: it stacks, or it needs no ammo type and nothing
+    /// says otherwise (a server's thrown weapons need not stack: Project ACX's bombs are single and never run
+    /// out). <paramref name="combatStyle"/>: 0 = not identified yet.
+    /// </summary>
+    public static bool IsThrown(bool stackable, int launcherType, int combatStyle) =>
+        stackable || (launcherType == 0 && combatStyle is 0 or ThrownStyle);
+
     /// <summary>A stack's ammo type: AmmoType when known, else the name (arrow, quarrel/bolt, dart). 0 = not ammo we know.</summary>
     public static int AmmoTypeOf(int ammoTypeProp, string? name)
     {

@@ -109,10 +109,10 @@ public partial class CombatManager
         return WorldObjectCache.IsAmmo(wo);
     }
 
-    /// <summary>A thrown weapon (a missile weapon that stacks and isn't ammo): its own ammo.</summary>
-    private static bool IsThrownWeapon(WorldObject? wo) =>
+    /// <summary>A thrown weapon (a missile weapon that isn't ammo and takes none, <see cref="MissileAmmo.IsThrown"/>): its own ammo.</summary>
+    internal static bool IsThrownWeapon(WorldObject? wo) =>
         wo != null && wo.ObjectClass == AcObjectClass.MissileWeapon && !IsAmmoItem(wo)
-        && wo.Values(LongValueKey.MaxStackSize, 0) > 1;
+        && MissileAmmo.IsThrown(wo.Values(LongValueKey.MaxStackSize, 0) > 1, LauncherTypeOf(wo), wo.Values(MissileAmmo.PropDefaultCombatStyle, 0));
 
     /// <summary>The ammo type a weapon needs; 0 for anything but a launcher whose type is known (thrown, melee, wand).</summary>
     internal static int LauncherTypeOf(WorldObject? wo)

@@ -70,6 +70,11 @@ internal static class MissileAmmoSwapTests
         Check.False(MissileAmmo.LooksInfinite(false, 1, 250, "Arrow"), "the last arrow of a stack is not infinite");
         Check.True(MissileAmmo.LooksInfinite(false, 40, 250, "Infinite Deadly Prismatic Arrow"), "named so");
 
+        Check.True(MissileAmmo.IsThrown(true, 0, 0), "a stack in the missile slot is thrown");
+        Check.True(MissileAmmo.IsThrown(false, 0, 0), "a single one that needs no ammo type too (a server's bombs)");
+        Check.True(MissileAmmo.IsThrown(false, 0, MissileAmmo.ThrownStyle), "and identified as thrown");
+        Check.False(MissileAmmo.IsThrown(false, 1, 0), "a bow isn't");
+        Check.False(MissileAmmo.IsThrown(false, 0, 0x10), "nor one identified as a bow");
         Check.True(MissileAmmo.CanShoot(2, 2), "quarrels in a crossbow");
         Check.True(MissileAmmo.CanShoot(2, 0), "ammo of no type: the server lets it on with any launcher");
         Check.False(MissileAmmo.CanShoot(2, 1), "arrows in a crossbow: no");

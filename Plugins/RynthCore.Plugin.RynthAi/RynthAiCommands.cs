@@ -2399,6 +2399,7 @@ public sealed partial class RynthAiPlugin
             ring  == 0               ? "monsters exist but ALL out of engage range (nav not closing distance?)." :
             poss == 0 && losBlk > 0  ? "monsters in range but LOS-blocked (behind walls)." :
             poss == 0                ? "monsters in range but all filtered (blacklist / not-attackable)." :
+            s.LastCombatSkipReason == "no-ammo" ? "out of ammo: nothing the launcher in hand can fire is worn." :
             s.ActiveTargetId == 0    ? "candidates exist but none acquired yet (should engage next tick)." :
                                        "engaged — should be attacking; if not, check busy / cast cadence.";
         ChatLine($"[RynthAi] likely: {why}");

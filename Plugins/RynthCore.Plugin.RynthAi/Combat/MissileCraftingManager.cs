@@ -749,7 +749,7 @@ public class MissileCraftingManager
         {
             // AC files ammo as a missile weapon: wielded quarrels must not pass for the launcher
             // (no "crossbow" in the name reads as a bow, and arrows went on at the crossbow).
-            if (WorldObjectCache.IsAmmo(item) || !IsPlayerWielded(item) || !LooksLikeMissileWeapon(item))
+            if (WorldObjectCache.IsAmmo(item) || !IsPlayerWielded(item) || !LooksLikeMissileWeapon(item) || CombatManager.IsThrownWeapon(item))
                 continue;
 
             // The launcher's AmmoType when known (a crossbow not named so is still a crossbow), else its name.
