@@ -669,6 +669,11 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _losLineOverlay = new LosLineOverlay(Host, () => _dashboard?.Settings, () => _combatManager);
         Log($"RynthAi: NavMarkerRenderer created, HasNav3D={Host.HasNav3D}, version={Host.Version}");
 
+        // The client's dat folder, asked here on the plugin's own thread (rynth-host answers per client, and it can
+        // only tell which client a background thread belongs to by guessing): the host's (API v102), else the
+        // program's folder; null lets GeometryLoader.FindACFolder() search install paths and the registry.
+        string? hostDatDir = RynthCore.Plugin.Shared.ClientDataFolder.Find(Host);
+        ComponentDatabase.DataFolder = hostDatDir;
         // Init raycast on background thread — .dat parsing takes ~700ms and blocks the client
         _raycast = new MainLogic();
         var raycastRef = _raycast;
@@ -677,22 +682,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             try
             {
                 long rayT0 = Environment.TickCount64;
-                // We're injected into acclient.exe; its own directory is the AC
-                // install with the dats alongside it — correct on any machine.
-                // Only pass it if a portal dat is actually present, else null so
-                // GeometryLoader.FindACFolder() falls back to path/registry search.
-                string? acDir = null;
-                try
-                {
-                    string? exePath = Environment.ProcessPath;
-                    string? exeDir = string.IsNullOrEmpty(exePath)
-                        ? null : System.IO.Path.GetDirectoryName(exePath);
-                    if (!string.IsNullOrEmpty(exeDir) &&
-                        (System.IO.File.Exists(System.IO.Path.Combine(exeDir, "client_portal.dat")) ||
-                         System.IO.File.Exists(System.IO.Path.Combine(exeDir, "portal.dat"))))
-                        acDir = exeDir;
-                }
-                catch { }
+                string? acDir = hostDatDir;
                 bool rayOk = raycastRef.Initialize(acDir);
                 long rayMs = Environment.TickCount64 - rayT0;
                 Log($"RynthAi: raycast init={rayOk} in {rayMs}ms acDir={acDir ?? "(auto)"} status={raycastRef.StatusMessage}");

@@ -134,7 +134,8 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
     {
         _terrainAttempted = true;
         var sw = Stopwatch.StartNew();
-        bool ok = _terrain.Initialize();
+        // The host's folder for the client's dats (API v102; rynth-host's is the link client's, not its own).
+        bool ok = _terrain.Initialize(RynthCore.Plugin.Shared.ClientDataFolder.Find(Host));
         if (ok)
             Host.Log($"[RynthVision] Terrain data ready ({sw.Elapsed.TotalMilliseconds:F0} ms).");
         else

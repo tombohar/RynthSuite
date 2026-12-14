@@ -42,6 +42,8 @@
     <Compile Include="..\Shared\RynthUi\RynthIcons.cs" Link="Shared\RynthUi\RynthIcons.cs" />
     <!-- How a chat command answers (2026-10-28): the shared reply queue and colours. -->
     <Compile Include="..\Shared\CommandReply.cs" Link="Shared\CommandReply.cs" />
+    <!-- Where the client's .dat files are (2026-12-14; API v102, rynth-host's is the link client's folder). -->
+    <Compile Include="..\Shared\ClientDataFolder.cs" Link="Shared\ClientDataFolder.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="ImGui.NET" Version="1.91.6.1" />
