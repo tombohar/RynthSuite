@@ -183,9 +183,13 @@ internal sealed class DashboardPrefs
     /// <summary>
     /// True while the engine dashboard's look is Classic (its file's line 14), the retail-style window
     /// RynthCore still draws: RynthAi's window then steps aside. Plugin tick (a small file read).
+    /// Only inside acclient.exe: the Classic window is the engine's, and a program that hosts RynthAi
+    /// outside the client (rynth-host for Mattekar and other RynthLink clients) has none, so there the
+    /// setting, which the player's in-game clients share, would leave no dashboard at all.
     /// </summary>
     public static bool ClassicLook()
     {
+        if (!InsideAcClient) return false;
         try
         {
             if (!File.Exists(EngineStatePath)) return false;
@@ -194,4 +198,7 @@ internal sealed class DashboardPrefs
         }
         catch { return false; }
     }
+
+    private static readonly bool InsideAcClient = string.Equals(
+        Path.GetFileNameWithoutExtension(Environment.ProcessPath), "acclient", StringComparison.OrdinalIgnoreCase);
 }
