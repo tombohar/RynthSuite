@@ -32,6 +32,20 @@ Output: `bin\Release\net10.0-windows\win-x86\publish\RynthCore.Plugin.RynthAi.dl
 
 The plugin's MSBuild target also copies the published DLL into RynthCore's engine `bin\Release\net10.0-windows\win-x86\Plugins\` so a freshly built engine picks it up automatically. (RynthCore's engine publish has previously had a bug where it could overwrite the real plugin with a stale stub from `RynthCore/Plugins/`. That stale stub has been removed from RynthCore — if you see this regress, check that `C:\Projects\RynthCore\Plugins\` doesn't exist.)
 
+## Publish — other plugins
+
+The other plugins publish the same way from their own folder (`Plugins\RynthCore.Plugin.<Name>`). RynthNav, RynthVision
+and EhRadar set `<PublishDir>` to their live home (`C:\Games\RynthSuite\<Name>\`), so a bare `dotnet publish -c Release`
+lands where the engine loads it.
+
+For rynth-host (64-bit), a plugin is a managed x64 build made with command-line overrides only, as RynthCore's
+installer does it:
+
+```powershell
+dotnet publish -c Release -p:PublishAot=false -p:NativeLib= -p:SelfContained=false -p:PlatformTarget=x64 `
+  -p:RuntimeIdentifier=win-x64 -p:Platforms=x64 -p:GenerateRuntimeConfigurationFiles=false -o <out>
+```
+
 ## Build — Tools & SDK (cross-platform)
 
 Plain `dotnet build` works for these:

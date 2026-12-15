@@ -1,0 +1,19 @@
+# EhRadar - a new plugin: EmpyreanHand's round radar
+
+Date: 2026-12-15
+Plugin: RynthCore.Plugin.EhRadar 0.2.0 (new)
+
+The round radar from EmpyreanHand (Project ACX's VTank replacement), as a RynthSuite plugin. Brought over from
+Project ACX's own repo, where it was built and tested on rynth-host with Mattekar.
+
+- One frameless round window ("Radar", sections manifest `window:radar`), on the Rynth bar and open at start.
+- Outdoors: land by terrain, roads, buildings, trees and rocks, and EH's towns / lifestones / portals. Wheel out to a world map.
+- Dungeons: the floors of your level, ramps warm, walls along the floor edges, lower levels fading.
+- Dots for monsters, players, NPCs, portals, doors and corpses; hover names, click selects, double-click uses.
+- Range rings (metric or imperial), a day/night medallion (the server's clock, or ACE's when the client sends none),
+  N/E/S/W on the bezel, north-up or heading-up.
+- A gold arrow to coordinates: your own chat lines (say, /f, a tell to yourself) or `/radar arrow <coords>`.
+- Colours follow the Rynth theme. Chat answers go through the shared CommandReply.
+
+Tested in game on rynth-host (managed x64) only. The retail NativeAOT x86 build is set up like RynthVision's but has
+not been built (that needs Windows) or tried in game.
