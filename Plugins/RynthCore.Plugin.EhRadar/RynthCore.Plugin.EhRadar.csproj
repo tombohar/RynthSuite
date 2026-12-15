@@ -44,10 +44,6 @@
     <PackageReference Include="ImGui.NET" Version="1.91.6.1" />
     <TrimmerRootAssembly Include="ImGui.NET" />
   </ItemGroup>
-  <ItemGroup>
-    <!-- EH's catalog of towns, lifestones and outdoor portals. -->
-    <EmbeddedResource Include="data\places.tsv" LogicalName="EhRadar.places.tsv" />
-  </ItemGroup>
 
   <!-- The engine has its own cimgui; never ship another (ImGuiNativeBinding binds the loaded one). -->
   <Target Name="RemoveBundledImGuiNative" AfterTargets="Build;Publish">

@@ -1,8 +1,9 @@
 // EH Radar for Rynth - Things.cs
 // What the radar marks: the objects the client knows (plugin API v69 GetLiveObjectIds), sorted into kinds once per
 // object and name (the weenie bitfield and item type, as RynthAi's radar does), with their places refreshed five
-// times a second on the plugin thread. And EH's built-in places catalog (data/places.tsv: towns, lifestones,
-// outdoor portals, and the dungeon each portal leads to, which names the dungeons).
+// times a second on the plugin thread. And a places catalog when the player supplies one (places.tsv beside the radar's
+// settings: towns, lifestones, outdoor portals, and the dungeon each portal leads to, which names the dungeons). None
+// ships with the radar: the one EH had came from a server's world database.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -108,6 +109,9 @@ namespace EhRadar
 
         public static List<Place> Places { get { Load(); return _places; } }
 
+        /// <summary>The player's own catalog (EH's places.tsv format); none = no towns, lifestones or portal names beyond what the client knows.</summary>
+        internal static string FilePath;
+
         private static void Load()
         {
             if (_places != null) return;
@@ -115,9 +119,7 @@ namespace EhRadar
             var votes = new Dictionary<int, Dictionary<string, int>>();
             try
             {
-                string text;
-                using (Stream st = typeof(Catalog).Assembly.GetManifestResourceStream("EhRadar.places.tsv"))
-                using (var r = new StreamReader(st)) text = r.ReadToEnd();
+                string text = FilePath != null && File.Exists(FilePath) ? File.ReadAllText(FilePath) : "";
                 foreach (string line in text.Split('\n'))
                 {
                     string[] f = line.TrimEnd('\r').Split('\t');

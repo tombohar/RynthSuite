@@ -7,7 +7,8 @@ The round radar from EmpyreanHand (Project ACX's VTank replacement), as a RynthS
 Project ACX's own repo, where it was built and tested on rynth-host with Mattekar.
 
 - One frameless round window ("Radar", sections manifest `window:radar`), on the Rynth bar and open at start.
-- Outdoors: land by terrain, roads, buildings, trees and rocks, and EH's towns / lifestones / portals. Wheel out to a world map.
+- Outdoors: land by terrain, roads, buildings, trees and rocks, and towns / lifestones / portal names from a
+  places.tsv the player puts beside the radar's settings (none ships with it). Wheel out to a world map.
 - Dungeons: the floors of your level, ramps warm, walls along the floor edges, lower levels fading.
 - Dots for monsters, players, NPCs, portals, doors and corpses; hover names, click selects, double-click uses.
 - Range rings (metric or imperial), a day/night medallion (the server's clock, or ACE's when the client sends none),

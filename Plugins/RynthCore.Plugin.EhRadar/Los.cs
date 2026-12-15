@@ -1,10 +1,9 @@
-// Line of sight from the game's own map files (client_cell_1.dat, client_portal.dat), the same data the client
-// uses for its walls: dungeon and building cells (walls, floors, ceilings), the solid objects standing in them,
-// building shells, outdoor objects, the scenery (trees, rocks) and the ground; objects without solid polygons by
-// their collision cylinders and spheres, as the server does. Missiles are checked along their arc (LosArc). A closed door blocks the doorway it stands in.
-// SD 2026-12-03: "missile characters cannot shoot at walls and floors and doors and ceilings or through other
-// solid objects". Pure (no Decal): tools/los-tests runs it against the real files. File layouts follow
-// ACE.DatLoader (DatDatabase, EnvCell, Environment/CellStruct, GfxObj, SetupModel, LandblockInfo, CellLandblock).
+// The map's data from the game's own files (client_cell_1.dat, client_portal.dat): dungeon and building cells (walls,
+// floors, ceilings), the solid objects standing in them, building shells, outdoor objects, the scenery (trees, rocks)
+// and the ground; objects without solid polygons by their collision cylinders and spheres. EmpyreanHand's reader, cut
+// down to what the radar draws (its line-of-sight and missile-arc tests are left out). The code is our own; for the
+// files' layouts we read ACE.DatLoader (DatDatabase, EnvCell, Environment/CellStruct, GfxObj, SetupModel,
+// LandblockInfo, CellLandblock).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -24,15 +23,17 @@ namespace EmpyreanHand
         public float F32() { float v = BitConverter.ToSingle(B, P); P += 4; return v; }
         public void Skip(long n) { if (n < 0 || P + n > B.Length) throw new EndOfStreamException(); P += (int)n; }
         public void Align() { int d = P % 4; if (d != 0) Skip(4 - d); }
-        /// <summary>1, 2 or 4 bytes (ACE ReadCompressedUInt32).</summary>
+        /// <summary>The dats' packed count: the first byte's top two bits say how long it is. 0x: 7 bits in one byte;
+        /// 10: 14 bits in two; 11: 30 bits in four (the low 16 last).</summary>
         public uint Packed()
         {
-            int b0 = U8();
-            if ((b0 & 0x80) == 0) return (uint)b0;
-            int b1 = U8();
-            if ((b0 & 0x40) == 0) return (uint)(((b0 & 0x7F) << 8) | b1);
-            int s = U16();
-            return (uint)(((((b0 & 0x3F) << 8) | b1) << 16) | s);
+            uint first = U8();
+            switch (first >> 6)
+            {
+                case 0: case 1: return first;
+                case 2: return ((first & 0x3F) << 8) | U8();
+                default: uint high = ((first & 0x3F) << 8) | U8(); return (high << 16) | U16();
+            }
         }
     }
 
@@ -179,207 +180,6 @@ namespace EmpyreanHand
         public LosChunk[] Solid = new LosChunk[0];
         public LosChunk[] Doorways = new LosChunk[0];
         public int Cells, Failed;   // cells read; pieces that could not be read (left out: sight passes through them)
-
-        /// <summary>How thick the checked path is (a missile is not a point), how far short of the target it stops, and
-        /// how far under the ground it may dip (the slopes the two ends stand on).</summary>
-        public const double Thick = 0.15, EndSlack = 0.25, GroundSlack = 0.5;
-
-        /// <summary>Is anything solid on the straight path a -> b (landblock coordinates)? <paramref name="outdoors"/>:
-        /// an end is outside (the ground, building shells and outdoor objects count then; between two indoor points
-        /// only cells and what stands in them do: a dungeon and the land of its landblock are separate spaces).
-        /// <paramref name="doors"/>: x,y,z of each closed door near the path. <paramref name="hit"/> names what is in the way.</summary>
-        public bool Blocked(double ax, double ay, double az, double bx, double by, double bz, bool outdoors, double[] doors, out LosChunk hit)
-        {
-            return Blocked(new[] { ax, ay, az, bx, by, bz }, outdoors, doors, out hit);
-        }
-
-        /// <summary>As above for a path of straight pieces through <paramref name="pts"/> (x,y,z each): a missile's arc.
-        /// Only the last piece stops short of the target.</summary>
-        public bool Blocked(double[] pts, bool outdoors, double[] doors, out LosChunk hit)
-        {
-            hit = null;
-            DoorShape[] shut = null;
-            if (doors != null && doors.Length >= 3)
-            {
-                shut = new DoorShape[doors.Length / 3];
-                for (int d = 0; d < shut.Length; d++) shut[d] = Door(doors[d * 3], doors[d * 3 + 1], doors[d * 3 + 2]);
-            }
-            for (int i = 0; i + 5 < pts.Length; i += 3)
-                if (Piece(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], pts[i + 4], pts[i + 5], i + 6 >= pts.Length, outdoors, shut, out hit)) return true;
-            return false;
-        }
-
-        private bool Piece(double ax, double ay, double az, double bx, double by, double bz, bool last, bool outdoors, DoorShape[] shut, out LosChunk hit)
-        {
-            hit = null;
-            double dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-            if (last && len < 0.5) return false;
-            if (len < 1e-6) return false;
-            // two unit vectors across the path
-            double ux, uy, uz, wx, wy, wz;
-            if (Math.Abs(dz) > 0.99 * len) { ux = 1; uy = 0; uz = 0; }
-            else { double h = Math.Sqrt(dx * dx + dy * dy); ux = dy / h; uy = -dx / h; uz = 0; }
-            wx = (dy * uz - dz * uy) / len; wy = (dz * ux - dx * uz) / len; wz = (dx * uy - dy * ux) / len;
-            double tMax = last ? 1 - EndSlack / len : 1;
-            double t;
-            for (int k = 0; k < 5; k++)
-            {
-                double ox = 0, oy = 0, oz = 0;
-                if (k == 1) { ox = ux; oy = uy; oz = uz; } else if (k == 2) { ox = -ux; oy = -uy; oz = -uz; }
-                else if (k == 3) { ox = wx; oy = wy; oz = wz; } else if (k == 4) { ox = -wx; oy = -wy; oz = -wz; }
-                ox *= Thick; oy *= Thick; oz *= Thick;
-                double sx = ax + ox, sy = ay + oy, sz = az + oz, ex = bx + ox, ey = by + oy, ez = bz + oz;
-                if (Ray(Solid, outdoors, sx, sy, sz, ex, ey, ez, tMax, false, out t, out hit)) return true;
-                if (shut == null) continue;
-                foreach (DoorShape door in shut)
-                {
-                    if (door.Ways != null) { if (Ray(door.Ways, true, sx, sy, sz, ex, ey, ez, tMax, false, out t, out hit)) return true; }
-                    else if (door.Crosses(sx, sy, sz, ex, ey, ez, tMax)) { hit = new LosChunk(new float[0], LosChunk.Doorway, 0); return true; }
-                }
-            }
-            return false;
-        }
-
-        /// <summary>The nearest solid along a single thin line s -> e (indoor kinds only): where (0..1) and what.</summary>
-        public bool FirstHit(double sx, double sy, double sz, double ex, double ey, double ez, out double t, out LosChunk hit)
-        {
-            return Ray(Solid, false, sx, sy, sz, ex, ey, ez, 1, true, out t, out hit);
-        }
-
-        // ----- closed doors -----
-
-        /// <summary>What a closed door shuts: the doorway polygons it stands in, or (a door standing in the middle
-        /// of a cell) the line from wall to wall through it.</summary>
-        private sealed class DoorShape
-        {
-            public LosChunk[] Ways;
-            public double AX, AY, BX, BY, Z;
-
-            public bool Crosses(double sx, double sy, double sz, double ex, double ey, double ez, double tMax)
-            {
-                double rx = ex - sx, ry = ey - sy, qx = BX - AX, qy = BY - AY, den = rx * qy - ry * qx;
-                if (den > -1e-9 && den < 1e-9) return false;
-                double t = ((AX - sx) * qy - (AY - sy) * qx) / den, u = ((AX - sx) * ry - (AY - sy) * rx) / den;
-                if (t <= 0 || t >= tMax || u < 0 || u > 1) return false;
-                double z = sz + t * (ez - sz);
-                return z > Z - 0.3 && z < Z + 4.0;
-            }
-        }
-
-        private readonly Dictionary<string, DoorShape> _doors = new Dictionary<string, DoorShape>();
-
-        private DoorShape Door(double px, double py, double pz)
-        {
-            string key = ((int)Math.Round(px * 10)) + "," + ((int)Math.Round(py * 10)) + "," + ((int)Math.Round(pz * 10));
-            DoorShape s;
-            if (_doors.TryGetValue(key, out s)) return s;
-            s = new DoorShape(); s.Z = pz;
-            _doors[key] = s;
-            // the nearest doorway polygons within reach of the door (both cells' sides of the same opening)
-            double mz = pz + 1.2, best = double.MaxValue; var near = new List<KeyValuePair<LosChunk, double>>();
-            foreach (LosChunk c in Doorways)
-            {
-                if (px < c.MinX - 1.5 || px > c.MaxX + 1.5 || py < c.MinY - 1.5 || py > c.MaxY + 1.5 || mz < c.MinZ - 1.5 || mz > c.MaxZ + 1.5) continue;
-                if (c.MaxZ - c.MinZ < 1.0) continue;   // an opening in a floor or ceiling is not a door's
-                double m = double.MaxValue;
-                for (int i = 0; i + 8 < c.T.Length; i += 9) { double q = PointTri2(px, py, mz, c.T, i); if (q < m) m = q; }
-                m = Math.Sqrt(m);
-                if (m > 1.5) continue;
-                near.Add(new KeyValuePair<LosChunk, double>(c, m));
-                if (m < best) best = m;
-            }
-            var ways = new List<LosChunk>();
-            foreach (var kv in near) if (kv.Value <= best + 0.3) ways.Add(kv.Key);
-            if (ways.Count > 0)
-            {
-                // v0.5.345: the leaf stands where the door is, not always in the opening: in the bomber's crystal dungeon
-                // (00C7) the doors sit 1.4 m back from it, and standing in that gap a shot looked clear through the
-                // shut door. Each doorway polygon is moved along its own normal onto the door's spot.
-                for (int w = 0; w < ways.Count; w++)
-                {
-                    float[] t = ways[w].T;
-                    double e1x = t[3] - t[0], e1y = t[4] - t[1], e1z = t[5] - t[2], e2x = t[6] - t[0], e2y = t[7] - t[1], e2z = t[8] - t[2];
-                    double nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, nl = Math.Sqrt(nx * nx + ny * ny + nz * nz);
-                    if (nl < 1e-9) continue;
-                    nx /= nl; ny /= nl; nz /= nl;
-                    double off = (px - t[0]) * nx + (py - t[1]) * ny + (pz - t[2]) * nz;
-                    if (Math.Abs(off) < 0.05) continue;
-                    var moved = new float[t.Length];
-                    for (int i = 0; i + 2 < t.Length; i += 3) { moved[i] = (float)(t[i] + nx * off); moved[i + 1] = (float)(t[i + 1] + ny * off); moved[i + 2] = (float)(t[i + 2] + nz * off); }
-                    ways[w] = new LosChunk(moved, ways[w].Kind, ways[w].Id);
-                }
-                s.Ways = ways.ToArray(); return s;
-            }
-            // none: the door stands mid-cell (a corridor piece). It spans the corridor the short way: the direction
-            // with the least room between the walls either side of it.
-            double bestW = double.MaxValue, bl = 0, br = 0, bdx = 1, bdy = 0;
-            for (int a = 0; a < 180; a += 15)
-            {
-                double dx = Math.Cos(a * Math.PI / 180), dy = Math.Sin(a * Math.PI / 180), tl, tr; LosChunk h;
-                if (!Ray(Solid, true, px, py, mz, px + dx * 6, py + dy * 6, mz, 1, true, out tr, out h)) tr = 1;
-                if (!Ray(Solid, true, px, py, mz, px - dx * 6, py - dy * 6, mz, 1, true, out tl, out h)) tl = 1;
-                if (tl + tr < bestW) { bestW = tl + tr; bl = tl * 6; br = tr * 6; bdx = dx; bdy = dy; }
-            }
-            if (bestW >= 1.9) { bl = br = 0.9; }   // no walls near: just the door's own width
-            s.AX = px - bdx * (bl + 0.2); s.AY = py - bdy * (bl + 0.2); s.BX = px + bdx * (br + 0.2); s.BY = py + bdy * (br + 0.2);
-            return s;
-        }
-
-        // first hit (or, with nearest, the closest one) of the path s -> e before tMax; t = where along it
-        private static bool Ray(LosChunk[] chunks, bool outdoors, double sx, double sy, double sz, double ex, double ey, double ez, double tMax, bool nearest, out double tHit, out LosChunk hit)
-        {
-            hit = null; tHit = tMax;
-            double minX = Math.Min(sx, ex), maxX = Math.Max(sx, ex), minY = Math.Min(sy, ey), maxY = Math.Max(sy, ey), minZ = Math.Min(sz, ez), maxZ = Math.Max(sz, ez);
-            foreach (LosChunk c in chunks)
-            {
-                if (maxX < c.MinX || minX > c.MaxX || maxY < c.MinY || minY > c.MaxY || maxZ + GroundSlack < c.MinZ || minZ > c.MaxZ) continue;
-                if (!outdoors && c.Kind != LosChunk.Cell && c.Kind != LosChunk.Object && c.Kind != LosChunk.Doorway) continue;
-                double lift = c.Kind == LosChunk.Ground ? GroundSlack : 0;
-                if (!Triangles(c.T, sx, sy, sz + lift, ex, ey, ez + lift, nearest, ref tHit)) continue;
-                hit = c;
-                if (!nearest) return true;
-            }
-            return hit != null;
-        }
-
-        // Moller-Trumbore against each triangle, both faces; lowers tHit to the first (or nearest) hit before it
-        private static bool Triangles(float[] t, double sx, double sy, double sz, double ex, double ey, double ez, bool nearest, ref double tHit)
-        {
-            bool any = false;
-            double dx = ex - sx, dy = ey - sy, dz = ez - sz;
-            for (int i = 0; i + 8 < t.Length; i += 9)
-            {
-                double e1x = t[i + 3] - t[i], e1y = t[i + 4] - t[i + 1], e1z = t[i + 5] - t[i + 2];
-                double e2x = t[i + 6] - t[i], e2y = t[i + 7] - t[i + 1], e2z = t[i + 8] - t[i + 2];
-                double px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
-                double det = e1x * px + e1y * py + e1z * pz;
-                if (det > -1e-9 && det < 1e-9) continue;
-                double inv = 1 / det, tx = sx - t[i], ty = sy - t[i + 1], tz = sz - t[i + 2];
-                double u = (tx * px + ty * py + tz * pz) * inv;
-                if (u < 0 || u > 1) continue;
-                double qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
-                double v = (dx * qx + dy * qy + dz * qz) * inv;
-                if (v < 0 || u + v > 1) continue;
-                double at = (e2x * qx + e2y * qy + e2z * qz) * inv;
-                if (at > 0 && at < tHit) { tHit = at; any = true; if (!nearest) return true; }
-            }
-            return any;
-        }
-
-        // squared distance from a point to a triangle (corners and edges sampled; enough to pick the nearest doorway)
-        private static double PointTri2(double px, double py, double pz, float[] t, int i)
-        {
-            double best = double.MaxValue;
-            for (int a = 0; a <= 4; a++)
-                for (int b = 0; a + b <= 4; b++)
-                {
-                    double u = a / 4.0, v = b / 4.0, w = 1 - u - v;
-                    double x = t[i] * w + t[i + 3] * u + t[i + 6] * v - px, y = t[i + 1] * w + t[i + 4] * u + t[i + 7] * v - py, z = t[i + 2] * w + t[i + 5] * u + t[i + 8] * v - pz;
-                    double d = x * x + y * y + z * z;
-                    if (d < best) best = d;
-                }
-            return best;
-        }
     }
 
     /// <summary>Reads landblocks from the dats and keeps the last few. <see cref="Get"/> never waits: a landblock
@@ -1209,100 +1009,6 @@ namespace EmpyreanHand
             t.Add(ax); t.Add(ay); t.Add(az); t.Add(bx); t.Add(by); t.Add(bz); t.Add(cx); t.Add(cy); t.Add(cz);
         }
 
-        // ----- the question combat asks -----
-
-        public const int Clear = 0, BlockedPath = 1, Unknown = 2;
-
-        /// <summary>Is the straight path between two points blocked? Points are in the global frame EH uses
-        /// (landblock index x 192 + local), each with its landcell. Unknown = a landblock is still being read, or
-        /// the two are more than a landblock apart.</summary>
-        public int Check(int cellA, double ax, double ay, double az, int cellB, double bx, double by, double bz, double[] doors, out LosChunk hit)
-        {
-            return Check(cellA, cellB, new[] { ax, ay, az, bx, by, bz }, doors, out hit);
-        }
-
-        /// <summary>As above for a path through <paramref name="pts"/> (x,y,z each, global frame; LosArc.Path makes them),
-        /// from the point in <paramref name="cellA"/> to the one in <paramref name="cellB"/>.</summary>
-        public int Check(int cellA, int cellB, double[] pts, double[] doors, out LosChunk hit)
-        {
-            hit = null;
-            int la = (cellA >> 16) & 0xFFFF, lbk = (cellB >> 16) & 0xFFFF;
-            if (cellA == 0 || cellB == 0) return Unknown;
-            if (Math.Abs(((la >> 8) & 0xFF) - ((lbk >> 8) & 0xFF)) > 1 || Math.Abs((la & 0xFF) - (lbk & 0xFF)) > 1) return Unknown;
-            LosBlock A = Get(la), B = la == lbk ? A : Get(lbk);
-            if (A == null || B == null) return Unknown;
-            bool outdoors = (cellA & 0xFFFF) < 0x100 || (cellB & 0xFFFF) < 0x100;
-            if (In(A, la, pts, outdoors, doors, out hit)) return BlockedPath;
-            if (la != lbk && In(B, lbk, pts, outdoors, doors, out hit)) return BlockedPath;
-            return Clear;
-        }
-
-        // global x,y,z triples -> this landblock's own frame
-        private static double[] Local(double[] g, double ox, double oy)
-        {
-            if (g == null || g.Length < 3) return null;
-            var l = new double[g.Length];
-            for (int i = 0; i + 2 < g.Length; i += 3) { l[i] = g[i] - ox; l[i + 1] = g[i + 1] - oy; l[i + 2] = g[i + 2]; }
-            return l;
-        }
-
-        private static bool In(LosBlock b, int lb, double[] pts, bool outdoors, double[] doors, out LosChunk hit)
-        {
-            double ox = ((lb >> 8) & 0xFF) * 192.0, oy = (lb & 0xFF) * 192.0;
-            return b.Blocked(Local(pts, ox, oy), outdoors, Local(doors, ox, oy), out hit);
-        }
     }
 
-    /// <summary>v0.5.275: a missile's flight. The server launches every arrow, bolt, dart and thrown weapon at the weapon's
-    /// own speed on the LOW ballistic arc to the aim point, under gravity 9.8 (ACE Creature_Missile.GetProjectileVelocity).
-    /// The arc rises above the straight line, more with distance and less with speed: at 20 m/s (bombs) a 30 m throw peaks
-    /// 3.3 m over it, enough to hit a dungeon ceiling the line clears. Maths after RynthSuite's MissileBallistics
-    /// (MIT): the path is tested as straight pieces about 2.5 m long, raised a further 0.5 m at mid-flight for what the
-    /// model can't know exactly (launch height, the projectile's size).</summary>
-    internal static class LosArc
-    {
-        public const double Gravity = 9.8, Clearance = 0.5, IgnoreBelow = 0.15;
-
-        /// <summary>The path from a to b at <paramref name="speed"/> m/s as x,y,z triples (global frame). A plain
-        /// straight line when the speed is 0, the arc hardly leaves the line, or the target is out of reach.</summary>
-        public static double[] Path(double ax, double ay, double az, double bx, double by, double bz, double speed)
-        {
-            double tan, k;
-            double dx = bx - ax, dy = by - ay, d = Math.Sqrt(dx * dx + dy * dy);
-            if (!Solve(d, bz - az, speed, out tan, out k) || RiseAboveLine(d, bz - az, tan, k) < IgnoreBelow)
-                return new[] { ax, ay, az, bx, by, bz };
-            int n = Math.Max(6, Math.Min(24, (int)Math.Ceiling(d / 2.5)));
-            var p = new double[(n + 1) * 3];
-            for (int i = 0; i <= n; i++)
-            {
-                double t = (double)i / n, x = t * d;
-                p[i * 3] = ax + dx * t; p[i * 3 + 1] = ay + dy * t;
-                p[i * 3 + 2] = az + x * tan - k * x * x + (i > 0 && i < n ? Clearance * 4 * t * (1 - t) : 0);
-            }
-            p[n * 3 + 2] = bz;
-            return p;
-        }
-
-        /// <summary>The low arc over <paramref name="d"/> m flat and <paramref name="rise"/> m up: height(x) = x·tan − k·x².
-        /// False when out of reach or too short to curve.</summary>
-        public static bool Solve(double d, double rise, double speed, out double tan, out double k)
-        {
-            tan = 0; k = 0;
-            if (speed <= 0 || d < 0.05) return false;
-            double v2 = speed * speed, disc = v2 * v2 - Gravity * (Gravity * d * d + 2 * rise * v2);
-            if (disc < 0) return false;
-            tan = (v2 - Math.Sqrt(disc)) / (Gravity * d);
-            k = Gravity * (1 + tan * tan) / (2 * v2);
-            return true;
-        }
-
-        /// <summary>How far the arc rises above the straight line at its highest.</summary>
-        public static double RiseAboveLine(double d, double rise, double tan, double k)
-        {
-            double a = tan - rise / d;
-            if (a <= 0 || k <= 0) return 0;
-            double x = Math.Min(d, a / (2 * k));
-            return a * x - k * x * x;
-        }
-    }
 }

@@ -44,6 +44,7 @@ namespace EhRadar
             string suite = Environment.GetEnvironmentVariable("RYNTHSUITE_DIR");
             if (string.IsNullOrEmpty(suite)) suite = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RynthCore", "link");
             _set = new Settings(Path.Combine(suite, "EhRadar", "settings.txt"));
+            Catalog.FilePath = Path.Combine(suite, "EhRadar", "places.tsv");
             _world = MapWorld.Open(RynthCore.Plugin.Shared.ClientDataFolder.Find(Host), out string tried);
             Log(_world != null ? "[EhRadar] map files: " + _world.Folder : "[EhRadar] no client_cell_1.dat / client_portal.dat in " + tried);
             _view = new RadarView();
