@@ -994,38 +994,51 @@ namespace EhRadar
             int left = (int)Math.Ceiling(until / 60);
             // 12-15 (JJ): top right, touching the compass rim from outside, the minutes to its right. Tilted toward north
             // just enough that the minutes still fit inside the window.
+            // 12-15 (JJ: "a little larger and the text more readable", "we all gen x players now"): the medallion 1.6x, the minutes 1.45x,
+            // outlined on a solid plate as the gold arrow's distance is. A small window gets as big a medallion as still fits.
             string txt = left + "m";
-            Vector2 sz = ImGui.CalcTextSize(txt);
-            float mr = _b / 2 + 5, d = _r + _b + mr - 2;   // -2: overlaps the rim's dark edge a touch, so it reads as touching
-            double sinA = Math.Clamp((_half - 3 - mr - 3 - sz.X) / d, Math.Sin(Math.PI / 9), Math.Sin(Math.PI / 4));
+            var font = ImGui.GetFont();
+            float fs = ImGui.GetFontSize() * 1.45f;
+            Vector2 sz = ImGui.CalcTextSize(txt) * 1.45f;
+            float small = _b / 2 + 5, mr = small, d = 0;
+            double sinA = 0;
+            for (float k = 1.6f; k >= 1f; k -= 0.05f)
+            {
+                mr = small * k; d = _r + _b + mr - 2;   // -2: overlaps the rim's dark edge a touch, so it reads as touching
+                sinA = Math.Clamp((_half - 3 - mr - 6 - sz.X) / d, Math.Sin(Math.PI / 9), Math.Sin(Math.PI / 4));
+                if (d * Math.Sqrt(1 - sinA * sinA) + mr <= _half - 2) break;   // its top inside the window
+            }
             Vector2 m = _c + new Vector2((float)(d * sinA), -(float)(d * Math.Sqrt(1 - sinA * sinA)));
             if (day)
             {
-                _dl.AddCircleFilled(m, mr, Palette.A(Palette.Rgb(70, 120, 190), 250), 24);
+                _dl.AddCircleFilled(m, mr, Palette.A(Palette.Rgb(70, 120, 190), 250), 32);
                 float sr = mr * 0.48f;
                 uint ray = Palette.Rgb(255, 214, 90);
                 for (int i = 0; i < 8; i++)
                 {
                     double a = i * Math.PI / 4; var u = new Vector2((float)Math.Sin(a), -(float)Math.Cos(a));
-                    _dl.AddLine(m + u * (sr + 1), m + u * (mr - 1.5f), ray, 1.3f);
+                    _dl.AddLine(m + u * (sr + 1.5f), m + u * (mr - 2f), ray, Math.Max(1.3f, mr / 10f));
                 }
                 _dl.AddCircleFilled(m, sr, Palette.Rgb(255, 222, 110), 20);
             }
             else
             {
                 uint sky = Palette.A(Palette.Rgb(16, 20, 48), 250);
-                _dl.AddCircleFilled(m, mr, sky, 24);
+                _dl.AddCircleFilled(m, mr, sky, 32);
                 float lr = mr * 0.62f;
                 _dl.AddCircleFilled(m, lr, Palette.Rgb(222, 230, 250), 20);
                 _dl.AddCircleFilled(m + new Vector2(lr * 0.6f, -lr * 0.3f), lr, sky, 20);   // the bite that makes the crescent
                 _dl.AddCircleFilled(m + new Vector2(mr * 0.35f, mr * 0.25f), 0.9f, Palette.A(Palette.Rgb(255, 255, 255), 230), 6);
             }
-            _dl.AddCircle(m, mr, Palette.A(Palette.Rgb(30, 20, 10), 240), 24, 1.2f);
-            Vector2 at = new Vector2(m.X + mr + 3, m.Y - sz.Y / 2);
+            _dl.AddCircle(m, mr, Palette.A(Palette.Rgb(30, 20, 10), 240), 32, 1.6f);
+            Vector2 at = new Vector2(m.X + mr + 6, m.Y - sz.Y / 2);
             uint ink = left <= 1 ? Palette.Rgb(255, 90, 80) : left <= 5 ? Palette.Rgb(255, 170, 60)
                      : day ? Palette.Rgb(255, 226, 140) : Palette.Rgb(200, 212, 245);
-            _dl.AddRectFilled(at - new Vector2(2, 0), at + sz + new Vector2(1, -1), Palette.A(Palette.Rgb(10, 8, 20), 160));
-            _dl.AddText(at, ink, txt);
+            _dl.AddRectFilled(at - new Vector2(3, 1), at + sz + new Vector2(3, 1), Palette.A(Palette.Rgb(10, 8, 20), 225), 3f);
+            _dl.AddRect(at - new Vector2(3, 1), at + sz + new Vector2(3, 1), Palette.A(ink, 170), 3f, ImDrawFlags.None, 1f);
+            foreach (var o in new[] { new Vector2(-1, 0), new Vector2(1, 0), new Vector2(0, -1), new Vector2(0, 1) })
+                _dl.AddText(font, fs, at + o, Palette.Rgb(8, 6, 2), txt);
+            _dl.AddText(font, fs, at, ink, txt);
         }
 
         /// <summary>Live things past the ring as small triangles on its rim, pointing their way (EH v0.5.339).</summary>
