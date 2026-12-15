@@ -15,7 +15,9 @@ before we start, since it changes things for every Rynth user.
 
 1. **Quiet until Run.** Nothing acts on its own until the player presses Run: no chest looting, salvage combining, mana
    tapping or auto cram with the macro off. The player turns on what they want.
-2. **One short setup page.** Weapons, buffs, looting and Run in one place, with everything else under Advanced.
+2. **First-run setup** (work in progress, target 2026-12-15). The first time RynthAi starts on a character it asks a few
+   questions (how you fight, buffs on or off, which loot profile) and sets common defaults from the answers. Everything
+   stays adjustable in Settings afterwards.
 3. **Safety.** Never loot a player's own storage.
 
 Along the way: the patrol corners (below, 2), then the rest of "Not fixed". Later, one-click setup, so nobody has to match
