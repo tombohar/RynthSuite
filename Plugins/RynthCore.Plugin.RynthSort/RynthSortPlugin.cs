@@ -96,6 +96,20 @@ public sealed partial class RynthSortPlugin : RynthPluginBase
         if (arg != null) _commands.Enqueue(arg.Trim());
     }
 
+    private static bool WindowTrialAllows(string root)
+    {
+        try
+        {
+            string path = System.IO.Path.Combine(root, "window-trial.txt");
+            if (!System.IO.File.Exists(path)) return true;
+            string me = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            foreach (string line in System.IO.File.ReadAllLines(path))
+                if (line.Trim() == me) return true;
+            return false;
+        }
+        catch { return false; }
+    }
+
     public override int Initialize()
     {
         _reply = new CommandReply("[RynthSort]", (t, c) => Host.WriteToChat(t, c), t => Host.Log(t));
@@ -105,6 +119,14 @@ public sealed partial class RynthSortPlugin : RynthPluginBase
         _sort.PacksFixed = OnPacksFixed;
         _sort.Warn = text => _reply.Fail(text);   // what didn't fit, once per sort
         _direct = UsesDirectWindow(Host);
+        // PC trial only (2026-11-26, not for release): window-trial.txt in RynthSort's folder lists
+        // the client ids (one per line) that get the new window; every other client keeps the
+        // script-window panel. No file: no gate.
+        if (_direct && !WindowTrialAllows(_store.Root))
+        {
+            _direct = false;
+            Host.Log("[RynthSort] window-trial.txt doesn't list this client: script window.");
+        }
         if (_direct)
         {
             // The window drawn with ImGui.NET bound to the engine's cimgui, in the engine's look (as RynthDefective's bar).

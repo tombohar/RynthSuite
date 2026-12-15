@@ -29,7 +29,7 @@ public partial class CombatManager
     /// <summary>The same skip reason is logged again after this long.</summary>
     internal const double PeaceSkipRelogMs = 30_000;
 
-    /// <summary>The manual stance hold (2026-12-09), set by RynthAiPlugin; null = never held.</summary>
+    /// <summary>The manual stance hold (Tom's request 12-09), set by RynthAiPlugin; null = never held.</summary>
     public StanceHold? StanceHold { get; set; }
 
     /// <summary>

@@ -398,7 +398,7 @@ public partial class BuffManager
         _pendingSpellId = spellId;
         _pendingShieldId = shield;
         _pendingUpgradeSpellId = 0;   // the upgrade bookkeeping is the armor's
-        _host.WriteToChat($"[RynthAi] Casting: {spell.Name} on {shieldName}", 5);
+        RoutineChat.Write(_host, _settings.ChatCasting, $"[RynthAi] Casting: {spell.Name} on {shieldName}", 5);
         if (diagnose) _host.Log($"[FR] CAST '{baseName}' on the shield 0x{(uint)shield:X8} '{shieldName}' ({where}) resolvedSpellId={spellId} (pending now set)");
         NoteBuffCastMana(SpellManaCost(spellId));
         _host.Log($"[Buff] mana {_vitals.CurrentMana}/{_vitals.MaxMana} ({_vitals.ManaPct}%) before {spell.Name} on the shield '{shieldName}' ({where}) (cost {SpellManaCost(spellId)}, reserve {ManaReserve()}, Get Mana At {_settings.GetManaAt}%)");

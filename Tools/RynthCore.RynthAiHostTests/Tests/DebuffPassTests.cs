@@ -30,6 +30,7 @@ internal static class DebuffPassTests
         r.Add("debuff pass: a fight that ends starts the next one over", PassFightOver);
         r.Add("debuff pass: before the first cast the pet waits 5 s at most, and only for two or more", PassIdleHold);
         r.Add("debuff pass (combat): every monster gets Imperil and its vuln, nearest first, before the first bolt", CombatOrder);
+        r.Add("debuff pass (combat): a debuff with no spell and Wall with Wall Range 0 are said once, not every pass", CombatIdleNotices);
         r.Add("debuff pass (combat): one that already has them is skipped; three resists skip a monster", CombatSkipAndCap);
         r.Add("debuff pass (combat): a new arrival mid-fight gets its debuffs between bolts at the same target", CombatArrival);
         r.Add("debuff pass (combat): a monster on you is debuffed and attacked first; the pet summon waits for the pass", CombatOnYouAndPets);
@@ -282,6 +283,31 @@ internal static class DebuffPassTests
         Check.Eq(Describe(off.RunUntilBolt()),
             "A:Imperil Other VI, A:Fire Vulnerability Other VI, A:Flame Bolt VI", "setting off: only the target is debuffed, as before");
         Check.False(FakeHost.Logs.Any(l => l.StartsWith("[DebuffPass]", StringComparison.Ordinal)), "and the pass says nothing");
+    }
+
+    // A rule with a debuff the character has no spell for, and Wall ticked while Wall Range is 0:
+    // each said once, however many monsters and attacks ask (2026-12-05).
+    private static void CombatIdleNotices()
+    {
+        var r = new Rig();
+        r.S.MonsterRules[0].Yield = true;
+        r.S.MonsterRules[0].UseWall = true;
+        Check.Eq(r.S.WallRange, 0, "walls are off by default");
+        r.RunUntilBolt();
+        r.Step();
+        r.Step();
+        string[] chat = FakeHost.Chat.Where(l => l.StartsWith("[RynthAi] Monsters:", StringComparison.Ordinal)).ToArray();
+        Check.Eq(chat.Count(l => l.Contains("Yield is ticked (rule 'Drudge') but you know no Magic Yield Other spell")), 1,
+            "the unknown debuff, once for the four monsters and every attack");
+        Check.Eq(chat.Count(l => l.Contains("rule 'Drudge' has Wall ticked, but Wall Range is 0")), 1, "Wall with Wall Range 0, once");
+        Check.Eq(chat.Length, 2, "nothing else");
+        Check.Eq(FakeHost.Logs.Count(l => l.StartsWith("[RynthAi] Monsters:", StringComparison.Ordinal)), 2, "and one log line each");
+
+        var on = new Rig();
+        on.S.MonsterRules[0].UseWall = true;
+        on.S.WallRange = 10;
+        on.RunUntilBolt();
+        Check.False(FakeHost.Chat.Any(l => l.StartsWith("[RynthAi] Monsters:", StringComparison.Ordinal)), "Wall Range on, every debuff known: silent");
     }
 
     private static void CombatSkipAndCap()

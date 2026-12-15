@@ -68,6 +68,34 @@ internal sealed class LootWhyWindow
         finally { ImGui.End(); }
     }
 
+    /// <summary>
+    /// The same answer inside another window (the engine's Loot &amp; Items, "section:lootwhy"): the
+    /// report, if one has been asked for, and a button that asks about the selected item. Render thread.
+    /// </summary>
+    public void RenderHere(LootWhy.Report? r)
+    {
+        float k = Math.Max(0.5f, Font(RynthUiFont.Ui11).FontSize / 11f);
+        float wrap = Math.Max(120 * k, ImGui.GetContentRegionAvail().X - 8 * k);
+        using (PushFont(RynthUiFont.Ui11))
+        {
+            Vector2 p = ImGui.GetCursorScreenPos();
+            const string Check = "Check the selected item";
+            float h = 22 * k, w = ButtonWidth(Check);
+            if (Button("##lootwhy_here", Check, p, new Vector2(w, h), Text, AccentFill))
+                _checkAgain();
+            SafeImGui.SetItemTooltip("Select an item (on a corpse, the ground or in a pack), then press this. Also: /ra loot why");
+            ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + h));
+            ImGui.Dummy(new Vector2(w, 6 * k));
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + wrap);
+            if (r == null)
+                SafeImGui.TextWrapped("Select an item in the game, then press the button: this says whether the looter takes it, "
+                    + "which rule does, and why the rules above it did not.");
+            else
+                Body(r, wrap);
+            ImGui.PopTextWrapPos();
+        }
+    }
+
     private static void Body(LootWhy.Report r, float wrap)
     {
         if (!r.Ok)

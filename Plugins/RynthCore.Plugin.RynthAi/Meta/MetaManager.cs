@@ -169,6 +169,13 @@ internal sealed partial class MetaManager
     internal static bool IsPatrolRoute(string routeName) =>
         string.Equals(routeName?.Trim(), PatrolRoute, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Embedded Nav Route's "Camp" (any case): Camp (/ra camp on: hold a free spot in this
+    /// dungeon) instead of a route, unless the meta or NavProfiles has a route by that name.</summary>
+    internal const string CampRoute = "Camp";
+
+    internal static bool IsCampRoute(string routeName) =>
+        string.Equals(routeName?.Trim(), CampRoute, StringComparison.OrdinalIgnoreCase);
+
     public void SetObjectCache(WorldObjectCache cache)
     {
         _objectCache = cache;
@@ -250,6 +257,14 @@ internal sealed partial class MetaManager
         if (_expressions != null) _expressions.LastChestLooted = lastChest;
     }
 
+    // Every monster together, melee and missile apart, for ramonsterstats[].
+    private Func<string>? _monsterTotals;
+    public void SetMonsterTotals(Func<string>? totals)
+    {
+        _monsterTotals = totals;
+        if (_expressions != null) _expressions.MonsterTotals = totals;
+    }
+
     // The dungeon explore's state and rooms, for radunexplore[] / radunexplorerooms[] / radunexplorevisited[].
     private Func<(int State, int Rooms, int Visited)>? _dunExploreStatus;
     private Func<string>? _dunExploreInfo;
@@ -260,35 +275,30 @@ internal sealed partial class MetaManager
         if (_expressions != null) { _expressions.DunExploreStatus = status; _expressions.DunExploreInfo = info; }
     }
 
+    // The dungeon hunt as JSON, for radunhunt[] (RynthAiPlugin.DunHunt.cs).
+    private Func<string>? _dunHuntInfo;
+    public void SetDunHuntInfo(Func<string>? info)
+    {
+        _dunHuntInfo = info;
+        if (_expressions != null) _expressions.DunHuntInfo = info;
+    }
+
+    // actiontrygiveprofile[]'s give run in RynthAi's give queue (RynthAiCommands.StartMetaProfileGive).
+    private Func<string, uint, Func<IReadOnlyList<uint>?>, int>? _profileGive;
+    public void SetProfileGive(Func<string, uint, Func<IReadOnlyList<uint>?>, int>? give)
+    {
+        _profileGive = give;
+        if (_expressions != null) _expressions.ProfileGive = give;
+    }
+
     public void SetPlayerId(uint id)
     {
         _playerId = id;
         _expressions?.SetPlayerId(id);
     }
 
-    private int FindNearestWaypoint(NavRouteParser route)
-    {
-        if (route.Points.Count == 0 || !NavCoordinateHelper.TryGetNavCoords(_host, out double ns, out double ew))
-            return 0;
-
-        int best = 0;
-        double bestDistance = double.MaxValue;
-        for (int i = 0; i < route.Points.Count; i++)
-        {
-            NavPoint point = route.Points[i];
-            if (!NavRouteParser.IsPlainWaypoint(point.Type))
-                continue;
-
-            double distance = Math.Sqrt(Math.Pow(point.NS - ns, 2) + Math.Pow(point.EW - ew, 2));
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                best = i;
-            }
-        }
-
-        return best;
-    }
+    // Indoors by height too (NavCoordinateHelper.NearestWaypoint: a route's point on the floor below was "nearest").
+    private int FindNearestWaypoint(NavRouteParser route) => NavCoordinateHelper.NearestWaypoint(_host, route);
 
     /// <summary>
     /// Follow and Once routes must run from the first point so opening
@@ -382,8 +392,11 @@ internal sealed partial class MetaManager
         engine.CorpseOpenedByMe = _corpseOpenedByMe;
         engine.CombatTargetCount = _combatTargetCount;
         engine.LastChestLooted = _lastChestLooted;
+        engine.MonsterTotals = _monsterTotals;
         engine.DunExploreStatus = _dunExploreStatus;
         engine.DunExploreInfo = _dunExploreInfo;
+        engine.DunHuntInfo = _dunHuntInfo;
+        engine.ProfileGive = _profileGive;
         engine.BuffsDue = sec => _buffManager?.CountBuffsDue(sec) ?? -1;   // the buff manager may come later
         // vtsetsetting[] / vtgetsetting[] take VTank names and units, as '/vt opt set|get' does.
         engine.VtOptionSetter = TrySetVtOption;
@@ -923,6 +936,8 @@ internal sealed partial class MetaManager
                     foreach (var mr in _settings.MonsterRules)
                     {
                         if (mr.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (MonsterPicks.IsPickRule(mr)) continue;          // a Damage tab pick lists no monster
+                        if (string.IsNullOrWhiteSpace(mr.Name)) continue;   // an expression-only rule names no monster; a blank name would match any with a space
                         if (RegexCache.IsMatch(obj.Name, mr.Name, RegexOptions.IgnoreCase))
                         { matchCount++; break; }
                     }
@@ -1137,6 +1152,16 @@ internal sealed partial class MetaManager
                         break;
                     }
 
+                    // "Camp" with no route of that name: Camp (/ra camp on: a free spot in this dungeon, held).
+                    if (IsCampRoute(routeName) && !_settings.EmbeddedNavs.ContainsKey(routeName)
+                        && !File.Exists(Path.Combine(NavFolder, routeName + ".nav")))
+                    {
+                        _host.Log("[Meta] EmbedNav: Camp -> /ra camp on");
+                        if (_raCommandHandler != null) _raCommandHandler("/ra camp on");
+                        else _host.WriteToChat("[RynthAi Meta] Camp: no /ra command handler", 1);
+                        break;
+                    }
+
                     // VTank's "[None]" with no route behind it (no embedded route of that name, or an
                     // empty one) is an empty nav route, as in VTank: the current route is cleared, and no
                     // "None.nav" is looked for. A [None] route WITH points is a real route VTank loads
@@ -1161,7 +1186,7 @@ internal sealed partial class MetaManager
                         _settings.ActiveNavIndex   = StartIndexForRoute(newRoute);
                         _settings.EnableNavigation = true;
                         RynthLog.Write(LogCat.Meta, $"[Meta] EmbedNav: loaded '{routeName}' ({newRoute.Points.Count} pts, was {priorPoints})");
-                        _host.WriteToChat($"[RynthAi Meta] Route \u2192 {routeName} ({newRoute.Points.Count} pts)", 1);
+                        RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi Meta] Route \u2192 {routeName} ({newRoute.Points.Count} pts)", 1);
                         break;
                     }
 
@@ -1176,7 +1201,7 @@ internal sealed partial class MetaManager
                         _settings.ActiveNavIndex   = StartIndexForRoute(newRoute);
                         _settings.EnableNavigation = true;
                         RynthLog.Write(LogCat.Meta, $"[Meta] EmbedNav: loaded file '{routeName}' ({newRoute.Points.Count} pts, was {priorPoints})");
-                        _host.WriteToChat($"[RynthAi Meta] Route \u2192 {routeName} ({newRoute.Points.Count} pts)", 1);
+                        RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi Meta] Route \u2192 {routeName} ({newRoute.Points.Count} pts)", 1);
                     }
                     else
                     {
@@ -1711,9 +1736,7 @@ internal sealed partial class MetaManager
         ["lootpriorityboost"]         = "BoostLootPriority",
         ["pickupmacrooff"]            = "LootChestsMacroOff",   // Settings > Looting > Pickup with macro off
         ["lootchestsmacrooff"]        = "LootChestsMacroOff",
-        ["meleethroughwalls"]         = "MeleeThroughWalls",    // Settings > Combat > Targeting > Melee through walls
         ["debuffallbeforeattacking"]  = "DebuffAllBeforeAttacking",   // Settings > Combat > Targeting > Debuff every monster in range before attacking
-        ["lootnearbychests"]          = "LootNearbyChests",     // Settings > Looting > Loot Nearby Chests
         ["dooropenrange"]             = "OpenDoorRange",
         ["autofellowmanagement"]      = "AutoFellowMgmt",
         // "SwitchWandToDebuff" (VTank: switch to the monster's wand even just to debuff it) was mapped here, as
@@ -1767,10 +1790,13 @@ internal sealed partial class MetaManager
         ["blacklistmonsterattemptcount"] = "BlacklistAttempts",     // misses (no damage) before a monster is blacklisted
         ["manachargeswhenoff"]        = "ManaTapMacroOff",          // stones keep worn gear filled with the macro off too
         ["manatankminimummana"]       = "ManaTapMinMana",           // an item must hold this much mana to be drained into a stone
-        // Fellow vitals (Recharge-Helper-*): RynthAi keeps these percents but doesn't heal others yet.
+        // Fellow vitals (Recharge-Helper-*): the Heal Others lines (BuffManager.HealOthers.cs); they act on
+        // fellowship members once Heal Others is on (HealOthersOn, /ra healothers on).
         ["recharge-helper-hitp"]      = "HealOthersAt",
         ["recharge-helper-stam"]      = "RestamOthersAt",
         ["recharge-helper-mana"]      = "InfuseOthersAt",
+        // VTank's "help others" switch: /vt opt set dohelp true|false turns Heal Others on and off (2026-12-14).
+        ["dohelp"]                    = "HealOthersOn",
     };
 
     /// <summary>VTank options given in landblock units (x240 = yards) whose RynthAi setting is yards.

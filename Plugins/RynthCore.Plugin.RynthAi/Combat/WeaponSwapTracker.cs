@@ -148,6 +148,8 @@ internal sealed class WeaponSwapTracker
     public int TriesFor(int id) => _tries.TryGetValue(id, out int t) ? t : 0;
     /// <summary>Why the last Hold happened, for the log ("" = none).</summary>
     public string HoldReason { get; private set; } = "";
+    /// <summary>The last Hold was a weapon resting after failed tries (not the flip-flop or window cap).</summary>
+    public bool HoldIsRest { get; private set; }
     /// <summary>A line to log once (a give-up), then cleared by the caller reading it.</summary>
     public string? Notice { get; set; }
     /// <summary>The weapon given up on in the last <see cref="Next"/> (its tries used up), else null; the caller clears it.</summary>
@@ -164,6 +166,7 @@ internal sealed class WeaponSwapTracker
         bool forThisMonster = false)
     {
         HoldReason = "";
+        HoldIsRest = false;
         _askKey = forKey;
         if (inHandId != 0) _everInHand.Add(inHandId);
         // The weapon in flight reached the hand although the choice has moved on (a new target
@@ -197,6 +200,7 @@ internal sealed class WeaponSwapTracker
         if (_restUntil.TryGetValue(chosenId, out DateTime rest) && now < rest)
         {
             HoldReason = "resting after failed tries";
+            HoldIsRest = true;
             return Step.Hold;
         }
 

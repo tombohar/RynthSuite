@@ -390,21 +390,22 @@ public partial class BuffManager : IDisposable
         return _healthFellAt != DateTime.MinValue && (now - _healthFellAt).TotalMilliseconds < HealthFellCountsMs;
     }
 
-    // ── Buffs in a fight (2026-11-07; 2026-11-20; the rule since 2026-12-01) ──
+    // ── Buffs in a fight (2026-11-07; 2026-11-20; the owner's rule since 2026-12-01) ──
     // 2026-11-07: a character cast four weapon auras (2.4 s each) one after another with a golem's Force Bolts
     // hitting him and his health under Heal At; the emergency heal then waited for the last aura's cast and
     // he died. Since then no buff cast starts in a fight while health is under Heal At: the heals go first.
     // 2026-11-20 (DreamWeave Thread 0x5C47, two buffs dispelled mid-fight and recast with a Rager on him):
     // every buff waited for the fight's end. At a spot that never empties that never came (2026-11-25,
     // R-20261125-130039-e3bc: buffs waited almost 7 hours, ran out, the character died); a 2-minute cap
-    // followed. Since 2026-12-01: once a buff is under the set timer, the rebuff starts regardless; the idle
-    // rebuff is the higher timer and picks quiet moments, and when a monster comes the fight goes on until a
-    // buff reaches the regular timer.
+    // followed. The owner, 2026-12-01, how buffing should work:
+    //   "Once below the set timer rebuff starts regardless."
+    //   "The rebuff when idle should have a higher timer but choose quiet moments to rebuff, however when
+    //    approached by a monster it should fight until the timer hits the regular buff timer."
     // So: a buff at or under Rebuff With (RebuffSecondsRemaining), or gone, is rebuffed now, fight or not;
     // a run it starts carries on in a fight. Only health under Heal At in a fight holds a cast back. The
     // earlier line (Rebuff When Idle's margin) is used only while idle (IdleTopOffNow); an early run stops
     // when a monster comes (EndIdleTopOffRun), and in a fight a buff is due only at Rebuff With again.
-    // Dispels (2026-12-01, an option): with Recast dispelled buffs in a fight
+    // Dispels (the owner, 2026-12-01: "it should be an option"): with Recast dispelled buffs in a fight
     // (RecastDispelledInFight) off, a fight with only gone buffs due (none present and at Rebuff With) waits
     // for its end, as 2026-11-20; a run under way, or one a buff at Rebuff With starts, still goes.
     private bool _buffFightWaitOn;                         // a wait with buffs to cast was logged
@@ -1194,7 +1195,7 @@ public partial class BuffManager : IDisposable
             }
             int total = _ramBuffTimers.Count + _itemSpellTimers.Count + _shieldSpellTimers.Count;
             if (total > 0)
-                _host.WriteToChat($"[RynthAi] Restored {_ramBuffTimers.Count} player + {_itemSpellTimers.Count} item spell timer(s)" +
+                RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi] Restored {_ramBuffTimers.Count} player + {_itemSpellTimers.Count} item spell timer(s)" +
                                   (_shieldSpellTimers.Count > 0 ? $" + {_shieldSpellTimers.Count} on the shield." : "."), 1);
         }
         catch { }
@@ -1283,7 +1284,8 @@ public partial class BuffManager : IDisposable
     /// CheckVitals repopulates these flags every cycle it reaches.
     /// </summary>
     public bool WantsVitalRecharge => (!HealHoldReleased && (_isHealingSelf || WantsHealNow()))   // the heal hold (BuffManager.HealHold.cs)
-                                      || _isRechargingMana || _isRechargingStamina || WantsManaNow();
+                                      || _isRechargingMana || _isRechargingStamina || WantsManaNow()
+                                      || WantsHealOthersNow();   // a fellowship member under a Heal Others line (BuffManager.HealOthers.cs)
 
     // Health below a heal line wins the arbiter's tick by itself. The flags above are only set on
     // a tick where CheckVitals actually ran and acted, and it doesn't run while the client is busy
@@ -1334,8 +1336,8 @@ public partial class BuffManager : IDisposable
     {
         inCombat = InCombatNow();
         value = 0;
-        if (_settings.EmergencyHealAt > 0 && hp <= _settings.EmergencyHealAt) { value = _settings.EmergencyHealAt; return "Emergency Heal At"; }
-        if (StaminaToHealthAllowed(_settings, hp, stamPct)) { value = _settings.StaminaToHealthAt; return "Stamina To Health At"; }
+        if (_settings.EmergencyHealLine > 0 && hp <= _settings.EmergencyHealLine) { value = _settings.EmergencyHealLine; return "Emergency Heal At"; }
+        if (StaminaToHealthAllowed(_settings, hp, stamPct)) { value = _settings.StaminaToHealthLine; return "Stamina To Health At"; }
         bool fightLines = FightHealthLine(inCombat);
         value = fightLines ? _settings.HealAt : _settings.TopOffHP;
         if (hp < value) return fightLines ? "Heal At" : "Top Off HP";
@@ -1405,6 +1407,7 @@ public partial class BuffManager : IDisposable
             if (_pendingSpellId != 0) return LabelBuffing;
             if (_isRechargingMana || WantsManaNow()) return LabelMana;
             if (_isRechargingStamina) return LabelStamina;
+            if (WantsHealOthersNow()) return LabelHealOthers;
             return LabelBuffing;
         }
     }
@@ -1628,7 +1631,7 @@ public partial class BuffManager : IDisposable
                             ? "hot reload: still in game, the first read is complete"
                             : $"stable={stable} timedOut={timedOut}";
                         _host.Log($"[BuffDiag] login refresh ready: {n} enchantment(s) ({why})");
-                        _host.WriteToChat($"[RynthAi] Live buff timers ready ({n} loaded).", 1);
+                        RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi] Live buff timers ready ({n} loaded).", 1);
                     }
                 }
             }
@@ -1973,6 +1976,14 @@ public partial class BuffManager : IDisposable
             return;
         }
 
+        // Heal Others (BuffManager.HealOthers.cs): our own vitals had nothing to do; a fellowship
+        // member under a Heal Others line goes before the buffs.
+        if (CheckOthersVitals())
+        {
+            Hold("healing a fellowship member", HealOthersLast);
+            return;
+        }
+
         // The login refresh above held buffs only: the heal had its turn, the buffs wait.
         if (buffsHeldForRefresh)
         {
@@ -2132,7 +2143,8 @@ public partial class BuffManager : IDisposable
                 AuditBatchSatisfied();
                 ClearRunFamilies();
                 _chain.PassEnd("complete", s => _host.Log(s));
-                _host.WriteToChat(wasAutoBatch ? "[RynthAi] Rebuff complete." : "[RynthAi] Force Rebuff Complete.", 1);
+                if (wasAutoBatch) RoutineChat.Write(_host, _settings.ChatStatus, "[RynthAi] Rebuff complete.", 1);
+                else _host.WriteToChat("[RynthAi] Force Rebuff Complete.", 1);
             }
         }
     }
@@ -2427,12 +2439,12 @@ public partial class BuffManager : IDisposable
     /// </summary>
     private void WarnNoFightHealLine(int hp)
     {
-        if (_settings.HealAt > 0 || _settings.EmergencyHealAt > 0 || _settings.StaminaToHealthAt > 0) return;
+        if (_settings.HealAt > 0 || _settings.EmergencyHealLine > 0 || _settings.StaminaToHealthLine > 0) return;
         if (hp <= 0 || hp >= Math.Max(1, _settings.TopOffHP)) return;
         var now = RynthClock.Now;
         if ((now - _noFightLineLoggedAt).TotalSeconds < 60) return;
         _noFightLineLoggedAt = now;
-        string text = $"health {hp}% in a fight and no heal line covers fights (Heal At 0, Emergency Heal At 0, " +
+        string text = $"health {hp}% in a fight or a buff run and no heal line covers it (Heal At 0, Emergency Heal At 0, " +
                       $"Stamina To Health At 0): nothing heals until the fight ends. Set Heal At or Emergency Heal At (Advanced settings, Recharge).";
         _host.Log("[RynthAi] Vitals: " + text);
         if ((now - _noFightLineChatAt).TotalMinutes >= 5)
@@ -2557,12 +2569,12 @@ public partial class BuffManager : IDisposable
 
     /// <summary>True when Stamina To Health At / Min Stamina allow Stamina to Health Self now.</summary>
     internal static bool StaminaToHealthAllowed(LegacyUiSettings s, int healthPct, int staminaPct)
-        => s.StaminaToHealthAt > 0 && healthPct <= s.StaminaToHealthAt && staminaPct > s.StaminaToHealthMinStamina;
+        => s.StaminaToHealthLine > 0 && healthPct <= s.StaminaToHealthLine && staminaPct > s.StaminaToHealthMinStamina;
 
     /// <summary>The emergency step of CheckVitals (order in the comment there). True = handled.</summary>
     private bool TryEmergencyVitals(int curHealthPct, int curStamPct)
     {
-        int emergencyAt = _settings.EmergencyHealAt;
+        int emergencyAt = _settings.EmergencyHealLine;
         bool emergencyKit = emergencyAt > 0 && curHealthPct <= emergencyAt;
         bool stamToHealth = StaminaToHealthAllowed(_settings, curHealthPct, curStamPct);
         if (!emergencyKit && !stamToHealth) return false;
@@ -2600,7 +2612,7 @@ public partial class BuffManager : IDisposable
     /// </summary>
     private void TryEmergencyHealWhilePending()
     {
-        int emergencyAt = _settings.EmergencyHealAt;
+        int emergencyAt = _settings.EmergencyHealLine;
         if (emergencyAt <= 0 || _vitals.HealthPct > emergencyAt) return;
         if ((RynthClock.Now - _lastPendingEmergencyHealAt).TotalMilliseconds < 2500) return;
         if (IsAwaitingCastResolution() || BusyHoldsHeal() || KitPending()) return;
@@ -3394,7 +3406,7 @@ public partial class BuffManager : IDisposable
     /// How many buffs a rebuff with <paramref name="thresholdSec"/> as its line would cast: the character's own,
     /// the item spells (weapon auras, armor banes) and the shield's; a missing or dispelled one counts, a parked
     /// one doesn't (as AnyBuffBelowThreshold). -1 with buffing off. For scripts, through rabuffsdue[seconds]
-    /// (2026-11-20): a script that reads only the character's enchantments, so before a Thread it never saw
+    /// (2026-11-20): threads.lua reads only the character's enchantments, so before a Thread it never saw
     /// thirteen item spells with 14 minutes left, and RynthAi recast them in the Thread.
     /// </summary>
     public int CountBuffsDue(int thresholdSec)
@@ -3562,7 +3574,7 @@ public partial class BuffManager : IDisposable
             }
 
             if (spellInfo != null)
-                _host.WriteToChat($"[RynthAi] Casting: {spellInfo.Name}", 5);
+                RoutineChat.Write(_host, _settings.ChatCasting, $"[RynthAi] Casting: {spellInfo.Name}", 5);
             if (upgradeFrom > 0 && spellInfo != null)
             {
                 BuffUpgrades++;
@@ -3626,7 +3638,8 @@ public partial class BuffManager : IDisposable
         int id = _spellManager.GetDynamicSelfBuffId(baseName, skill, LevelLacksComponents);
         if (id == 0) id = ResolveProfileFallback(baseName, skill);
         if (id == 0 || !IsLastingBuff(id)) return 0;
-        return FellowshipVersion(id, skill);
+        id = FellowshipVersion(id, skill);
+        return IsFamilyBlacklisted(FamilyOfSpell(id)) ? 0 : id;
     }
 
     /// <summary>True while the character is in a fellowship (the plugin sets it; null = never).</summary>
@@ -4847,11 +4860,11 @@ public partial class BuffManager : IDisposable
         if (profile != null)
         {
             SetFilterSkips(new List<(string Buff, string Reason)>());
-            return profile;
+            return WithExtrasAndBlacklist(profile);
         }
         var builtIn = BuildBuiltInBuffList(out var skips);
         SetFilterSkips(skips);
-        return builtIn;
+        return WithExtrasAndBlacklist(builtIn);
     }
 
     /// <summary>
@@ -5488,7 +5501,7 @@ public partial class BuffManager : IDisposable
     {
         if (_vitals.MaxHealth <= 0) return HealNeed.None;
         int hp = _vitals.HealthPct;
-        int emergencyAt = _settings.EmergencyHealAt;
+        int emergencyAt = _settings.EmergencyHealLine;
         if (emergencyAt > 0 && hp <= emergencyAt) return HealNeed.Emergency;
         // A one-touch heal the player asked for counts as a heal whatever the lines say (BuffManager.OneTouch.cs).
         return HealthUnderAnyLine(hp, _vitals.StaminaPct) || _oneTouchHealthScope ? HealNeed.Heal : HealNeed.None;
@@ -5570,8 +5583,8 @@ public partial class BuffManager : IDisposable
         int hp = _vitals.HealthPct, st = _vitals.StaminaPct, mp = _vitals.ManaPct;
         if (HealthUnderAnyLine(hp, st)) return false;
         if (hp < Math.Max(_settings.HealAt, _settings.TopOffHP)) return false;
-        if (_settings.EmergencyHealAt > 0 && hp <= _settings.EmergencyHealAt) return false;
-        if (_settings.StaminaToHealthAt > 0 && hp <= _settings.StaminaToHealthAt) return false;
+        if (_settings.EmergencyHealLine > 0 && hp <= _settings.EmergencyHealLine) return false;
+        if (_settings.StaminaToHealthLine > 0 && hp <= _settings.StaminaToHealthLine) return false;
         if (mp < Math.Max(_settings.GetManaAt, _settings.TopOffMana)) return false;
         if (ManaUnderLine(true, out _) || ManaUnderLine(false, out _)) return false;   // the mana reserve too
         if (st < Math.Max(_settings.RestamAt, _settings.TopOffStam)) return false;
@@ -5981,7 +5994,11 @@ public partial class BuffManager : IDisposable
             return StanceSettled(urgentHeal);
         }
 
-        int wandId = FindWandInItems();
+        // Buffing: the melee-defense ranking when that setting is on. A swap under way keeps its wand then
+        // (a heal asking between two steps would otherwise point it at the first listed caster and back).
+        int wandId = _settings.BuffWandPrefersDefense && _wandSwap.Active && _wandSwapWandId != 0
+            ? _wandSwapWandId
+            : FindWandInItems(forBuff);
         if (wandId == 0)
         {
             // No wand available — try to switch mode anyway (bare-handed magic).
@@ -6501,14 +6518,28 @@ public partial class BuffManager : IDisposable
     /// doesn't swap one listed wand for another). The pack is searched only when the Items list
     /// has no wand at all and WieldUnlistedWandWhenNoneListed is on, by object class only.
     /// Shares WeaponList.FindWand with CombatManager.FindWandInItems.
+    /// <paramref name="forBuff"/>: the wand buffing takes out. With "Buff with the best melee-defense
+    /// wand" (BuffWandPrefersDefense) it is the listed caster with the best melee defense bonus first
+    /// (WandRanking); a heal's wand (forBuff false) keeps the usual order, so the setting never changes
+    /// what a vital spell swaps to or whether the vital wand gate lets it.
+    /// Use for (the Items rows' picker, 2026-11-29): buffs and spell heals alike take a caster set to Buffs
+    /// first, then the Any ones; one set to Debuffs only when neither can come out. Heals share it because
+    /// they go through this same swap (EnsureMagicMode, the vital wand gate): a heal between two buffs keeps
+    /// the buffing wand, and the Debuffs wand stays the debuff detour's. Every row on Any: the old order.
     /// </summary>
-    private int FindWandInItems()
+    private int FindWandInItems(bool forBuff = false)
     {
         if (_worldObjectCache == null) return 0;
         var cache = _worldObjectCache;
+        bool byDefense = forBuff && _settings.BuffWandPrefersDefense;
         return WeaponList.FindWand(_settings.ItemRules, i => cache[i], wo => WorldObjectCache.IsWieldedByPlayer(_host, wo),
-            cache.GetInventory(), _settings.WieldUnlistedWandWhenNoneListed, out _, SkipBuffWand, BuffWandRank);
+            cache.GetInventory(), _settings.WieldUnlistedWandWhenNoneListed, out _, SkipBuffWand, BuffWandRank,
+            meleeDefense: byDefense ? WandRanking.WeaponDefenseOf : null,
+            use: WandRanking.Use.Buff);
     }
+
+    /// <summary>The wand buffing would take out now (/ra buffwanddefense status); 0 = none.</summary>
+    internal int BuffWandChoice() => FindWandInItems(forBuff: true);
 
     /// <summary>0 = no wield requirement (a plain caster: the surest), 1 = a requirement it meets.</summary>
     private int BuffWandRank(WorldObject wo) => WieldRequirements.Has(_host, unchecked((uint)wo.Id)) ? 1 : 0;

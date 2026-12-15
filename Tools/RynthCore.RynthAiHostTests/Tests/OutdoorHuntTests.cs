@@ -19,9 +19,10 @@ internal static class OutdoorHuntTests
         r.Add("hunt: no way to a monster (a cliff, water): left out for a while; a walk ending close enough still counts", Unreachable);
         r.Add("hunt (11-12): a walk ending under a monster on a roof or the floor above doesn't reach it; one up a slope does", AboveTheWalk);
         r.Add("hunt: it stays within Hunt Radius of where it started (0 = anywhere)", Radius);
+        r.Add("hunt: picked up again (macro, death) inside the Hunt Radius keeps the first centre; outside it or Anywhere starts from here", KeptCentre);
         r.Add("hunt fence (2026-11-17, open-world Threads): a nearer monster outside the fence is passed over; none inside: it waits, and says the fence", FenceHunt);
         r.Add("hunt fence: /ra hunt fence x y r sets it, combat leaves a monster outside it alone, off clears it; a bad one shows the usage", FenceCommandAndCombat);
-        r.Add("hunt fence (\"here and there nav takes him outside\"): a walk round the outside is no walk; from outside, a walk back in is", FenceWalk);
+        r.Add("hunt fence (Tom: \"here and there nav takes him outside\"): a walk round the outside is no walk; from outside, a walk back in is", FenceWalk);
         r.Add("hunt: plans again when the monster moves, the walk runs out, or a while passes; not every tick", Replan);
         r.Add("hunt: nothing in range: it waits where it is (no walk back to the start); Hunt Radius defaults to anywhere", WaitsWhereItIs);
         r.Add("hunt roam (R-20261127 32e4): nothing in range: walks to the nearest part of the area not seen, keeps walking, a monster ends it", RoamWalks);
@@ -424,7 +425,7 @@ internal static class OutdoorHuntTests
 
     // 2026-11-17, Thread E74E: an Elite Umbral Tormentor, an Elite Penumbral Reaver and an Elite Threadbound Shadow
     // Excruciator on one platform of E74E#14 (cell 01AD) were walked under one after another (10:15 to 10:17), and
-    // each again 120 s later ("It's still trying to chase monsters one floor up, doing circles"). A walk that
+    // each again 120 s later (Tom: "It's still trying to chase monsters one floor up, doing circles"). A walk that
     // ends a floor under a monster in a building's cell now leaves out the cell's other monsters too, for 10 min.
     private static void FloorApartCellLeftOut()
     {
@@ -735,6 +736,28 @@ internal static class OutdoorHuntTests
         Check.Eq(any.Tick(T0, me, true, Sorted(C(1, 1070, 1000, me), C(2, 1000, 1030, me)), nav.Path).TargetId, 1, "radius 0: anywhere, the nearest walk");
     }
 
+    // 2026-12-10, a player report: Hunt Radius ~2000 and the hunt still crossed the map. Each pause or death
+    // started the circle again round where the character stood, and the roam walks to the area's edge.
+    private static void KeptCentre()
+    {
+        var first = V(1000, 1000);
+        Check.Eq(OutdoorHunt.CentreToKeep(first, V(1040, 1000), 50), (OutdoorHunt.Vec?)first, "40 yd off, radius 50: the first centre stays");
+        Check.Eq(OutdoorHunt.CentreToKeep(first, V(1070, 1000), 50), (OutdoorHunt.Vec?)null, "70 yd off, radius 50: outside, a new circle from here");
+        Check.Eq(OutdoorHunt.CentreToKeep(first, V(1040, 1000), 0), (OutdoorHunt.Vec?)null, "radius Anywhere: no circle to keep");
+        Check.Eq(OutdoorHunt.CentreToKeep(null, V(1040, 1000), 50), (OutdoorHunt.Vec?)null, "nothing before: from here");
+
+        var h = new OutdoorHunt { RadiusYd = 50, RangeYd = 100 };
+        var me = V(1040, 1000);
+        h.Start(T0, me, OutdoorHunt.CentreToKeep(first, me, h.RadiusYd));
+        Check.Eq(h.Anchor, first, "started again round the first centre, not where it stands");
+        var nav = new Nav();
+        var d = h.Tick(T0, me, true, Sorted(C(1, 1070, 1000, me), C(2, 1000, 1030, me)), nav.Path);
+        Check.Eq(d.TargetId, 2, "the one 30 yd from here but 70 yd from the first centre is still outside the radius");
+
+        h.Start(T0, me);
+        Check.Eq(h.Anchor, me, "a fresh start: round where it stands");
+    }
+
     // An open-world Thread's circle, its fence 50 yd round (1000, 1000): a monster past it is no pick, even nearer.
     private static void FenceHunt()
     {
@@ -913,8 +936,8 @@ internal static class OutdoorHuntTests
     }
 
     // ── Roaming (2026-12-01, report R-20261127-181056-32e4: "would be ideal to map out the area and continue
-    //    running around the place for more mobs not just stop when it cant see any"; it should move around
-    //    the Hunt Radius) ──
+    //    running around the place for more mobs not just stop when it cant see any"; Tom: "it should move around
+    //    the hunt radius for sure") ──
 
     /// <summary>Ticks the hunt with no monsters, walking each walk to its end; the walks' ends, in order.</summary>
     private static List<OutdoorHunt.Vec> RoamAll(OutdoorHunt h, Nav nav, ref OutdoorHunt.Vec me, ref DateTime t, int maxWalks = 200)

@@ -9,8 +9,8 @@ using RynthCore.RynthAiTests.Harness;
 namespace RynthCore.RynthAiHostTests.Tests;
 
 // No recharge for now (2026-11-24, R-20261124-121710-7876: Threads on DreamWeave, "you generally don't
-// want your character to pull out a wand to recharge vitals while fighting", and a one-click way
-// to put the settings back). LegacyUi/RechargeHold.cs, RynthAiPlugin.RechargeHold.cs.
+// want your character to pull out a wand to recharge vitals while fighting"; Tom: "I don't hate the no
+// recharge button"). LegacyUi/RechargeHold.cs, RynthAiPlugin.RechargeHold.cs.
 internal static class RechargeHoldTests
 {
     public static void Register(Runner r)

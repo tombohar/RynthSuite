@@ -48,7 +48,7 @@ internal sealed class OracleContext
     public readonly KillChat Kills = new();
     /// <summary>Where guide quests stand for this character (the flags, the session's stamps and kill lines).</summary>
     public readonly GuideProgress Progress;
-    /// <summary>The seam for running a guide quest later; null in this version (no run controls drawn).</summary>
+    /// <summary>Runs guide quests (RynthQuest, through QuestRunProxy; set by the plugin); null draws no run controls.</summary>
     public IGuideQuestRunner? GuideRunner;
 
     public OracleContext()

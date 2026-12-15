@@ -91,6 +91,64 @@ internal sealed class BuildingMap : OutdoorHunt.IBuildings
         private Dictionary<uint, DungeonNavNode>? _pointGraph;
         /// <summary><see cref="Graph"/> with each cell that has a floor at its floor's centre (<see cref="AtFloorCentres"/>), for laying a walk's points.</summary>
         public Dictionary<uint, DungeonNavNode> PointGraph => _pointGraph ??= AtFloorCentres(Graph, Geo);
+        /// <summary>The cell-to-cell steps (from, to) known to climb a sill (<see cref="ClimbsSill"/>), asked once each.</summary>
+        internal readonly Dictionary<(uint, uint), bool> Sills = new();
+        /// <summary>The stairs the cells place (left off the map as furniture): a step up beside one is climbed by them.</summary>
+        internal readonly List<PieceKey> StairBoxes = new();
+    }
+
+    // ── Windows between rooms (2026-12-05) ───────────────────────────────────────────────────────
+    // DreamWeave Thread 0x7D64, building #0 (Tom: "Hunt mode is also still trying to run through windows"): its window
+    // bays are cells of their own, half a metre deep, between rooms. 0107 sits between 0102 (floor at z 12.0) and 0100
+    // (11.2), its floor (the sill's top) at 13.0; the opening from 0102 into it is 1.8 m tall with its foot at 13.0. The
+    // window test (TryDoor) only judges openings to the outside, and the room walk (WalkCells) took every opening between
+    // two cells with a doorway as a way through: the hunt's walk to an Elder Shaman in 0101 went 0102 -> 0107 -> 0100 and
+    // ran at the sill (22:19:59, three snags, then the spot was left out for 2 min). Rooms 0100, 0101 and 0108 are joined to
+    // the rest only through the bays 0107 and 010A: there is no walk in. Now a step from one cell to the next whose floor
+    // past the opening is more than StepUpMeters above the floor before it is no way through (a walk may still drop down
+    // off a sill, never climb one), unless stairs the cells place stand at the opening (the map leaves them off as furniture:
+    // a raised floor reached by placed steps is still a way up).
+
+    /// <summary>Floors this far back from a doorway, either side (metres), are what a body steps from and onto.</summary>
+    private const double SillFloorFrom = 0.3, SillFloorTo = 1.5, SillFloorBand = 2.0;
+
+    /// <summary>
+    /// True when the step from <paramref name="from"/> to <paramref name="to"/> through their doorway climbs more than
+    /// <see cref="StepUpMeters"/>: the floor just past the opening above the floor just before it (a window bay's sill).
+    /// False with no doorway or no floor either side (the map can't say: as before).
+    /// </summary>
+    internal static bool ClimbsSill(Block blk, uint from, uint to)
+    {
+        if (blk.Sills.TryGetValue((from, to), out bool known)) return known;
+        bool climbs = false;
+        if (blk.Geo != null && blk.Geo.TryGetDoorway(from, to, out var d))
+        {
+            var (nx, ny) = d.NormalFrom(from);
+            double before = FloorOffDoorway(blk.Geo, d, -nx, -ny), past = FloorOffDoorway(blk.Geo, d, nx, ny);
+            climbs = !double.IsNaN(before) && !double.IsNaN(past) && past - before > DoorSillMax && !StairsAt(blk, d, past);
+        }
+        blk.Sills[(from, to)] = climbs;
+        return climbs;
+    }
+
+    /// <summary>Placed stairs this near a doorway (metres, flat), their top within a step of the floor past it, climb to it.</summary>
+    private const double SillStairsNear = 2.5;
+
+    private static bool StairsAt(Block blk, DungeonDoorway d, double past)
+    {
+        foreach (var k in blk.StairBoxes)
+        {
+            double dx = Math.Max(0, Math.Max(k.MinX - d.X, d.X - k.MaxX)), dy = Math.Max(0, Math.Max(k.MinY - d.Y, d.Y - k.MaxY));
+            if (dx * dx + dy * dy <= SillStairsNear * SillStairsNear && k.MaxZ >= past - StepUpMeters) return true;
+        }
+        return false;
+    }
+
+    private static double FloorOffDoorway(DungeonGeometry geo, DungeonDoorway d, double ux, double uy)
+    {
+        for (double s = SillFloorFrom; s <= SillFloorTo + 1e-9; s += 0.2)
+            if (geo.TryFloorHeight(d.X + ux * s, d.Y + uy * s, d.Z, SillFloorBand, out double h)) return h;
+        return double.NaN;
     }
 
     /// <summary>
@@ -105,7 +163,7 @@ internal sealed class BuildingMap : OutdoorHunt.IBuildings
         var g = new Dictionary<uint, DungeonNavNode>(graph.Count);
         foreach (var (id, n) in graph)
         {
-            var m = new DungeonNavNode { CellId = n.CellId, NS = n.NS, EW = n.EW, Z = n.Z, Neighbors = n.Neighbors };
+            var m = new DungeonNavNode { CellId = n.CellId, NS = n.NS, EW = n.EW, Z = n.Z, Neighbors = n.Neighbors, Visible = n.Visible };
             if (geo != null && geo.TryCellFloorCentre(id, out double x, out double y, out double z))
             {
                 // A centre in furniture (E74E#0's 0103: on a 0.45 m dais): the nearest spot of the cell's floor out of it.
@@ -249,7 +307,7 @@ internal sealed class BuildingMap : OutdoorHunt.IBuildings
     /// (cell centre to cell centre) saw every step as 0 m and took whichever path came first: DreamWeave
     /// Thread BA17#4 (2026-11-17), from 012C to the door in 0122 it went five rooms round (west, north, east
     /// through the raised 012D) instead of two, and its last leg, 012D's doorway to the door, ran into the
-    /// wall; the character ran at it for two minutes ("He's also still running into walls").
+    /// wall; the character ran at it for two minutes (Tom: "He's also still running into walls").
     /// </summary>
     internal static List<uint> WalkCells(Block blk, uint fromCell, Vec from, uint toCell, Vec to)
     {
@@ -274,6 +332,7 @@ internal sealed class BuildingMap : OutdoorHunt.IBuildings
             foreach (uint nb in n.Neighbors)
             {
                 if (done.Contains(nb) || !g.TryGetValue(nb, out var o) || DungeonPathfinder.IsDropEdge(n, o)) continue;
+                if (ClimbsSill(blk, c, nb)) continue;   // a window between rooms: its sill is no step (2026-12-05)
                 // No doorway known (a floor or ceiling opening: a stair's top, a stairwell, a hole): the next
                 // room's floor centre (PointGraph), not no distance. At no cost, E74E#14 (2026-11-17) went from
                 // the ground floor up through the air under its platform and down to the far end of the second
@@ -708,6 +767,7 @@ internal sealed class BuildingMap : OutdoorHunt.IBuildings
             block.PlacedGiven = statics.Count;
             block.Furniture = f.Kept;
             block.Stairs = f.Stairs.Count;
+            block.StairBoxes.AddRange(f.Stairs);
         }
 
         // Buildings: the cells joined to each other (union-find over the portal records, either way).

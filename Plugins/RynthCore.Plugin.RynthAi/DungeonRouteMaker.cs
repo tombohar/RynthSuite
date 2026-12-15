@@ -461,9 +461,26 @@ internal static class DungeonRouteMaker
         return best;
     }
 
-    /// <summary>Walking distance (yd, centre to centre, climbs counted) from start to every cell it reaches.</summary>
-    internal static Dictionary<uint, double> WalkDistances(Dictionary<uint, DungeonNavNode> graph, uint start, IReadOnlySet<uint>? hazards)
+    /// <summary>Walking distance (yd, centre to centre, climbs counted) from start to every cell it reaches; with
+    /// <paramref name="jumps"/>, each also a step from its take-off cell to its landing cell costing the flat distance
+    /// and <paramref name="jumpCostYd"/> (the hunt's shortcut jumps, DungeonPathfinder.ShortcutJumps), or, a stairs link
+    /// (DungeonPathfinder.FindStairs), its own length and climb.
+    /// <paramref name="firstHop"/>, when given, is filled with the cell next to <paramref name="start"/> each cell's
+    /// walk begins through (the hunt's rounds: which goals lie back the way it came).</summary>
+    internal static Dictionary<uint, double> WalkDistances(Dictionary<uint, DungeonNavNode> graph, uint start, IReadOnlySet<uint>? hazards,
+                                                           IReadOnlyList<DungeonJump>? jumps = null, double jumpCostYd = 0,
+                                                           Dictionary<uint, uint>? firstHop = null)
     {
+        Dictionary<uint, List<DungeonJump>>? byFrom = null;
+        if (jumps is { Count: > 0 })
+        {
+            byFrom = new Dictionary<uint, List<DungeonJump>>();
+            foreach (var j in jumps)
+            {
+                if (!byFrom.TryGetValue(j.From, out var l)) byFrom[j.From] = l = new List<DungeonJump>();
+                l.Add(j);
+            }
+        }
         var dist = new Dictionary<uint, double> { [start] = 0 };
         var pq = new PriorityQueue<uint, double>();
         pq.Enqueue(start, 0);
@@ -477,8 +494,19 @@ internal static class DungeonRouteMaker
                 double nd = d + Math.Sqrt(Sq((o.NS - n.NS) * 240.0) + Sq((o.EW - n.EW) * 240.0)) + Math.Abs(o.Z - n.Z);
                 if (dist.TryGetValue(nb, out double old) && old <= nd) continue;
                 dist[nb] = nd;
+                if (firstHop != null) firstHop[nb] = c == start ? nb : firstHop.TryGetValue(c, out uint via) ? via : nb;
                 pq.Enqueue(nb, nd);
             }
+            if (byFrom != null && byFrom.TryGetValue(c, out var js))
+                foreach (var j in js)
+                {
+                    if (!graph.ContainsKey(j.Land) || (hazards != null && hazards.Contains(j.Land))) continue;
+                    double nd = d + Math.Sqrt(Sq(j.LandX - j.X) + Sq(j.LandY - j.Y)) + j.CostMeters(jumpCostYd);
+                    if (dist.TryGetValue(j.Land, out double old) && old <= nd) continue;
+                    dist[j.Land] = nd;
+                    if (firstHop != null) firstHop[j.Land] = c == start ? j.Land : firstHop.TryGetValue(c, out uint via) ? via : j.Land;
+                    pq.Enqueue(j.Land, nd);
+                }
         }
         return dist;
     }

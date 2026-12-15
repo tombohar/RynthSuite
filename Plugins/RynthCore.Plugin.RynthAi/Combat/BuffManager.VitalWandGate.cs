@@ -80,24 +80,29 @@ public partial class BuffManager
                     return NoteWandGateRefusal(label, what, "Stamina to Mana never swaps in a fight");
                 }
             }
-            else if (label != LabelStamina && _vitals.HealthPct <= _settings.EmergencyHealAt)
+            else if (label == LabelHealOthers)
+            {
+                // Heal Others (2026-12-14): no kit or potion of ours can heal someone else.
+                allowed = "a spell at a fellowship member (no kit or potion can do it)";
+            }
+            else if (label != LabelStamina && _vitals.HealthPct <= _settings.EmergencyHealLine)
             {
                 // At Emergency Heal At the surest heal goes: a kit's success chance falls with health and vitae
                 // (Drakkon's was 5-8% at low health), and at 9% the gate sent that kit instead of Stamina to
                 // Health and he died (2026-11-07).
-                allowed = $"health {_vitals.HealthPct}% at or under Emergency Heal At {_settings.EmergencyHealAt}%";
+                allowed = $"health {_vitals.HealthPct}% at or under Emergency Heal At {_settings.EmergencyHealLine}%";
             }
             else if (what == "Stamina to Health Self" && StaminaToHealthAllowed(_settings, _vitals.HealthPct, _vitals.StaminaPct))
             {
                 // Its own line asks for the spell (2026-11-13): Stamina To Health At set over Emergency Heal At
                 // means "this is my emergency heal", kit or no kit.
-                allowed = $"health {_vitals.HealthPct}% at or under Stamina To Health At {_settings.StaminaToHealthAt}%";
+                allowed = $"health {_vitals.HealthPct}% at or under Stamina To Health At {_settings.StaminaToHealthLine}%";
             }
             else if (label == LabelHealing && !InCombatNow() && HealthKitUnderMinSuccess(out string kitName))
             {
                 // The between-fights top-off (2026-11-20): with no monster within Monster Range the shield
                 // argument is gone, and a kit under Kit Min Success % (the weapon-out bar, 30%, from melee)
-                // fails most uses: an Eternal Health Kit at 3-19% on 317-346 missing, each try 3.1 s,
+                // fails most uses: Drakkon's Eternal Health Kit at 3-19% on 317-346 missing, each try 3.1 s,
                 // was the "kit despite Kit Min Success" last resort until health crept up. As for stamina
                 // kits (2026-11-13), the % is respected: the wand comes out for Heal Self. In a fight, unchanged.
                 allowed = $"out of a fight, {kitName} is under Kit Min Success %";

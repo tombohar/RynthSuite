@@ -201,6 +201,16 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     private long _giveRunStartAt, _giveRunLastAnswerAt;
     private int _giveRunItems;
     private readonly List<string> _giveRunSkips = new();
+    // Stacks in a row the target never took (no answer, or busy past GiveBusyGiveUpMs). At GiveRunGiveUpStacks
+    // the run stops: the target is gone, out of reach or not taking anything, and every stack left would
+    // only wait out the same time-out (2026-12-12).
+    private int _giveRunUntakenStreak;
+    private const int GiveRunGiveUpStacks = 3;
+    // actiontrygiveprofile's run (StartMetaProfileGive): whether the queue's run is the meta's, which
+    // profile + target it is for, and the stacks a run for that key skipped or got handed back.
+    private bool _metaGiveRunning;
+    private string? _metaGiveKey;
+    private readonly HashSet<uint> _metaGiveNotTaken = new();
     // Test seam: a fake millisecond clock.
     private Func<long>? _giveClock;
     private long GiveNow() => _giveClock?.Invoke() ?? Environment.TickCount64;
@@ -278,9 +288,11 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         {
             if (Host.HasServerMessages)
             {
-                var events = new uint[1 + MonsterStats.CombatEvents.GameEvents.Length];
+                var events = new uint[1 + MonsterStats.CombatEvents.GameEvents.Length + FellowshipEvents.Length];
                 events[0] = RynthCore.PluginSdk.Net.GameEventType.TransientString;
                 MonsterStats.CombatEvents.GameEvents.CopyTo(events, 1);
+                // The fellowship members' vitals, for Heal Others (RynthAiPlugin.HealOthers.cs).
+                FellowshipEvents.CopyTo(events, 1 + MonsterStats.CombatEvents.GameEvents.Length);
                 int sm = Host.SetServerMessageInterest(ReadOnlySpan<uint>.Empty, events);
                 _combatEventsStreaming = sm == 1;
                 if (sm != 1) Host.Log($"[RynthAi] Server messages: not streaming ({sm}); locked doors are read from chat only, and the Monster Stats count no melee or missile attacks.");
@@ -299,7 +311,11 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         }
         _creatureStore = new CreatureData.CreatureProfileStore();
         try { _creatureStore.Load(); } catch { }
-        _damageStore = new CreatureData.MonsterDamageStore();
+        _damageStore = new CreatureData.MonsterDamageStore
+        {
+            NameLookup = wcid => _creatureStore != null && _creatureStore.TryGetByWcid(wcid, out var cp) ? cp?.Name ?? "" : "",
+            NameRevision = () => _creatureStore?.NamesRevision ?? 0,
+        };
         Func<string, CreatureData.CreatureProfile?> lookup = ruleName =>
         {
             if (_creatureStore == null || string.IsNullOrEmpty(ruleName)) return null;
@@ -318,6 +334,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     {
         long t0 = Environment.TickCount64;
         try { ForgetWalkTrip(); } catch { }        // a walk-only trip's switches back before they're saved
+        try { PutBackQuestRunSettings(); } catch { }   // a quest run's Open Doors and loot profile back too (RynthAiPlugin.QuestRun.cs)
         try { _dashboard?.SaveSettings(); } catch { }
         try { _sessionStats?.Shutdown(); } catch { }
         try { ShutdownMonsterStats(); } catch { }   // kept for the next copy, with the session
@@ -343,6 +360,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         RynthCore.Plugin.Shared.UseAudit.MacroOn = static () => false;
         RynthCore.Plugin.Shared.UseAudit.AfterSend = null;
         RynthCore.Plugin.Shared.UseAudit.WorldUseHold = null;
+        NavCoordinateHelper.WaypointInSight = null;   // nor the waypoint picker (the planner it asks)
         RynthCore.Plugin.Shared.ActionPacer.Enabled = false;
         RynthCore.Plugin.Shared.ActionPacer.Forget("shutdown");
         RynthCore.Plugin.Shared.ActionPacer.ForgetLootJump();
@@ -379,9 +397,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     {
         Log("RynthAi: logout — tearing down session.");
         try { ForgetWalkTrip(); } catch { }        // a walk-only trip's switches back before they're saved
+        try { PutBackQuestRunSettings(); } catch { }   // a quest run's Open Doors and loot profile back too (RynthAiPlugin.QuestRun.cs)
         try { _dashboard?.SaveSettings(); } catch { }
-        _huntResumePending = false;   // a new login starts clean (Hunt On Login is its own setting)
-        _huntResumeRoute = null;
+        _huntLastCentre = null;   // a new login starts a new hunt: no kept Hunt Radius centre
         try { _sessionStats?.OnLogout(); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "session stats logout"); }
         try { OnLogoutMonsterStats(); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "monster stats logout"); }
         try { OnLogoutTimedCommands(); } catch (Exception ex) { RynthLog.Exception(LogCat.Commands, ex, "timed commands logout"); }
@@ -555,8 +573,10 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _loginComplete = false;
         _pendingGives.Clear();
         ResetGiveState();
+        _decisionBox.DropEdits();   // a Damage tab edit not made yet was this character's
         // A /ub delay armed before logout must not fire into the next character's session.
         _delayedCommands.Clear();
+        ResetQuestRun();   // the quest loot list and a run's waiting talk or portal are this session's (RynthAiPlugin.QuestRun.cs)
         ResetUbInventoryJobs();   // /ub equip load, /ub autosalvage
         ClearPropertyDump();
         // Where the character came into its dungeon: the next login's spot is not an arrival.
@@ -571,6 +591,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         SetXpTableCharacter(string.Empty);   // the learned XP per kill too (saved first)
         // The next login may be another server, or a character in real Dereth.
         try { _creatureStore?.SaveIfDirty(); } catch { }
+        ResetMobLocations();   // saved, then the server is forgotten with the tier
         _tier.Reset();
         _damageViewTier = -1;
         if (_damageStore != null) _damageStore.Difficulty = 0;
@@ -658,6 +679,11 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _navPlanner = new NavRecoveryPlanner(Host, () => _raycast, () => _objectCache?.GetHazardCells());
         _navigationEngine.SetRecoveryPlanner(_navPlanner);
         _navigationEngine.EscapeRoom = _navPlanner.EscapeRoom;   // in a dungeon, a burst turns to where the map has room
+        // A route is joined at a waypoint in sight. Asked on the tick's thread only: a route picked in the Nav panel loads
+        // on its poll thread, and the dungeon map's caches aren't shared across threads (there: nearest by distance).
+        var sightPlanner = _navPlanner;
+        NavCoordinateHelper.WaypointInSight = pt =>
+            Environment.CurrentManagedThreadId == Volatile.Read(ref _tickThreadId) ? sightPlanner.StraightWalkInSight(pt) : null;
         if (_objectCache != null) _navigationEngine.SetWorldObjectCache(_objectCache);
         _navMarkerRenderer = new NavMarkerRenderer(Host, _dashboard.Settings)
         {
@@ -797,7 +823,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         // including login-restored enchantments the event hook missed at startup.
         int liveCount = _buffManager.RefreshFromLiveMemory();
         if (liveCount >= 0)
-            Host.WriteToChat($"[RynthAi] Loaded {liveCount} active buff timer(s) from client memory.", 1);
+            StatusLine($"[RynthAi] Loaded {liveCount} active buff timer(s) from client memory.");
 
         // Sync the actual current combat mode — _currentCombatMode defaults to NonCombat and
         // OnCombatModeChange doesn't re-fire on hot-reload, so read it directly from AC memory.
@@ -808,8 +834,10 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _combatManager.NoComponentsWarning = (spell, next) => _castWarning?.Post(spell, next);
         _combatManager.SetWeaponSwapGate(_weaponSwapGate);
         _combatManager.Vitals = _vitals;   // the script hook's request carries the player's vitals
+        _combatManager.BehindClosedDoor = BehindClosedDoorNow;   // a monster behind a closed door: the door first (RynthAiPlugin.DoorGate.cs)
+        _combatManager.DoorHold = () => FightDoorHolds;          // Attack Through Doors: the door opener has the fight's turn
         _combatManager.HoldIdlePeace = LootHoldsIdlePeace;
-        _combatManager.StanceHold = _stanceHold;   // the player's own combat stance holds idle peace (2026-12-09)
+        _combatManager.StanceHold = _stanceHold;   // the player's own combat stance holds idle peace (Tom's request 12-09)
         _combatManager.OursInFlight = LootActionInFlight;   // the Magic 'too busy' recovery waits for it
         _combatManager.LastVitalCastAt = () => _buffManager?.LastVitalCastAt ?? DateTime.MinValue;
         _combatManager.SwapBurstEnabled = () => _buffManager?.SwapBurst == true;
@@ -819,8 +847,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                 || (_dashboard?.Settings?.EnableBuffing == true && _buffManager.NeedsAnyBuff()));
         _combatManager.HoldNewTarget = LootHoldsNewTarget;   // Boost Loot Priority: one kill, one loot (the death wait holds no target since 2026-11-15)
         _combatManager.HoldNewTargetWhy = LootHoldWhy;
+        _combatManager.SkipTarget = id => CampSkipsTarget(id) || FenceSkipsTarget(id);   // Camp: far from the held spot; the hunt fence: outside it
         _combatManager.HoldNewTargetThroughThreat = BoostLootHoldsThroughThreat;   // corpses first (RynthAiPlugin.BoostLootFirst.cs)
-        _combatManager.SkipTarget = FenceSkipsTarget;   // the hunt fence: monsters outside it are left alone
         _combatManager.IsPlayerOrPet = id => IsPlayerOrPet(unchecked((uint)id));   // players and their pets: never a target
         _combatManager.ManaReserveHold = spellId => _buffManager?.OffensiveCastHold(spellId);   // the mana reserve
         _combatManager.ManaCanEverAfford = spellId => _buffManager?.CanEverAfford(spellId) ?? true;   // script hook: never-payable spells
@@ -883,7 +911,10 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _metaManager.SetCombatTargetCount(() => _combatManager?.LastScanPossible ?? -1);
         _metaManager.SetGhostCheck(id => _combatManager?.Ghosts.IsGhost(id) == true);
         _metaManager.SetLastChestLooted(() => _lastChestLootedId);
+        _metaManager.SetMonsterTotals(MonsterTotalsJson);
         _metaManager.SetDunExploreStatus(DunExploreStatus, DunExploreInfoJson);
+        _metaManager.SetDunHuntInfo(DunHuntInfoJson);
+        _metaManager.SetProfileGive(StartMetaProfileGive);
         if (_dashboard != null)
             _dashboard.MetaSnapshotProvider = () => _metaManager?.GetStateSnapshot();
         // A hot reload: the meta carries on where it was (Resume Meta After Reload).
@@ -899,6 +930,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             _manaStoneManager.FightIsOn = () => FightIsOn();     // drains wait for the fight (RynthAiPlugin.Chores.cs)
             _petManager        = new PetManager(Host, _dashboard.Settings, _objectCache, _combatManager, _charSkills);
             _combatManager.SummonOut = () => _petManager?.CurrentSummon();
+            _combatManager.PetDecision = (monster, name, wcid) => _petManager?.DescribeFor(monster, name, wcid)
+                ?? new DecisionEntry(DecisionKey.Pet, "none", DecisionSource.None, "combat pets aren't ready");
         }
 
         CreateMiniRemote();
@@ -1102,6 +1135,12 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             Huds.ServerCommandModel.Apply(value);
             return;
         }
+        // A quest run's verbs (the quest loot list, its loot profile, its people, the dungeon walk): RynthAiPlugin.QuestRun.cs.
+        if (action.Equals(QuestLootAction, StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyQuestLootBroker(value);
+            return;
+        }
         var dash = _dashboard;
         if (dash == null) return;
         bool on = value is "1" or "true" or "on" or "True" or "TRUE"
@@ -1125,7 +1164,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "buffprofile":     if (int.TryParse(value, out int bi)) dash.SelectProfileAtIndex(4, bi); break;
             case "spells":          HandleSpellsCommand(value); break;   // dashboard Spells button: toggle|show|hide
             case "daynight":        HandleDayNightCommand(new[] { "/ra", "daynight", value }); break;   // /rdef daynight hands over (2026-12-02)
-            case LootWhyAction:     HandleLootWhyCommand(window: true); break;   // "Why this loot rule?" buttons
+            case LootWhyAction:     HandleLootWhyAction(value); break;   // "Why this loot rule?" buttons; Loot & Items
             case "forcerebuff":  dash.RequestForceRebuff(); break;
             case "cancelrebuff": dash.RequestCancelForceRebuff(); break;
             case "clearbusy":    HandleClearBusyCommand(); break;
@@ -1205,6 +1244,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ["StaminaToHealthAt"] = (0, 100), ["StaminaToHealthMinStamina"] = (0, 100), ["RestamAt"] = (0, 100), ["RestamTo"] = (0, 100), ["GetManaAt"] = (0, 100),
         ["TopOffHP"] = (0, 100), ["TopOffStam"] = (0, 100), ["TopOffMana"] = (0, 100),
         ["HealOthersAt"] = (0, 100), ["RestamOthersAt"] = (0, 100), ["InfuseOthersAt"] = (0, 100),
+        ["HealOthersRange"] = (1, 200), ["InfuseOthersMinOwnMana"] = (0, 100),
         ["MeleeAttackPower"] = (-1, 100), ["MissileAttackPower"] = (-1, 100),
         ["MeleeAttackHeight"] = (0, 2), ["MissileAttackHeight"] = (0, 2), ["DfDefaultHeight"] = (-1, 2),
         ["VariablePowerMin"] = (0, 100), ["VariablePowerMax"] = (0, 100),
@@ -1224,6 +1264,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ["NavStopTurnAngle"] = (1, 90), ["NavResumeTurnAngle"] = (1, 45), ["NavDeadZone"] = (0.5, 20), ["NavSweepMult"] = (0.5, 10),
         ["NavLookaheadYards"] = (0, 30), ["NavShortcutYards"] = (0, 10), ["NavTurnRateDegPerSec"] = (30, 720), ["NavTier1TurnSpeed"] = (0.5, 15), ["PostPortalDelaySec"] = (0, 30),
         ["NavOffTrackYards"] = (160, 1000), ["NavMaxDetourAttempts"] = (1, 10),
+        ["NavUseReachYards"] = (NavUseWhenPassing.ReachYardsMin, NavUseWhenPassing.ReachYardsMax),
         ["DunPatrolCoverage"] = (0, (int)PatrolCoverage.Sweep), ["DunPatrolSkipDeadEnds"] = (DungeonPatrolOptions.MaxDeadEndCellsMin, DungeonPatrolOptions.MaxDeadEndCellsMax),
         ["DunPatrolWallDistance"] = (DungeonPatrolOptions.WallClearanceMin, DungeonPatrolOptions.WallClearanceMax),
         ["DunPatrolLookInSize"] = (DungeonPatrolOptions.LookInRoomMin, DungeonPatrolOptions.LookInRoomMax),
@@ -1577,8 +1618,12 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         equipment = equip;
     }
 
+    // The thread the plugin ticks on: the dungeon map is built and asked there only (NavCoordinateHelper.WaypointInSight).
+    private int _tickThreadId;
+
     public override void OnTick()
     {
+        _tickThreadId = Environment.CurrentManagedThreadId;
         bool diag = ++_tickDiag <= 3;
         try
         {
@@ -1589,6 +1634,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             if (_loginComplete) Guard(TickStep.DataWriteProblems, PostDataWriteProblems);   // a save that failed / folder not writable: say so in chat
             Guard(TickStep.CombatHook, CombatHook.ObserveUseDone);        // ctx.last.err: the answer to the hook's last cast
             Guard(TickStep.DelayedCommands, TickDelayedCommands);         // /ub delay
+            if (_loginComplete) Guard(TickStep.DelayedCommands, TickQuestRun);   // a quest run's talk / hand-in waiting for its NPC, its portal (RynthAiPlugin.QuestRun.cs)
             if (_loginComplete) Guard(TickStep.FellowOpen, TickFellowOpen);   // Open fellowship on create (RynthAiPlugin.FellowOpen.cs)
             if (_loginComplete) Guard(TickStep.AnimStuck, TickAnimStuck);     // a busy animation queue with nothing to fight: keep the flight recorder (RynthAiPlugin.AnimStuck.cs)
             Guard(TickStep.GameInput, GameInput.Pump);                    // release keys held for /mt movement | jump | strafe
@@ -1638,6 +1684,12 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             if (diag) Host.Log("[RynthAi] OnTick: after cache tick");
 
             if (_loginComplete) Guard(TickStep.DifficultyTier, TickDifficultyTier);
+            if (_loginComplete)
+            {
+                Guard(TickStep.MonsterDecision, ApplyPickEdits);          // the panel's Damage tab edits (RynthAiPlugin.Picks.cs)
+                Guard(TickStep.MonsterDecision, AnswerMonsterDecision);   // RynthAiPlugin.Decision.cs
+            }
+            if (_loginComplete) Guard(TickStep.MobLocations, TickMobLocations);   // RynthAiPlugin.MobLocations.cs
 
             // A stop the action pacing held (nothing of ours moving, a server action unanswered)
             // goes out as soon as the server has answered: a stop is never dropped (2026-10-12).
@@ -1726,6 +1778,11 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                 // to run only inside the legacy dashboard's Render(), which the engine no
                 // longer calls, so edits waited for the next login. A flag check when idle.
                 _dashboard?.TickMonsterReload();
+                // A list from before inheritance is slimmed once, with a backup.
+                _dashboard?.TickMonsterUpgrade();
+                // Then the damage store's picks are moved into it, once.
+                TickPickMove();
+                TickRuleWeaponNames();
                 // A nav saved into NavProfiles from outside (RynthNav's "save as nav route"): list it.
                 _dashboard?.TickNavFolder();
             });
@@ -1906,9 +1963,14 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                     TickDunExplore();
                     // Outdoor hunting's next walk (no-op unless /ra hunt is on).
                     TickOutdoorHunt();
+                    // The dungeon hunt's next walk (no-op unless /ra dunhunt is on; RynthAiPlugin.DunHunt.cs).
+                    TickMonsterPatrolFollow();   // a patrol making its rounds that left its dungeon: on in the next one
+                    TickDunHunt();
                     // A walk-only trip's end: the switches put back (no-op unless one runs; RynthAiPlugin.WalkTrip.cs).
                     TickWalkTrip();
                 });
+                // Camp: choose a free spot, walk there once, hold it (RynthAiPlugin.Camp.cs).
+                Guard(TickStep.Camp, () => TickCamp(settings));
 
                 // ── Activity arbiter — STEP 5: AUTHORITATIVE, full stop ──
                 // The arbiter is the SOLE writer of every BotAction string, and
@@ -2017,6 +2079,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                     // the area emptied and were usually left behind (2026-10-03).
                     // An open chest goes first too (it closes when you walk away; RynthAiPlugin.ChestLoot.cs).
                     bool lootStarved = IsLootStarvedTurn(wantLoot, wantCombat) || IsOpenChestTurn(wantLoot, wantCombat);
+                    UpdateBoostNavCampSpot(settings);   // a one-spot route: Boost Nav lets it fight on the spot
                     var inputs = new ArbiterInputs(
                         settings.IsMacroRunning, wantBuff, wantCombat, wantLoot, wantSalvage, wantNav,
                         combatEngaged: engaged,
@@ -2295,6 +2358,13 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                 // stopping nav movement on the transition away from Navigating.
                 bool navOwnsTick = _activity == BotActivity.Navigating;
 
+                // Attack Through Doors: a fight stuck 3 s at a closed door has the door opened (and combat held the while).
+                Guard(TickStep.FightDoor, () => TickAttackThroughDoors(settings,
+                    fighting: _activity == BotActivity.Combat && _combatManager != null && _combatManager.activeTargetId != 0,
+                    walking: navOwnsTick && _navigationEngine?.HoldingForward == true,
+                    targetId: _combatManager?.activeTargetId ?? 0,
+                    msSinceSwing: _combatManager?.MsSinceSwingEvidence ?? double.MaxValue));
+
                 // Nav must keep ticking during portal/recall actions so teleport
                 // detection works — combat and looting must not suppress it.
                 bool navInPortal = _navigationEngine?.IsInPortalAction == true;
@@ -2337,12 +2407,15 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                         _navStoppedFor = BotActivity.Idle;
 
                         bool doorBlocking = TickDoorInteraction();
-                        if (!doorBlocking)
+                        // Use When Passing: only on nav's own tick (never mid-fight or mid-loot).
+                        bool useBlocking = !doorBlocking && navOwnsTick && TickUseWhenPassing(settings);
+                        if (!doorBlocking && !useBlocking)
                             _navigationEngine?.Tick();
                     }
                     else
                     {
                         StopNavFor(_activity);
+                        TickFightDoor();   // Attack Through Doors: the fight's door, on a tick that isn't navigation's
                     }
                 });
 
@@ -2630,7 +2703,6 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         try { NoteServerPolicyChat(text); } catch { }   // DreamWeave's Thread lines (ServerPolicy)
         try { NoteDoorServerText(text); } catch { }   // "The door is locked!" (the door logic)
         try { ItemToolChat(text); } catch { }   // the key's answers (chest looter)
-        try { NearbyChestsChat(text); } catch { }   // the lockpick's and key's answers (Loot Nearby Chests)
         try { _sessionStats?.OnChatWindowText(text); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "session stats chat"); }
         try { NoteMonsterStatsChat(text, chatType); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "monster stats chat"); }
         // The Meta Manager eats the reply to its own /myquests poll (only that).
@@ -2832,7 +2904,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         var sb = new System.Text.StringBuilder();
         sb.Append("Monster                      Elem   Tier  Casts/Kill  Kills    HP*\n");
         sb.Append("-----------------------------------------------------------------\n");
-        foreach (var r in rows.OrderByDescending(x => x.KillSamples)
+        foreach (var r in rows.OrderByDescending(x => x.Kills)
                                .ThenBy(x => x.Element, StringComparer.OrdinalIgnoreCase))
         {
             if (CreatureData.PlayerWeenies.IsPlayerWcid(r.Wcid)) continue;   // a player character's row, never a monster
@@ -2848,8 +2920,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             sb.Append(name.PadRight(28)).Append(' ')
               .Append((r.Element ?? "").PadRight(6)).Append(' ')
               .Append(r.Tier.ToString().PadLeft(3)).Append("   ")
-              .Append(r.AvgCastsToKill.ToString("0.00").PadLeft(8)).Append("  ")
-              .Append(r.KillSamples.ToString().PadLeft(5)).Append("  ")
+              .Append((r.KillSamples > 0 ? r.AvgCastsToKill.ToString("0.00") : "-").PadLeft(8)).Append("  ")
+              .Append(r.Kills.ToString().PadLeft(5)).Append("  ")
               .Append(hpStr.PadLeft(5)).Append('\n');
         }
         sb.Append("\n* HP = appraised; skill-gated on ACE, often reads low.\n");
@@ -2862,7 +2934,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// RynthPluginGetMonsterDamageJson.
     ///
     /// Rows come from the learned rows (monster_damage.txt), the monsters appraised this
-    /// session and the monsters on this landblock. Player characters (yours included) and
+    /// session, the monsters on this landblock and the monsters with a pick but no fights yet. Player characters (yours included) and
     /// pets are never rows (<see cref="IsPlayerOrPet"/>, <see cref="CreatureData.PlayerWeenies"/>).
     ///
     /// One row per NAME: a server often has several weenies of one monster (retail has five
@@ -2883,13 +2955,6 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _jsonTargetWcid = TargetedWcid();
         _jsonNearby = NearbyMonsters();
 
-        // Per-wcid weapon recommendation is identical for every row of a monster — memoize it.
-        var bestCache = new Dictionary<uint, uint>();
-        uint BestFor(uint w)
-        {
-            if (!bestCache.TryGetValue(w, out uint b)) { b = store.GetBestWeapon(w); bestCache[w] = b; }
-            return b;
-        }
         string NameOf(uint id, string prefix) => id == 0 ? "" : WeaponLabel(id, prefix);
 
         // The per-(weapon,element,tier) stat rows by wcid. Rows a player left behind are skipped
@@ -2903,6 +2968,11 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             glist.Add(r);
         }
 
+        // A rule's weapon that is gone is still named, from what its rule saved.
+        string AssignedName(uint id, string saved) =>
+            saved.Length > 0 && _objectCache != null && !RuleWeaponNames.Carried(_objectCache, unchecked((int)id))
+                ? saved + " (not carried)" : NameOf(id, "Weapon");
+
         string ResolveName(uint wcid, string rowName)
         {
             string name = rowName;
@@ -2913,7 +2983,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         }
 
         // Every monster to list, grouped by name: learned first, then appraised this session
-        // (not yet fought), then nearby.
+        // (not yet fought), then nearby, then any other with a pick made on it.
         uint[] seen;
         lock (_seenMonstersThisSession) seen = System.Linq.Enumerable.ToArray(_seenMonstersThisSession);
         var groups = new Dictionary<string, List<uint>>(StringComparer.OrdinalIgnoreCase);
@@ -2928,21 +2998,33 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         foreach (uint w in order) Add(w, byWcid[w].Count > 0 ? byWcid[w][0].Name : "");
         foreach (uint w in seen) Add(w, _jsonNearby.TryGetValue(w, out string? sn) ? sn : "");
         foreach (var kv in _jsonNearby) Add(kv.Key, kv.Value);
+        // Which Monsters rule covers each row, by name alone (cached until what a rule covers
+        // changes), and what is picked for each monster, once the picks live in the rules.
+        var monsterRules = _dashboard?.Settings.MonsterRules;
+        if (monsterRules != null) _rowRules.Sync(monsterRules);
+        var rulePicks = monsterRules != null && MonsterPicks.TakesPicks(monsterRules) ? MonsterPicks.ByName(monsterRules) : null;
+
+        // A weapon, offhand, pet or HP picked on a monster never fought: without a row of its own
+        // the pick still applied and could no longer be seen or cleared.
+        foreach (var (w, n) in store.PickedMonsters()) Add(w, n);
 
         int KillsOf(uint w)
         {
             int k = 0;
-            if (byWcid.TryGetValue(w, out var l)) foreach (var x in l) k += x.KillSamples;
+            if (byWcid.TryGetValue(w, out var l)) foreach (var x in l) k += x.Kills;
             return k;
         }
 
         var groupOf = new Dictionary<uint, uint[]>();
+        var rowNames = new Dictionary<uint, string>();
         var sb = new System.Text.StringBuilder();
         sb.Append('[');
 
         // The DEFAULT line (top row). Carries the per-character default weapon; the panel renders
         // it specially (weapon picker + chevron → the Default debuff/shape rule). isDefault=true.
-        uint defWeapon = store.GetDefaultWeapon();
+        uint defWeapon = rulePicks != null
+            ? unchecked((uint)(monsterRules!.Find(MonsterRuleLabels.IsDefault)?.WeaponPick ?? 0))
+            : store.GetDefaultWeapon();
         sb.Append('{')
           .Append("\"wcid\":0,\"isDefault\":true,\"name\":\"Default\",")
           .Append("\"wid\":").Append(defWeapon).Append(',')
@@ -2966,6 +3048,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             uint wcid = members[0];
             uint[] wcids = members.OrderBy(w => w).ToArray();
             if (wcids.Length > 1) foreach (uint w in wcids) groupOf[w] = wcids;
+            if (name != "wcid " + wcid) foreach (uint w in wcids) rowNames[w] = name;
 
             var glist = new List<CreatureData.MonsterDamageStore.DamageRow>();
             foreach (uint w in members) if (byWcid.TryGetValue(w, out var l)) glist.AddRange(l);
@@ -2974,13 +3057,13 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             (double Hp, bool Manual, bool Estimated, string Source) hpAt = default;
             foreach (uint w in members)
             {
-                var h = HpAt(w, vt, learned: byWcid.ContainsKey(w));
+                var h = HpAt(w, vt, learned: byWcid.ContainsKey(w), name: name);
                 if (h.Manual) { hpAt = h; break; }
                 if (hpAt.Hp <= 0 && h.Hp > 0) hpAt = h;
             }
 
             int latestTier = store.GetLastTier(wcid);          // negative = ring
-            int totalKills = 0; foreach (var x in glist) totalKills += x.KillSamples;
+            int totalKills = 0; foreach (var x in glist) totalKills += x.Kills;
 
             // Representative entry for the collapsed row's crit/casts = the latest-tier one
             // (the row's own wcid first), else the most-killed one.
@@ -2988,11 +3071,30 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             foreach (var x in glist) if (x.Tier == latestTier) { m = x; haveM = true; break; }
             if (!haveM) { int bk = -1; foreach (var x in glist) if (x.KillSamples > bk) { bk = x.KillSamples; m = x; haveM = true; } }
 
-            uint assignedWid = 0, assignedOff = 0; string pet = "";
-            foreach (uint w in members) { assignedWid = store.GetManualWeapon(w); if (assignedWid != 0) break; }
-            foreach (uint w in members) { assignedOff = store.GetManualOffhand(w); if (assignedOff != 0) break; }
-            foreach (uint w in members) { pet = store.GetManualPet(w); if (pet.Length > 0) break; }
-            uint bestWid = BestFor(wcid);
+            uint assignedWid = 0, assignedOff = 0; string pet = "", ruleWeaponName = "";
+            if (rulePicks != null)
+            {
+                if (rulePicks.TryGetValue(name, out var own))
+                    (assignedWid, assignedOff, pet, ruleWeaponName) = (own.Weapon, own.Offhand, own.Pet, own.WeaponName);
+                foreach (uint w in members)
+                {
+                    var kept = store.UnmovedPicks(w);
+                    if (assignedWid == 0) assignedWid = kept.Weapon;
+                    if (assignedOff == 0) assignedOff = kept.Offhand;
+                    if (pet.Length == 0) pet = kept.Pet;
+                }
+            }
+            else
+            {
+                foreach (uint w in members) { if (assignedWid != 0) break; assignedWid = store.GetManualWeapon(w, name); }
+                foreach (uint w in members) { if (assignedOff != 0) break; assignedOff = store.GetManualOffhand(w, name); }
+                foreach (uint w in members) { if (pet.Length > 0) break; pet = store.GetManualPet(w, name); }
+            }
+            // A learned best the client can't name (sold, dropped, or not seen yet this login) isn't
+            // sent: the row read "Auto: Weapon <object id>", and combat can't wield it anyway.
+            bool learnedBest = store.TryGetLearnedWeapon(wcid, vt, out var best);
+            uint bestWid = learnedBest ? best.WeaponId : 0;
+            if (bestWid != 0 && !CanNameWeapon(bestWid)) bestWid = 0;
 
             sb.Append(",{")
               .Append("\"wcid\":").Append(wcid).Append(',')
@@ -3011,26 +3113,30 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
               .Append("\"casts\":").Append(JsonNum(haveM ? m.AvgCastsToKill : 0)).Append(',')
               .Append("\"kills\":").Append(totalKills).Append(',')
               .Append("\"assignedWid\":").Append(assignedWid).Append(',')
-              .Append("\"assignedWeapon\":").Append(JsonStr(NameOf(assignedWid, "Weapon"))).Append(',')
+              .Append("\"assignedWeapon\":").Append(JsonStr(AssignedName(assignedWid, ruleWeaponName))).Append(',')
               .Append("\"bestWid\":").Append(bestWid).Append(',')
               .Append("\"bestWeapon\":").Append(JsonStr(NameOf(bestWid, "Weapon"))).Append(',')
+              .Append(bestWid != 0 ? "\"bestKills\":" + best.Kills + "," : "")
               .Append("\"assignedOff\":").Append(assignedOff).Append(',')
               .Append("\"assignedOffName\":").Append(JsonStr(NameOf(assignedOff, "Offhand"))).Append(',')
               .Append("\"pet\":").Append(JsonStr(pet)).Append(',')
               .Append("\"petLabel\":").Append(JsonStr(PetChoiceLabel(pet))).Append(',')
+              .Append(monsterRules != null ? _rowRules.Fields(monsterRules, name) : "")
               .Append(WeakJson(wcid, name, wcids));
             if (wcids.Length > 1) sb.Append("\"wcids\":[").Append(string.Join(",", wcids)).Append("],");
             // Its evades and resists both ways since login (RynthAiPlugin.MonsterStats.cs): the line under
             // the monster on an engine that draws it; an older one ignores the field.
             // 2026-11-08: with the damage it did to us by shield and facing, learned (TS rows).
             sb.Append(MonsterStatsJsonFor(name, wcids, vt));
+            // The weapons used against it, only on a row the panel has expanded (RynthAiPlugin.DamageWeaponUse.cs).
+            if (WantsDamageWeaponUse(name)) sb.Append(DamageWeaponUseJson(store, wcids, vt));
             sb.Append("\"key\":").Append(JsonStr(wcid.ToString())).Append(',')
               .Append("\"tiers\":[");
 
             // The per-tier drawer: one line per (weapon, element, spell tier), the kinds' numbers
             // added up (kills summed, averages weighted by their samples).
             bool tf = true;
-            foreach (var x in MergeTierRows(glist).OrderByDescending(z => z.KillSamples).ThenByDescending(z => z.Tier))
+            foreach (var x in MergeTierRows(glist).OrderByDescending(z => z.Kills).ThenByDescending(z => z.Tier))
             {
                 if (!tf) sb.Append(',');
                 tf = false;
@@ -3043,13 +3149,14 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                   .Append("\"noncrit\":").Append(JsonNum(x.AvgNonCritDamage)).Append(',')
                   .Append("\"noncritN\":").Append(x.NonCritSamples).Append(',')
                   .Append("\"casts\":").Append(JsonNum(x.AvgCastsToKill)).Append(',')
-                  .Append("\"kills\":").Append(x.KillSamples)
+                  .Append("\"kills\":").Append(x.Kills)
                   .Append('}');
             }
             sb.Append("]}");
         }
 
         _damageGroups = groupOf;
+        _damageRowNames = rowNames;
         sb.Append(']');
         return sb.ToString();
     }
@@ -3080,6 +3187,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                 NonCritSamples = a.NonCritSamples + x.NonCritSamples,
                 AvgCastsToKill = W(a.AvgCastsToKill, a.KillSamples, x.AvgCastsToKill, x.KillSamples),
                 KillSamples = a.KillSamples + x.KillSamples,
+                UncountedKills = a.UncountedKills + x.UncountedKills,
             };
         }
         return merged;
@@ -3090,6 +3198,26 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// from the last <see cref="BuildMonsterDamageJson"/>. Swapped whole, never changed.
     /// </summary>
     private volatile Dictionary<uint, uint[]> _damageGroups = new();
+
+    /// <summary>wcid -> its Damage-tab row's name (rows with a real name), from the last
+    /// <see cref="BuildMonsterDamageJson"/>. Swapped whole, never changed.</summary>
+    private volatile Dictionary<uint, string> _damageRowNames = new();
+
+    /// <summary>The monster name a pick on <paramref name="wcid"/> is saved under, so its row keeps a
+    /// name when it was never fought: its row's, else the creature data's, else the stored one.</summary>
+    private string DamageNameOf(uint wcid)
+    {
+        if (_damageRowNames.TryGetValue(wcid, out string? n)) return n;
+        if (_creatureStore != null && _creatureStore.TryGetByWcid(wcid, out var prof) && !string.IsNullOrEmpty(prof?.Name))
+            return prof.Name;
+        return _damageStore?.StoredName(wcid) ?? "";
+    }
+
+    /// <summary>The wcids a pick on <paramref name="wcid"/>'s row is set or cleared on: the row's kinds,
+    /// and every kind of that name the store holds (one the row doesn't list yet would otherwise keep
+    /// the old pick and lend it back to the others).</summary>
+    private IEnumerable<uint> PickGroup(uint wcid, string name)
+        => System.Linq.Enumerable.Union(DamageGroupOf(wcid), _damageStore?.WcidsNamed(name) ?? new List<uint>());
 
     /// <summary>The wcids a Damage-tab edit on <paramref name="wcid"/>'s row applies to: its row's
     /// kinds, or just itself.</summary>
@@ -3149,6 +3277,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             nearby |= _jsonNearby.ContainsKey(w);
         }
         return "\"weak\":" + JsonStr(r?.Describe() ?? "") + ",\"weakSrc\":" + JsonStr(r?.Source ?? "")
+             + (r is { Samples: > 0 } ? ",\"weakN\":" + r.Samples : "")
              + ",\"secKill\":" + JsonNum(sec) + ",\"hitRate\":" + JsonNum(hit)
              + ",\"targeted\":" + (targeted ? "true" : "false")
              + ",\"nearby\":" + (nearby ? "true" : "false") + ",";
@@ -3174,7 +3303,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         if (string.IsNullOrEmpty(name)) name = prof?.Name ?? "";
         if (string.IsNullOrEmpty(name)) name = "wcid " + wcid;
 
-        var hpAt = HpAt(wcid, vt);
+        var hpAt = HpAt(wcid, vt, name: name);
         double hp = hpAt.Hp;
         string hpSrc = hpAt.Source;
         var weak = _combatManager?.WeaknessFor(wcid, name);
@@ -3190,6 +3319,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
           .Append("\"secKill\":").Append(JsonNum(secKill)).Append(',')
           .Append("\"hitRate\":").Append(JsonNum(hitRate)).Append(',')
           .Append("\"weakSrc\":").Append(JsonStr(weak?.Source ?? "")).Append(',')
+          .Append(weak is { Samples: > 0 } ? "\"weakN\":" + weak.Samples + "," : "")
           .Append("\"weak\":[");
         if (weak != null)
             for (int i = 0; i < weak.Order.Count; i++)
@@ -3201,7 +3331,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             }
         sb.Append("],\"casts\":[");
         bool f = true;
-        foreach (var r in casts.OrderByDescending(x => x.KillSamples).ThenByDescending(x => x.DmgSamples))
+        foreach (var r in casts.OrderByDescending(x => x.Kills).ThenByDescending(x => x.DmgSamples))
         {
             if (!f) sb.Append(','); f = false;
             sb.Append("{\"weapon\":").Append(JsonStr(NameOf(r.WeaponId)))
@@ -3214,7 +3344,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
               .Append(",\"noncrit\":").Append(JsonNum(r.AvgNonCritDamage))
               .Append(",\"noncritN\":").Append(r.NonCritSamples)
               .Append(",\"casts\":").Append(JsonNum(r.AvgCastsToKill))
-              .Append(",\"kills\":").Append(r.KillSamples).Append('}');
+              .Append(",\"kills\":").Append(r.Kills).Append('}');
         }
         sb.Append("],\"weapons\":[");
         f = true;
@@ -3260,7 +3390,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         // typed, as before.
         int vt = DamageViewDifficulty;
         double value = hp > 0 && vt > 0 ? hp / _tier.HealthScale(vt) : hp;
-        foreach (uint w in DamageGroupOf(wcid)) _damageStore.SetManualHp(w, value);   // every kind of the row
+        string name = DamageNameOf(wcid);
+        foreach (uint w in PickGroup(wcid, name)) _damageStore.SetManualHp(w, value, name);   // every kind of the monster
         _damageStore.SaveIfDirty();
     }
 
@@ -3307,13 +3438,13 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// (<paramref name="learned"/>), else - above tier 0 only - tier 0's scaled by the tier,
     /// flagged as an estimate. At tier 0 this is the panel's old order exactly.
     /// </summary>
-    private (double Hp, bool Manual, bool Estimated, string Source) HpAt(uint wcid, int difficulty, bool learned = true)
+    private (double Hp, bool Manual, bool Estimated, string Source) HpAt(uint wcid, int difficulty, bool learned = true, string? name = null)
     {
         var store = _damageStore;
         if (store == null || wcid == 0) return (0, false, false, "");
         double scale = _tier.HealthScale(difficulty);
         double pct = difficulty * _tier.HealthPercentPerTier;
-        double manual = store.GetManualHp(wcid);
+        double manual = store.GetManualHp(wcid, name);
         if (manual > 0)
             return (manual * scale, true, false, difficulty > 0 ? $"set by you (real Dereth {manual:0}, +{pct:0}%)" : "set by you");
         CreatureData.CreatureProfile? prof = null;
@@ -3330,6 +3461,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         }
         return (0, false, false, "");
     }
+
+    /// <summary>The client knows a name for this object (<see cref="WeaponLabel"/> would not fall back to its id).</summary>
+    private bool CanNameWeapon(uint id) => !string.IsNullOrEmpty(WeaponNames.For(Host, _objectCache, unchecked((int)id), ""));
 
     /// <summary>
     /// A weapon's name for the Damage tab: the full retail name with the material ("Silver
@@ -3386,39 +3520,6 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     }
 
     private readonly HashSet<(int, string)> _loggedWeaponElements = new();
-
-    /// <summary>Set (or clear, wid==0) the per-monster weapon override from the Damage panel, then persist.</summary>
-    public void SetMonsterWeapon(uint wcid, uint weaponId)
-    {
-        if (_damageStore == null) return;
-        foreach (uint w in DamageGroupOf(wcid)) _damageStore.SetManualWeapon(w, weaponId);
-        _damageStore.SaveIfDirty();
-    }
-
-    /// <summary>Set (or clear, wid==0) the per-character DEFAULT weapon — the sweeping fallback every
-    /// monster without its own weapon override uses. From the Damage panel's Default line. Persists.</summary>
-    public void SetDefaultWeapon(uint weaponId)
-    {
-        if (_damageStore == null) return;
-        _damageStore.SetDefaultWeapon(weaponId);
-        _damageStore.SaveIfDirty();
-    }
-
-    /// <summary>Set (or clear, off==0) the per-monster offhand override from the Damage panel, then persist.</summary>
-    public void SetMonsterOffhand(uint wcid, uint offhandId)
-    {
-        if (_damageStore == null) return;
-        foreach (uint w in DamageGroupOf(wcid)) _damageStore.SetManualOffhand(w, offhandId);
-        _damageStore.SaveIfDirty();
-    }
-
-    /// <summary>Set the per-monster pet choice from the Damage panel ("" = Auto, "E:Fire", "I:&lt;id&gt;"), then persist.</summary>
-    public void SetMonsterPet(uint wcid, string choice)
-    {
-        if (_damageStore == null) return;
-        foreach (uint w in DamageGroupOf(wcid)) _damageStore.SetManualPet(w, choice);
-        _damageStore.SaveIfDirty();
-    }
 
     /// <summary>Display text for a pet choice.</summary>
     private string PetChoiceLabel(string choice)
@@ -3485,17 +3586,12 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         // settings), and from this session's seen list so it doesn't come straight back.
         // The ✕ did nothing before, since only "wcid:weapon:element:tier" keys were handled,
         // and monsters from another server couldn't be cleared (2026-09-29).
+        // Its picks are in the rules too, so it is done at the next tick (RynthAiPlugin.Picks.cs).
         if (uint.TryParse(key, out uint onlyWcid))
         {
-            // A row of several kinds (same name) goes as a whole.
-            bool gone = false;
-            foreach (uint w in DamageGroupOf(onlyWcid))
-            {
-                gone |= _damageStore.DeleteWcid(w);
-                lock (_seenMonstersThisSession) gone |= _seenMonstersThisSession.Remove(w);
-            }
-            _damageStore.SaveIfDirty();
-            return gone;
+            if (!KnowsMonsterRow(onlyWcid)) return false;
+            PostPickEdit(() => ForgetMonsterRow(onlyWcid));
+            return true;
         }
         string[] p = key.Split(':');
         if (p.Length < 4) return false;
@@ -3505,6 +3601,31 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         bool ok = _damageStore.DeleteRow(wcid, wid, p[2], tier);
         _damageStore.SaveIfDirty();
         return ok;
+    }
+
+    /// <summary>Something would go with the row of <paramref name="wcid"/>.</summary>
+    private bool KnowsMonsterRow(uint wcid)
+    {
+        foreach (uint w in DamageGroupOf(wcid))
+        {
+            if (_damageStore!.HasWcid(w)) return true;
+            lock (_seenMonstersThisSession) if (_seenMonstersThisSession.Contains(w)) return true;
+        }
+        return PickRules is { } rules && MonsterPicks.ByName(rules).ContainsKey(DamageNameOf(wcid));
+    }
+
+    /// <summary>The tick: the row's picks, learned data and place in the seen list go. A row of
+    /// several kinds (same name) goes as a whole.</summary>
+    private void ForgetMonsterRow(uint wcid)
+    {
+        if (_damageStore == null) return;
+        ForgetRulePicks(DamageNameOf(wcid));
+        foreach (uint w in DamageGroupOf(wcid))
+        {
+            _damageStore.DeleteWcid(w);
+            lock (_seenMonstersThisSession) _seenMonstersThisSession.Remove(w);
+        }
+        _damageStore.SaveIfDirty();
     }
 
     private static string JsonNum(double d) => d.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
@@ -3635,6 +3756,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
 
             TickDifficultyTier();   // the right server's file and tier before the first write (throttled)
             _creatureStore.Upsert(sample, _tier.Current);
+            NoteMobLevel(targetId, name, wcid);   // the monster location tracker keeps its level
 
             // Remember this monster type so the Damage table shows it (as a bare row with
             // its appraised HP) even before we've fought it — populated as nearby mobs are ID'd.
@@ -3794,6 +3916,10 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _giveRunItems = 0;
         _giveRunShown = 0;
         _giveRunSkips.Clear();
+        _giveRunUntakenStreak = 0;
+        _metaGiveRunning = false;
+        _metaGiveKey = null;
+        _metaGiveNotTaken.Clear();
     }
 
     /// <summary>
@@ -3866,7 +3992,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// stack shrinking: an NPC with a Give emote takes ONE item per give, so a shrunk stack goes
     /// again at once, in the same tick. Busy refusals re-send after GiveBusyRetryMs, for up to GiveBusyGiveUpMs in total;
     /// permanent refusals skip the stack. No answer at all in GiveConfirmMs re-sends, up to
-    /// GiveMaxTries, then skips. GiveQueueIntervalMs is only a minimum gap between two sends.
+    /// GiveMaxTries, then skips. GiveRunGiveUpStacks such skips in a row end the run (the target
+    /// stopped taking anything). GiveQueueIntervalMs is only a minimum gap between two sends.
     /// </summary>
     private void DrainGiveQueue()
     {
@@ -3902,6 +4029,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             _giveRunItems = 0;
             _giveRunShown = 0;
             _giveRunSkips.Clear();
+            _giveRunUntakenStreak = 0;
         }
         if (!SendGive(itemId, targetId, amount, 1, resent: false, now))
             _giveRedo = (itemId, targetId, amount);   // unreadable stack: first in line again next tick
@@ -3990,6 +4118,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         {
             Host.Log($"[RynthAi] Give answer: examined {tag} '{_giveChatLine}' after {sinceSend} ms (looked at and handed back)");
             _giveRunShown++;
+            if (_metaGiveRunning) _metaGiveNotTaken.Add(_giveInFlightId);
             CompleteGiveStack(0, now);
             return true;
         }
@@ -4010,7 +4139,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                 Host.Log($"[RynthAi] Give answer: busy #{_giveBusyCount} {tag} for {now - _giveBusySince} ms; giving up");
                 string? busyWho = _objectCache?[unchecked((int)_giveInFlightTarget)]?.Name;
                 ChatLine($"[RynthAi] Give: {(string.IsNullOrEmpty(busyWho) ? "the target" : busyWho)} stayed busy for {(now - _giveBusySince) / 1000} s - skipping 0x{_giveInFlightId:X8}.");
-                SkipGiveStack("busy too long", tag, now);
+                SkipGiveStack("busy too long", tag, now, untaken: true);
                 return true;
             }
             if (_giveBusyCount == 1 || _giveBusyCount % 10 == 0)
@@ -4046,12 +4175,13 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         }
         Host.Log($"[RynthAi] Give answer: no-answer {tag} after {sinceSend} ms; giving up");
         ChatLine($"[RynthAi] Give: the server didn't take 0x{_giveInFlightId:X8} - skipping it.");
-        SkipGiveStack("no answer", tag, now);
+        SkipGiveStack("no answer", tag, now, untaken: true);
         return true;
     }
 
     private void CompleteGiveStack(int items, long now)
     {
+        _giveRunUntakenStreak = 0;
         _giveRunItems += items;
         _giveRunLastAnswerAt = now;
         _giveInFlightId = 0;
@@ -4060,10 +4190,26 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _giveBusySince = 0;
     }
 
-    private void SkipGiveStack(string why, string tag, long now)
+    /// <summary>
+    /// Skips the in-flight stack. <paramref name="untaken"/>: the target never answered it (no answer, or busy
+    /// too long); GiveRunGiveUpStacks of those in a row end the run, the rest of the queue dropped.
+    /// </summary>
+    private void SkipGiveStack(string why, string tag, long now, bool untaken = false)
     {
         _giveRunSkips.Add($"{tag}: {why}");
         Host.Log($"[RynthAi] Give skip: {tag} ({why})");
+        if (_metaGiveRunning) _metaGiveNotTaken.Add(_giveInFlightId);
+        if (!untaken) _giveRunUntakenStreak = 0;
+        else if (++_giveRunUntakenStreak >= GiveRunGiveUpStacks && (_pendingGives.Count > 0 || _giveRedo.HasValue))
+        {
+            int left = _pendingGives.Count + (_giveRedo.HasValue ? 1 : 0);
+            string? who = _objectCache?[unchecked((int)_giveInFlightTarget)]?.Name;
+            Host.Log($"[RynthAi] Give: {GiveRunGiveUpStacks} stacks in a row not taken; stopping the run, {left} stack(s) left");
+            ChatLine($"[RynthAi] Give: {(string.IsNullOrEmpty(who) ? "the target" : who)} took nothing for {GiveRunGiveUpStacks} stacks in a row - stopping, {left} stack(s) not given.");
+            _giveRunSkips.Add($"timed out with {left} stack(s) left");
+            _pendingGives.Clear();
+            _giveRedo = null;
+        }
         _giveRunLastAnswerAt = now;
         _giveInFlightId = 0;
         _giveReadFailId = 0;
@@ -4131,6 +4277,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _giveRunItems = 0;
         _giveRunShown = 0;
         _giveRunSkips.Clear();
+        _giveRunUntakenStreak = 0;
+        _metaGiveRunning = false;   // _metaGiveNotTaken stays: the next call for the same key leaves those out
     }
 
     /// <summary>
@@ -4200,6 +4348,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "dumpprops":    HandleDumpPropsCommand(parts); break;
             case "version":      HandleVersionCommand(); break;
             case "server":       HandleServerCommand(); break;
+            case "mobwhere":     HandleMobWhereCommand(parts); break;
             case "wielded":      HandleWieldedCommand(); break;
             case "scan":         HandleScanCommand(); break;
             case "buildinfo":    HandleBuildInfoCommand(); break;
@@ -4239,7 +4388,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "groundloot":   HandleGroundLootCommand(parts); break;
             case "addnavpt":     HandleAddNavPointCommand(); break;
             case "lootname":     HandleLootNameCommand(parts); break;
-            case "chests":       HandleNearbyChestsCommand(); break;
+            case "questloot":    HandleQuestLootCommand(parts); break;   // a quest run's verbs by hand (RynthAiPlugin.QuestRun.cs)
             case "navheading":   HandleNavHeadingCommand(parts); break;
             case "dfheight":     HandleDfHeightCommand(parts); break;
             case "nav":          HandleNavCommand(parts); break;
@@ -4261,12 +4410,26 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "refreshquests": _questTracker?.Refresh(); ReplyOk("[RynthAi] Quest flag refresh requested."); break;
             case "metamgr":       QueueMetaMgrCommand(parts); Reply.Answered(); break;   // Meta Manager: applied (and answered) on the next tick
             case "dunnav":        HandleDungeonNavCommand(parts); break;
-            case "dunnav-to":     HandleDunNavToCommand(parts); break;      // walk to an object in this dungeon (RynthAiCommands.cs)
+            case "dunnav-to":
+                // A quest run walking this dungeon (questloot dungeon, RynthAiPlugin.QuestDungeon.cs) keeps the walk:
+                // RynthNav hands its own walk over about 2.5 s after arriving at someone inside, which would
+                // replace the run's (fighting, the quest's keys) with a walk-only one. The run's own walk calls
+                // HandleDunNavToCommand directly, not through here.
+                if (_questDungeonActive)
+                {
+                    Host.Log($"[RynthAi] dunnav-to left alone: a quest run is walking this dungeon ({string.Join(' ', parts.Skip(2))}).");
+                    ReplyOk("[RynthAi] A quest run is walking this dungeon; /rq stop to take over.");
+                    break;
+                }
+                HandleDunNavToCommand(parts); break;      // walk to an object in this dungeon (RynthAiCommands.cs)
             case "dunnav-patrol": HandleDungeonNavPatrolCommand(parts); break;
             case "dunnav-explore": HandleDunExploreCommand(parts); break;   // RynthAiPlugin.DunExplore.cs
+            case "dunhunt":       HandleDunHuntCommand(parts); break;         // RynthAiPlugin.DunHunt.cs
             case "dunroute":      HandleDunRouteCommand(parts); break;          // RynthAiPlugin.DunRoutes.cs
             case "dunpatrol-save": HandleDunPatrolSaveCommand(parts); break;
             case "hunt": HandleHuntCommand(parts); break;
+            case "camp":          HandleCampCommand(parts); break;   // RynthAiPlugin.Camp.cs
+            case "autocontent":  HandleAutoContentCommand(parts); break;    // RynthAiPlugin.AutoContent.cs
             case "hazard":        HandleHazardCommand(parts); break;
             case "lootparse":    HandleLootParseCommand(trimmed); break;
             case "lootcheckinv": HandleLootCheckInventoryCommand(trimmed); break;
@@ -4284,19 +4447,18 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "dumpinv":      HandleDumpInventoryCommand(); break;
             case "combat":       HandleCombatStateCommand(); break;
             case "mstats":       HandleMonsterStatsCommand(parts); break;   // RynthAiPlugin.MonsterStats.cs
-            case "gear":         HandleGearCommand(parts); break;           // RynthAiPlugin.ActiveGear.cs
             case "timed":        HandleTimedCommand(parts); break;          // RynthAiPlugin.TimedCommands.cs
+            case "gear":         HandleGearCommand(parts); break;           // RynthAiPlugin.ActiveGear.cs
             case "button":
             case "buttons":      HandleButtonsCommand(parts); break;        // RynthAiPlugin.CommandButtons.cs
             case "daynight":     HandleDayNightCommand(parts); break;       // RynthAiPlugin.DayNight.cs (was /rdef daynight)
-            case "find":         HandleFindCommand(parts); break;           // RynthAiPlugin.FeatureSearch.cs
             case "acmaps":       HandleAcMapsCommand(parts); break;         // RynthAiPlugin.AcMaps.cs
             case "aetheria":     HandleAetheriaCommand(parts); break;       // RynthAiPlugin.Aetheria.cs
             case "autoconfirm":  HandleAutoConfirmCommand(parts); break;    // RynthAiPlugin.AutoConfirm.cs
             case "kits":         HandleKitsCommand(parts); break;           // RynthAiPlugin.Kits.cs
             case "ammo":         HandleAmmoCommand(parts); break;           // RynthAiPlugin.Ammo.cs
             case "petelement":   HandlePetElementCommand(parts); break;     // RynthAiPlugin.PetElement.cs
-            case "why":          HandleWhyCommand(); break;
+            case "why":          HandleWhyCommand(parts); break;       // RynthAiPlugin.Why.cs
             case "ghost":
             case "ghosts":       HandleGhostsCommand(cmd, parts); break;
             case "start":

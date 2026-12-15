@@ -33,7 +33,7 @@ internal static class DunExploreTests
         r.Add("dun explore: without the dungeon map the walk goes cell by cell, every cell once", CellWalk);
         r.Add("dun explore: a closet next door is entered before moving on", ClosetFirst);
         r.Add("dun explore: plugin: started with the macro on, rooms counted, relaid round a new portal, missed rooms gone back for, done", PluginRun);
-        r.Add("dun explore: plugin: stop, another route, leaving the dungeon and the server's word end it", PluginEnds);
+        r.Add("dun explore: plugin: stop, another route and leaving the dungeon end it; it runs in a DreamWeave Thread (PC build), the patrol doesn't", PluginEnds);
         r.Add("dun explore: plugin: stuck for good in an opening (something not on the map in it): the opening is closed, the rest laid round it", PluginStuckOpening);
         r.Add("dun patrol: stuck for good in an opening: the opening is closed and the patrol laid round it; kept in that dungeon", PatrolStuckOpening);
         r.Add("dun explore (2026-11-16, a hall 0x01F5): stuck for good in a room, away from the doorway on its way: no opening closed, the spot ahead of it walked round", PluginStuckSpot);
@@ -287,11 +287,16 @@ internal static class DunExploreTests
         said = rig.Typed("/ra dunnav-explore");
         Check.True(said.Count == 1 && said[0].Contains("dunnav-explore requires you to be inside a dungeon"), "outdoors: refused: " + Show(said));
 
+        // PC build only: in a Thread on DreamWeave the explore runs (the owner OK'd it for Tom to test); the patrol is still refused.
         var thread = new DunRouteTests.Rig("NavProfiles-explore-thread", world: "DreamWeave");
         ServerPolicy.NoteChat("[REALM] id=0 inst=7841 eph=1 name=Base World", thread.D.Start);
+        said = thread.Typed("/ra dunpatrol-save Thread patrol");
+        Check.True(said.Count == 1 && said[0].Contains("turned off in Threads"), "the patrol is refused there: " + Show(said));
         said = thread.Typed("/ra dunnav-explore");
-        Check.True(said.Count == 1 && said[0].Contains("turned off in Threads"), "in a Thread on DreamWeave: refused with the policy's line: " + Show(said));
-        Check.False(thread.S.IsMacroRunning || thread.S.EnableNavigation, "nothing started");
+        Check.True(said.Count == 1 && said[0].Contains("exploring"), "the explore starts in the Thread: " + Show(said));
+        Check.True(thread.S.IsMacroRunning && thread.S.EnableNavigation, "macro and navigation on");
+        said = Said(() => Tick(thread));
+        Check.True(said.Count == 0 && St(thread).State == 1, "and the tick doesn't stop it: " + Show(said));
         ServerPolicy.Forget();
     }
 
@@ -381,6 +386,7 @@ internal static class DunExploreTests
     private static void PatrolStuckOpening()
     {
         var rig = new DunRouteTests.Rig("NavProfiles-patrol-stuck");
+        rig.S.PatrolFollowsMonsters = false;   // the fixed lap is what this checks
         var said = rig.Typed("/ra dunnav-patrol");
         Check.True(said.Any(l => l.Contains("circular patrol started")), "the patrol starts: " + Show(said));
         var before = rig.S.CurrentRoute;

@@ -368,16 +368,29 @@ internal sealed class GuideSet
 }
 
 /// <summary>
-/// The seam for running a guide quest later (RynthNav walking its steps; not in this version). Nothing implements it
-/// yet: the Guide tab draws run controls only when <see cref="OracleContext.GuideRunner"/> is set.
+/// Running a guide quest (RynthNav walking its steps, RynthAi doing their part). The RynthQuest plugin runs it;
+/// <see cref="QuestRunProxy"/> talks to it over the plugin-command broker. The Guide tab draws run controls only when
+/// <see cref="OracleContext.GuideRunner"/> is set (the plugin sets it; the tests leave it unset or set their own).
 /// </summary>
 internal interface IGuideQuestRunner
 {
     /// <summary>The quest being run, or null.</summary>
     GuideQuest? Running { get; }
+    /// <summary>This quest is the one being run (by title: the runner may hold its own copy).</summary>
+    bool IsRunning(GuideQuest q);
     /// <summary>The step under way (0-based), -1 none.</summary>
     int Step { get; }
-    /// <summary>Starts the quest at a step; the answer to show.</summary>
+    /// <summary>The run's step count (a hand-in run may be one step of its own), 0 none.</summary>
+    int Steps { get; }
+    /// <summary>What the run is doing ("Step 2: going to ..."), "" none.</summary>
+    string Note { get; }
+    /// <summary>Starts the quest at a step (-1: its first step not done); the answer to show.</summary>
     string Start(GuideQuest q, int fromStep);
+    /// <summary>Goes to hand the quest in (its hand-in step); the answer to show.</summary>
+    string StartHandIn(GuideQuest q);
+    /// <summary>The running quest's step to do now (0-based), done or not.</summary>
+    void GoTo(int step);
     void Stop();
+    /// <summary>Opens the run's window; false when it can't.</summary>
+    bool ShowWindow();
 }

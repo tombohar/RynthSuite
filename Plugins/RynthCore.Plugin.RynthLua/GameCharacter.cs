@@ -101,7 +101,7 @@ public sealed partial class RynthLuaPlugin
         ch["SpellBook"] = MakeSpellBook(s);
 
         // The server's yes/no prompts (engine API v85, ConfirmationResponder): the next one of a type
-        // answered for the script, without the client showing its dialog. 2026-11-15, for example:
+        // answered for the script, without the client showing its dialog. 2026-11-15, threads.lua:
         // DreamWeave's Fragment Press asks "Destroy this gem at the press?" before it grinds a gem.
         ch["AnswerNextPrompt"] = DynValue.NewCallback((c, a) => DynValue.NewBoolean(ChAnswerNextPrompt(LuaArgs.Of(a, ch))));
 

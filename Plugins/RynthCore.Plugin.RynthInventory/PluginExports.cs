@@ -77,6 +77,25 @@ public static unsafe class PluginExports
         catch { /* never let a managed exception cross the native boundary */ }
     }
 
+    /// <summary>
+    /// "embedded:main": the engine's Loot &amp; Items window is showing this window's list (it replays the
+    /// list the plugin already submits; nothing is drawn here). 1 noted, 0 not ours or not ready.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "RynthPluginRenderEmbed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int RenderEmbed(byte* surface, float width, float height, float* wantWidth, float* wantHeight)
+    {
+        try
+        {
+            if (surface == null) return 0;
+            if (!MemoryMarshal.CreateReadOnlySpanFromNullTerminated(surface).SequenceEqual("embedded:main"u8)) return 0;
+            RynthInventoryPlugin? plugin = Runtime.Plugin;
+            if (plugin == null) return 0;
+            plugin.NoteShownElsewhere();
+            return 1;
+        }
+        catch { return 0; }
+    }
+
     // Inventory change triggers (the scan's poll catches the rest, e.g. moves from a corpse).
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginOnCreateObject", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void OnCreateObject(uint objectId) => Runtime.OnCreateObject(objectId);

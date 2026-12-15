@@ -166,8 +166,10 @@ internal static class SelfTestMetaTests
     private static void PlaysThrough()
     {
         var run = new Run(Host());
+        run.S.ChatLootDetails = false;   // a player with a chat line turned off: the test reads it
         run.Tick();
         Check.False(run.S.EnableCombat || run.S.EnableBuffing || run.S.EnableLooting || run.S.EnableNavigation, "Default turns combat, buffing, looting and nav off");
+        Check.True(run.S.ChatLootPickups && run.S.ChatLootDetails && run.S.ChatStatus, "the chat lines the test reads are on for it");
         Check.Eq(run.P("rt_status"), "RUNNING", "rt_status RUNNING");
         Check.Eq(run.P("rt_meta"), "PASS", "rt_meta PASS");
         Check.Eq(run.P("rt_buff"), "PENDING", "rt_buff PENDING until tested");
@@ -187,6 +189,7 @@ internal static class SelfTestMetaTests
         run.Tick();
         Check.Eq(run.P("rt_status"), "DONE", "rt_status DONE");
         Check.True(run.S.EnableCombat && run.S.EnableBuffing && run.S.EnableLooting && run.S.EnableNavigation, "options put back as they were");
+        Check.True(run.S.ChatLootPickups && !run.S.ChatLootDetails && run.S.ChatStatus, "chat lines put back as they were");
         run.Tick(3);
         Check.True(run.Ra.Any(c => c.TrimEnd().EndsWith("stop")), "stops the macro");
     }

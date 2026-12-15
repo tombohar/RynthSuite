@@ -55,7 +55,7 @@ internal static class VitalWandGateTests
         r.Add("buffs wait: in a fight no buff is cast and the arbiter isn't asked for buffs, under Heal At or over it (2026-11-20); out of a fight they go on", BuffsWaitWhileHurt);
     }
 
-    // 2026-11-20: the between-fights top-off sent a 3-19% kit (Eternal Health Kit, 317-346 missing)
+    // 2026-11-20: the between-fights top-off sent Drakkon's 3-19% kit (Eternal Health Kit, 317-346 missing)
     // again and again as the last resort, 3.1 s a try. Out of a fight a kit under Kit Min Success % no
     // longer refuses Heal Self's wand swap; in a fight, and with a kit over its %, unchanged.
     private static void IdlePoorKitAllowsSwap()

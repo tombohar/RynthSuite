@@ -5,7 +5,7 @@
 //  "Night in 23m" / "Day in 4m 10s", and the hour's name when there's room.
 //  "—" until the player is in world (the clock can't be read before).
 //  In RynthAi since 2026-12-02 (it was RynthDefective's; R-20261202-122606-0b16 had no RynthDefective
-//  loaded, and players shouldn't need RynthDefective for this small piece).
+//  loaded, and the owner: "they shouldn't have to download defective to get this small bit").
 //  Plugins/Shared/DerethClock.cs has the math; RynthCore hosts the frameless
 //  window (plugin API v90) and remembers where it is.
 //

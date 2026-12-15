@@ -1698,7 +1698,7 @@ internal static class ActionPacer
         lock (Gate) { if (_ourModeChangeMs != 0 && mode != _ourModeTarget) EndMagicBusyEpisodeLocked(); }
     }
 
-    // -- Whose stance change it was (the manual stance hold, 2026-12-09) -----------------
+    // -- Whose stance change it was (the manual stance hold, Tom's request 12-09) -----------------
     // The client tells plugins the mode it reads, not who changed it. A change into the mode we last
     // asked for, within OurModeEchoMs of the ask, is ours (the client's field, the server's echo); a
     // change soon after one of our item uses may be the client following a wield (a melee weapon put

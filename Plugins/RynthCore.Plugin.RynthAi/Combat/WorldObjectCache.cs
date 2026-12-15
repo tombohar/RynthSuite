@@ -153,6 +153,34 @@ public class WorldObjectCache
     private uint _playerId; // set at login; health updates for self are ignored
     private DateTime _loginTime = DateTime.MinValue; // when SetPlayerId was called
 
+    // Monster location tracker (2026-12-11, RynthAiPlugin.MobLocations.cs): the ids of creatures
+    // as they are first classified with a place in the world, queued under _gate and taken on the
+    // plugin's tick, where the tracker's gate reads the rest. Nothing heavy happens in here. Only
+    // the create / classify paths queue, never a health update: that one comes mid-chase.
+    private readonly List<uint> _sightings = new();
+    private const int MaxQueuedSightings = 4096;
+
+    /// <summary>Queue first classifications for the monster location tracker (off: nothing is queued). Any thread.</summary>
+    internal volatile bool CaptureSightings;
+
+    /// <summary>Moves the queued sightings into <paramref name="into"/> (the plugin's tick).</summary>
+    internal void DrainSightings(List<uint> into)
+    {
+        lock (_gate)
+        {
+            if (_sightings.Count == 0) return;
+            into.AddRange(_sightings);
+            _sightings.Clear();
+        }
+    }
+
+    /// <summary>Caller holds _gate. A world (0x8...) object only: pack items and players never.</summary>
+    private void QueueSighting(uint uid)
+    {
+        if (!CaptureSightings || uid < 0x80000000u || uid >= 0xC0000000u) return;
+        if (_sightings.Count < MaxQueuedSightings) _sightings.Add(uid);
+    }
+
     public WorldObjectCache(RynthCoreHost host)
     {
         _host = host;
@@ -215,6 +243,7 @@ public class WorldObjectCache
         _classifyRetry.Remove(id);
         _slowRetry.Remove(id);
         _reclassifySkipState.Remove(id);
+        _missileWeaponOf.Remove(sid);
         // Only mark as "deleted while pending" when the object was never classified —
         // i.e. it might still be sitting in _pending and TryClassify must skip it to
         // avoid touching freed AC memory. For already-classified objects the cache
@@ -602,11 +631,13 @@ public class WorldObjectCache
                     _creatures.Add(id);
                     _landscape.Add(id);
                     _byId[id] = Make(id, name, AcObjectClass.Monster);
+                    QueueSighting(uid);   // the tracker waits for its position
                     return;
                 }
 
                 TraceClassify(uid, hasName, hasPos, true, typeFlags, "nopos-item");
                 cls = ClassifyItem(uid, typeFlags);
+                if ((typeFlags & ItemTypeMissileWeapon) != 0) NoteMissileWielder(id);
             }
             else
             {
@@ -664,6 +695,7 @@ public class WorldObjectCache
                     _creatures.Add(id);
                     _landscape.Add(id);
                     _byId[id] = Make(id, name, AcObjectClass.Monster);
+                    QueueSighting(uid);
                     return;
                 }
 
@@ -725,6 +757,7 @@ public class WorldObjectCache
                 _landscape.Add(id);
                 _byId[id] = Make(id, name, AcObjectClass.Monster);
                 TraceClassify(uid, hasName, hasPos, gotType, gotType ? typeFlags : 0u, "attackable->creature");
+                QueueSighting(uid);
                 return;
             }
 
@@ -810,6 +843,7 @@ public class WorldObjectCache
         else
         {
             Holder holder = WhoHas(id);
+            if (holder == Holder.OtherWielder && (typeFlags & ItemTypeMissileWeapon) != 0) NoteMissileWielder(id);
             // "Nobody" while the last container walk found it in our packs: the container and wielder of
             // an item that was wielded earlier can both read 0 once it is back in a pack (2026-11-23).
             toInventory = holder == Holder.Player || (holder == Holder.Unknown && gear)
@@ -1088,7 +1122,7 @@ public class WorldObjectCache
                 if ((bf & BfPlayer) != 0) cls = AcObjectClass.Player;
                 else if ((bf & BfAttackable) == 0) cls = AcObjectClass.Npc;
             }
-            if (cls == AcObjectClass.Monster) _creatures.Add(id);
+            if (cls == AcObjectClass.Monster) { _creatures.Add(id); QueueSighting(uid); }
             _byId[id] = Make(id, name ?? string.Empty, cls);
             _reclassifySkipState.Remove(uid); // diagnostic state cleared on success
         }
@@ -1185,7 +1219,10 @@ public class WorldObjectCache
                     }
                 }
                 else
+                {
                     cls = ClassifyItem(uid, typeFlags);
+                    if ((typeFlags & ItemTypeMissileWeapon) != 0) NoteMissileWielder(id);
+                }
             }
             else if (isPackItemGuid || !hasPos)
                 cls = ClassifyInventoryItem(name);
@@ -1321,6 +1358,57 @@ public class WorldObjectCache
     /// </summary>
     public bool IsOnGround(int id)
         => TryGetOwnership(id, out int containerId, out int wielderId, out _) && containerId == 0 && wielderId == 0;
+
+    // Shooters first (CombatManager.Shooters.cs): creature id -> a missile weapon it was seen holding (a bow,
+    // crossbow, atlatl or thrown weapons, or its ammo). ACE sends a creature's wielded weapons to the client with
+    // their wielder and slot (Player_Tracking.TrackEquippedObject), and a monster shoots only while it holds one
+    // (Monster_Missile.IsRanged). Checked again on every read, so a weapon put away (a monster switching to melee)
+    // or gone no longer counts.
+    private readonly Dictionary<int, int> _missileWeaponOf = new();
+    private const uint SlotMissileAmmo = 0x00800000;
+    private const int MissileWielderCap = 512;
+
+    /// <summary>Notes the creature holding <paramref name="itemId"/>, a missile-typed item, if a creature other
+    /// than the player holds it in a missile slot (an unread slot counts). Caller holds _gate.</summary>
+    private void NoteMissileWielder(int itemId)
+    {
+        if (!TryGetOwnership(itemId, out _, out int wielder, out _) || wielder == 0 || unchecked((uint)wielder) == _playerId)
+            return;
+        if (!StillHoldsMissile(wielder, itemId)) return;
+        if (_missileWeaponOf.TryGetValue(wielder, out int had) && had != itemId && StillHoldsMissile(wielder, had)) return;
+        if (_missileWeaponOf.Count >= MissileWielderCap)
+        {
+            var stale = new List<int>();
+            foreach (var kv in _missileWeaponOf)
+                if (!StillHoldsMissile(kv.Key, kv.Value)) stale.Add(kv.Key);
+            foreach (int k in stale) _missileWeaponOf.Remove(k);
+            if (_missileWeaponOf.Count >= MissileWielderCap) _missileWeaponOf.Clear();
+        }
+        _missileWeaponOf[wielder] = itemId;
+    }
+
+    /// <summary><paramref name="creatureId"/> still holds <paramref name="itemId"/> in a missile slot. Caller holds _gate.</summary>
+    private bool StillHoldsMissile(int creatureId, int itemId)
+    {
+        if (!TryGetOwnership(itemId, out _, out int wielder, out int location) || wielder != creatureId) return false;
+        uint loc = unchecked((uint)location);
+        return loc == 0 || (loc & (SlotMissileWeapon | SlotMissileAmmo)) != 0;
+    }
+
+    /// <summary>
+    /// The creature holds a missile weapon (bow, crossbow, atlatl, thrown weapons) as far as the client knows.
+    /// Any thread.
+    /// </summary>
+    public bool HoldsMissileWeapon(int creatureId)
+    {
+        lock (_gate)
+        {
+            if (!_missileWeaponOf.TryGetValue(creatureId, out int item)) return false;
+            if (StillHoldsMissile(creatureId, item)) return true;
+            _missileWeaponOf.Remove(creatureId);
+            return false;
+        }
+    }
 
     public int GetContainerId(int id)
     {
@@ -2135,6 +2223,18 @@ public class WorldObjectCache
     }
 
     /// <summary>
+    /// False in a DreamWeave Thread: its hazards are its run's (Tom, 2026-11-24, landblock 0x0199: "this
+    /// dungeon is messy"). A Thread reuses a dungeon's cells with each run's own contents, so a lava or acid
+    /// hotspot seen (or hurt by) in one run says nothing of the next. 0x0199's nine corridor cells, saved from
+    /// a run on 11-16, cut its 136 cells to 24 the walk could reach and left 19 monsters out of reach (in one
+    /// of them, unharmed). In a Thread a hazard is kept for the run only: none is saved to DungeonHazardStore,
+    /// none is loaded from it (SeedHazardsFromStore), and entering or leaving a Thread starts the live set
+    /// afresh (RynthAiPlugin.NoteServerPolicyChat). Floors found by their lava/acid texture are re-derived on
+    /// every patrol build either way (Detector C).
+    /// </summary>
+    internal static bool SaveHazards => ServerPolicy.Run == null;
+
+    /// <summary>
     /// A dungeon cell the character took hotspot damage in ("You suffer 32 damage from acid!"):
     /// registered and persisted like a sighted hazard, so the patrol reroutes around it now and
     /// on every later visit. Outdoor cells (a 24 m land cell) are never registered. True when new.
@@ -2147,8 +2247,8 @@ public class WorldObjectCache
             if (!_hazardCells.Add(cellId)) return false;
             _hazardVersion++;
         }
-        DungeonHazardStore.Append(cellId >> 16, cellId);
-        _host.Log($"[Hazard] took {source} damage in cell 0x{cellId:X8} (persisted)");
+        if (SaveHazards) DungeonHazardStore.Append(cellId >> 16, cellId);
+        _host.Log($"[Hazard] took {source} damage in cell 0x{cellId:X8} ({(SaveHazards ? "persisted" : "this Thread only")})");
         return true;
     }
 
@@ -2188,8 +2288,8 @@ public class WorldObjectCache
         {
             if (!_hazardCells.Add(cellId)) return false;
             _hazardVersion++;
-            DungeonHazardStore.Append(cellId >> 16, cellId);
-            _host.Log($"[Hazard] manually marked cell 0x{cellId:X8}");
+            if (SaveHazards) DungeonHazardStore.Append(cellId >> 16, cellId);
+            _host.Log($"[Hazard] manually marked cell 0x{cellId:X8}{(SaveHazards ? "" : " (this Thread only)")}");
             return true;
         }
     }
@@ -2256,6 +2356,7 @@ public class WorldObjectCache
     /// </summary>
     public void SeedHazardsFromStore(uint landblockKey)
     {
+        if (!SaveHazards) return;   // a Thread's run: not another run's (SaveHazards)
         lock (_gate)
         {
             if (_hazardsSeededLandblock == landblockKey) return;
@@ -2323,8 +2424,8 @@ public class WorldObjectCache
             // Persist so future visits to this dungeon avoid the cell from the first
             // waypoint. Keyed by landblock (cellId >> 16) — hazards are static world
             // geometry, identical for every character.
-            DungeonHazardStore.Append(cellId >> 16, cellId);
-            _host.Log($"[Hazard] 0x{uid:X8} '{name}' → cell 0x{cellId:X8} (persisted)");
+            if (SaveHazards) DungeonHazardStore.Append(cellId >> 16, cellId);
+            _host.Log($"[Hazard] 0x{uid:X8} '{name}' → cell 0x{cellId:X8} ({(SaveHazards ? "persisted" : "this Thread only")})");
         }
     }
 

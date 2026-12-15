@@ -3,7 +3,8 @@
 // gives (ticked when held), its loot and rewards. Lists: All / Story / Dailies / Weekly, Kill Tasks, Society, Contracts.
 // The quests come from the active server plugin's own guide ("RynthServer.QuestGuide") and the AC Community Wiki feed
 // (off until the player turns it on). The layout follows SilentKelpie's Guide (Forgejo rynth PR #12); re-implemented
-// here, without "Run this quest" (IGuideQuestRunner is the seam for it).
+// here. Its "Run this quest" runs in the RynthQuest plugin (2026-12-02): the run controls here send it the quest
+// (QuestRunProxy, the IGuideQuestRunner), and show where its run stands.
 using System;
 using System.Collections.Generic;
 using RynthCore.Plugin.RynthOracle.Data;
@@ -383,7 +384,7 @@ internal sealed partial class OracleView
         if (facts.Count > 0) w.TextDisabled(string.Join("  |  ", facts));
         if (set.IsKillTask(q)) DrawKillLine(w, q);
 
-        // Running a quest along its steps comes later; the seam draws nothing until a runner is set.
+        // Running the quest along its steps (RynthQuest): nothing is drawn without a runner.
         if (_c.GuideRunner is IGuideQuestRunner runner) DrawRunControls(w, runner, q);
         if (q.Url.Length > 0)
         {
@@ -406,7 +407,8 @@ internal sealed partial class OracleView
         DrawStampSummary(w, q);
         (bool[] done, bool[] passed, int next) = StepStates(q);
         w.SeparatorText(q.Steps.Count > 0 ? "Steps" : "Steps (the page has no walkthrough)");
-        int current = _c.GuideRunner?.Running == q ? _c.GuideRunner.Step : -1;
+        // The run's step, when it runs this quest's own steps (a hand-in run of a quest without one has a step of its own).
+        int current = _c.GuideRunner is { } run && run.IsRunning(q) && run.Steps == q.Steps.Count ? run.Step : -1;
         for (int i = 0; i < q.Steps.Count && i < GuideMaxSteps; i++) DrawGuideStep(w, q, i, done[i], passed[i], i == next, i == current);
         if (q.Steps.Count > GuideMaxSteps) w.TextDisabled($"... {q.Steps.Count - GuideMaxSteps} more steps on the wiki page.");
         if (q.ExtraStamps.Count > 0)
@@ -426,16 +428,29 @@ internal sealed partial class OracleView
 
     private void DrawRunControls(UiWindow w, IGuideQuestRunner runner, GuideQuest q)
     {
-        if (runner.Running == q)
+        if (runner.IsRunning(q))
         {
+            string step = runner.Step >= 0 && runner.Steps > 0 ? $"Running: step {runner.Step + 1} of {runner.Steps}." : "Running.";
+            w.TextColored(UiColors.Yellow, runner.Note.Length > 0 ? step + " " + runner.Note : step);
             w.Button("Stop", "g.run.stop", runner.Stop);
+            w.Tooltip("Ends the run: RynthNav stops, RynthAi's quest items and loot profile come off.");
             w.SameLine();
-        }
-        else
-        {
-            w.Button("Run this quest", "g.run", () => _gMsg = runner.Start(q, 0));
+            w.Button("Run window", "g.run.show", () => { if (!runner.ShowWindow()) _gMsg = QuestRunProxy.NotLoaded; });
+            w.Tooltip("RynthQuest's Quest Run window: the step under way, Next / Back / Again, the hand-in.");
             w.SameLine();
+            return;
         }
+        if (runner.Running is GuideQuest other)
+            w.TextDisabled($"Running now: {other.Title}. Run this quest switches to this one.");
+        w.Button("Run this quest", "g.run", () => _gMsg = runner.Start(q, -1));
+        w.Tooltip("RynthQuest walks the quest: RynthNav goes to each step in order (its coordinates, or the people and places\n"
+                  + "it names), the step goes to chat there, RynthAi talks to the person or hands them the quest's items, and\n"
+                  + "picks up the quest's items meanwhile. A stamp moves it on (or Next in its window). Society quests use your\n"
+                  + "Celestial Hand / Eldrytch Web / Radiant Blood membership for people and portals.");
+        w.SameLine();
+        w.Button("Go and hand in", "g.run.handin", () => _gMsg = runner.StartHandIn(q));
+        w.Tooltip("The run from the quest's hand-in step: RynthNav goes to the person, then RynthAi gives them the quest's items.");
+        w.SameLine();
     }
 
     /// <summary>Each step done (its stamps count now), passed (no stamp of its own, and a later step is done), and the next to do (-1: none).</summary>
@@ -504,6 +519,20 @@ internal sealed partial class OracleView
             if (k > 0) w.SameLine();
             w.SmallButton("Go " + c, $"g.s{i}.c{k}", () => _gMsg = SendRynthNav("go", new[] { c }));
             w.Tooltip("RynthNav plans the way to " + c + " and walks it.");
+        }
+        if (_c.GuideRunner is IGuideQuestRunner runner && q.Steps.Count > 1 && !isCurrent)
+        {
+            // Any step can be the one to do (SilentKelpie's "Run from step N" / "Do step N").
+            bool running = runner.IsRunning(q) && runner.Steps == q.Steps.Count;
+            if (s.Coords.Count > 0) w.SameLine();
+            int step = i;
+            w.SmallButton(running ? $"Do step {i + 1}" : $"Run from step {i + 1}", $"g.s{i}.from", () =>
+            {
+                if (running) runner.GoTo(step);
+                else _gMsg = runner.Start(q, step);
+            });
+            w.Tooltip(running ? "The run goes to this step now (done or not): RynthNav goes to its place, RynthAi does its part there."
+                              : "Run this quest starting at this step.");
         }
         for (int k = 0; k < s.Notes.Count && k < 4; k++)
         {

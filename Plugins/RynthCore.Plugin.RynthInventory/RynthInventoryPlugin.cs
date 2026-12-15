@@ -401,7 +401,22 @@ public sealed class RynthInventoryPlugin : RynthPluginBase
         CharacterSnapshot? saved = InventoryStore.Load(path, out _);
         if (saved == null && account != "unknown")
             saved = InventoryStore.Load(_c.Store.PathFor(server, "unknown", character), out _);
-        if (saved != null && InventoryIndex.SameName(saved.Character, character))
+        if (saved == null && _c.Store.FindSiblingFile(server, account, character) is string sibling)
+        {
+            // Saved under another spelling of this server (the announced world name against the
+            // launcher's name, after a reload in world): read it there and keep its server name,
+            // so later saves go back into that same folder instead of starting a second one.
+            saved = InventoryStore.Load(sibling, out _);
+            if (saved != null && saved.Server.Trim().Length > 0 && InventoryIndex.SameName(saved.Server, server))
+            {
+                server = saved.Server.Trim();
+                _c.Server = server;
+                path = _c.Store.PathFor(server, account, character);
+                Host.Log($"[RynthInventory] {character}: no file under this server spelling; using {sibling}");
+            }
+            else saved = null;
+        }
+        if (saved != null && string.Equals(saved.Character.Trim(), character.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             saved.Account = account;
             saved.CharacterId = player;
@@ -650,8 +665,8 @@ public sealed class RynthInventoryPlugin : RynthPluginBase
             _indexDirty = true;
         }
 
-        // Files are only listed and read while the window is open (and once at start).
-        bool visible = _window?.Visible ?? false;
+        // Files are only listed and read while the window shows (and once at start).
+        bool visible = (_window?.Visible ?? false) || ShownElsewhere(now);
         if (_loadTask == null && (visible || _c.Index == null) && (_reloadWanted || now >= _nextFileCheckMs))
         {
             _nextFileCheckMs = now + FileCheckMs;
@@ -704,12 +719,13 @@ public sealed class RynthInventoryPlugin : RynthPluginBase
     /// <summary>A pass when one is wanted, or on the refresh interval while visible (ages tick on).</summary>
     private void Record(UiWindow w, long now, long interval, Action<UiWindow> draw)
     {
-        if (_c.Index != null && _view != null && w.Visible && _c.IndexRevision != _lastDrawnRevision)
+        bool shows = w.Visible || ShownElsewhere(now);
+        if (_c.Index != null && _view != null && shows && _c.IndexRevision != _lastDrawnRevision)
         {
             _lastDrawnRevision = _c.IndexRevision;
             w.NeedsPass = true;
         }
-        bool due = w.NeedsPass || (w.Visible && now >= w.NextPassMs);
+        bool due = w.NeedsPass || (shows && now >= w.NextPassMs);
         if (!due) return;
         if (!_c.IconsAvailable && Host.HasUi) RefreshIconSupport();
         w.NeedsPass = false;
@@ -728,4 +744,14 @@ public sealed class RynthInventoryPlugin : RynthPluginBase
     }
 
     private int _lastDrawnRevision = -1;
+
+    // The engine's Loot & Items window shows this window's list inside itself and says so every frame
+    // ("embedded:main"). The window's own open state is left alone, so nothing else opens or is saved.
+    private long _shownElsewhereMs = long.MinValue / 2;   // render thread writes, tick reads
+    private const long ShownElsewhereHoldMs = 2000;
+
+    /// <summary>Render thread: another window is showing this window's list now.</summary>
+    internal void NoteShownElsewhere() => System.Threading.Volatile.Write(ref _shownElsewhereMs, Environment.TickCount64);
+
+    private bool ShownElsewhere(long now) => now - System.Threading.Volatile.Read(ref _shownElsewhereMs) < ShownElsewhereHoldMs;
 }

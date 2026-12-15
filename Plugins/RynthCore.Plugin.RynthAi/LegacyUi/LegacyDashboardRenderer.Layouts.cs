@@ -5,8 +5,8 @@ using System.IO;
 namespace RynthCore.Plugin.RynthAi.LegacyUi;
 
 // Named window layouts in the Loaded files drawer (2026-12-01, report R-20261127-150927-7938: "save your
-// screen layout and load it on others via chat commands"; named layouts belong in the files drawer, easy
-// to reach and change). The engine keeps them
+// screen layout and load it on others via chat commands"; the owner: "we need named layouts for sure. And
+// we should have them in the files drawer for ease of access and change"). The engine keeps them
 // (/rc layout save|load|list|delete <name>, %LOCALAPPDATA%\RynthCore\layouts\_saved\<name>); this is the
 // LAYOUT row: its list is that folder, picking one loads it on this character, and the row's "..." saves,
 // saves as, renames, moves to Deleted and opens the folder. Which one this character last loaded or saved

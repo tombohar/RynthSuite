@@ -32,6 +32,7 @@ internal static class CommandReplyTests
         r.Add("command replies: a typed command's wrong form answers with a failure line (the failure colour)", TypedWrongFormsFail);
         r.Add("command replies: a meta's command is quiet when it works; its error shows, a repeat not within a minute", MetaQuietOnSuccess);
         r.Add("command replies: /ub opt set AutoVendor.Enabled true answers 'AutoVendor.Enabled = True' (a meta's: log only)", UbOptSetSaysValue);
+        r.Add("command replies: /vt opt set dohelp true|false turns Heal Others on and off", VtDoHelp);
         r.Add("command replies: deferred answers (LootThisCont, Meta Manager) keep who sent the line", DeferredAnswers);
     }
 
@@ -134,6 +135,13 @@ internal static class CommandReplyTests
         new(null, "/ra dunroute info", K.Act),
         new(null, "/ra dunpatrol-save", K.Act),
         new(null, "/ra dunpatrol-save Hive patrol", K.Act),   // outdoors here
+        new(null, "/ra camp on", K.Act),                       // outdoors: says Camp is for dungeons
+        new("/ra camp off", "/ra camp banana", K.Act),
+        new("/ra camp status", null, K.Query),
+        new("/ra camp panel", null, K.Act),
+        new(null, "/ra camp mark", K.Act),                     // outdoors
+        new(null, "/ra camp forget", K.Act),                   // no spots here
+        new("/ra camp radius 25", "/ra camp radius banana", K.Act),
         new(null, "/ra nav restart", K.Act),
         new(null, "/ra nav banana", K.Act),
         new(null, "/ra meta banana", K.Act),
@@ -181,6 +189,8 @@ internal static class CommandReplyTests
         new(null, "/ra kits banana", K.Act),                    // unknown option: the usage
         new(null, "/ra kits make", K.Act),                      // nothing to make in this rig: why not
         new(null, "/ra kits floor 150", K.Act),                 // out of range: the range and the usage
+        new("/ra petelement cold", "/ra petelement banana", K.Act),
+        new("/ra petelement any", null, K.Act),
         new("/ra kits auto off", "/ra kits auto banana", K.Act),
         new("/ra kits auto on", null, K.Act),
         new("/ra kits auto below 3", "/ra kits auto below 0", K.Act),
@@ -191,8 +201,6 @@ internal static class CommandReplyTests
         new("/ra ammo auto on", null, K.Act),
         new("/ra ammo auto below 150", "/ra ammo auto below 0", K.Act),
         new("/ra ammo auto upto 800", "/ra ammo auto upto 99999", K.Act),
-        new("/ra petelement cold", "/ra petelement banana", K.Act),
-        new("/ra petelement any", null, K.Act),
         new(null, "/ra nosuchverb", K.Act),
         // ── /ra: output asked for ──
         new("/ra help", null, K.Query),
@@ -202,14 +210,14 @@ internal static class CommandReplyTests
         new("/ra autoconfirm status", null, K.Query),
         new("/ra kits", null, K.Query),
         new("/ra kits status", null, K.Query),
-        new("/ra kits auto", null, K.Query),
-        new("/ra kits auto status", null, K.Query),
         new("/ra ammo", null, K.Query),
         new("/ra ammo status", null, K.Query),
         new("/ra ammo auto", null, K.Query),
         new("/ra ammo auto status", null, K.Query),
         new("/ra petelement", null, K.Query),
         new("/ra petelement status", null, K.Query),
+        new("/ra kits auto", null, K.Query),
+        new("/ra kits auto status", null, K.Query),
         new("/ra", null, K.Query),
         new("/ra version", null, K.Query),
         new("/ra server", null, K.Query),
@@ -475,8 +483,8 @@ internal static class CommandReplyTests
 
     // ── The rig: a logged-in RynthAi with a meta manager, combat, a jumper and the fakes ──
 
-    // R-20261202-122606-0b16: /rdef daynight box said "Unknown command: rdef" (no RynthDefective loaded).
-    // 2026-12-02: the timer lives in RynthAi, so players don't need RynthDefective for it.
+    // R-20261202-122606-0b16: /rdef daynight box said "Unknown command: rdef" (no RynthDefective loaded). The owner
+    // (2026-12-02): "this should reside in rynthai, they shouldn't have to download defective to get this small bit".
     private static void DayNightInRynthAi()
     {
         // The window: in RynthAi's manifest, same title as before (RynthCore keeps its place), a bar button, frameless.
@@ -527,7 +535,7 @@ internal static class CommandReplyTests
     }
 
     // R-20261202-160920-52c7: "need another program or feature or something to be able to log out when death happens".
-    // It became a RynthAi setting, Leave Game On Death.
+    // The owner: "Why don't we just make it a setting with rynthai?"
     private static void LogOutOnDeath()
     {
         static void Die(Rig rig)
@@ -538,7 +546,7 @@ internal static class CommandReplyTests
             rig.Call("CheckPlayerDeath", rig.S);
         }
 
-        // 1 = log out, 2 = exit the game.
+        // 1 = log out, 2 = exit the game (the owner: "two: log out on death or exit game on death").
         foreach (var (mode, cmd, said) in new[] { (1, "/logout", "logging out"), (2, "/rc quit", "closing the game") })
         {
             using var rig = new Rig();
@@ -836,6 +844,22 @@ internal static class CommandReplyTests
         lines = r.Typed("/ub opt set NoSuchOption 5");
         Check.True(lines.Count == 1 && lines[0].Text.Contains("NoSuchOption = 5") && lines[0].Text.Contains("kept only for metas"),
             "an unmapped option: its value, and that it is only kept for metas: " + Show(lines));
+    }
+
+    // VTank's "help others" switch is RynthAi's Heal Others switch (2026-12-14).
+    private static void VtDoHelp()
+    {
+        using var r = new Rig();
+        Check.False(r.S.HealOthersOn, "Heal Others starts off");
+        var lines = Rig.Lines(() => r.M.TryHandleVtCommand("/vt opt set dohelp true"));
+        Check.True(r.S.HealOthersOn, "dohelp true: on");
+        Check.Eq(Show(lines), "[1] [RynthAi] dohelp = True", "says the value now");
+        Rig.Lines(() => r.M.TryHandleVtCommand("/vt opt set DoHelp false"));
+        Check.False(r.S.HealOthersOn, "DoHelp false (any case): off");
+        r.Meta("/vt opt set dohelp on");
+        Check.True(r.S.HealOthersOn, "a meta's set: on");
+        lines = Rig.Lines(() => r.M.TryHandleVtCommand("/vt opt get dohelp"));
+        Check.True(lines.Count == 1 && (lines[0].Text.Contains("True", StringComparison.OrdinalIgnoreCase) || lines[0].Text.Contains("1")), "get reads it back: " + Show(lines));
     }
 
     private static void DeferredAnswers()

@@ -26,6 +26,15 @@
 // A9B3#0, 0104 to 0106 by 32626,34455 at 116.0 from a stair corner at 117.5). There it is the floor
 // within BuildingStartBand of the point, else the point's own height, and a walk round that leaves the
 // leg's heights by more than BuildingRoundBand is no way round.
+//
+// 2026-12-12, walks to somewhere: the hole pass stayed the explore's own (a patrol's tube cells with no
+// floor on the map were walked round on the tube below). The dungeon hunt then took over the Threads,
+// and its walks went straight over 0x039B's two walkway pits again ("This nav is STILL trying to run
+// over top of big holes"): stuck at the rim (AC's edge slide holds you on the walkway), twice in a
+// minute. Every walk BuildPathPoints lays to somewhere (the hunt, dunnav-to, dunroute, a jump walk's
+// stretches, a stuck detour) now has its holes walked round too, on the leg's own level (keepLevel:
+// the start's floor within LevelStartBand of the point, and no walk round leaving the leg's heights by
+// more than LevelRoundBand), never on a floor above or below it.
 
 using System;
 using System.Collections.Generic;
@@ -51,6 +60,14 @@ internal static partial class DungeonPathfinder
     // In a building map the box round a leg is this much each way (its rooms are small; with no way round, the A*
     // went over every sample of a 10 m box, at a clearance each: most of a furnished walk's time).
     internal const double BuildingHolePad = 4.0;
+    // A walk to somewhere (keepLevel): its walk round starts on the floor within LevelStartBand of the point and stays
+    // within LevelRoundBand of the leg's heights.
+    internal const double LevelStartBand = 1.5, LevelRoundBand = 1.5;
+    // A walk to somewhere starting off the floor or at its edge crosses the floor this near the start whatever its clearance.
+    private const double EdgeEscapeR = 1.5;
+
+    /// <summary>Off: a walk to somewhere goes over holes as laid (tests compare the two).</summary>
+    internal static bool HoleWalksEnabled = true;
 
     /// <summary>How many legs over a hole (or through a placed object) the build walked round, and how many it couldn't:
     /// running counts over one build (<see cref="CountHoles"/>), every walk-round of the build added in (the patrol's
@@ -86,10 +103,11 @@ internal static partial class DungeonPathfinder
     /// go up by as many, and by the legs it couldn't). <paramref name="accept"/>, when given, must
     /// take every leg of a walk round (from, to) or the leg stays as laid and counts as having no way
     /// round: the portal step's (DungeonPathfinder.Portals.cs: a walk round an object must not go into
-    /// a portal's circle).
+    /// a portal's circle). <paramref name="keepLevel"/>: a walk round only on the leg's own level (a walk to
+    /// somewhere, see the file's comment).
     /// </summary>
     internal static int WalkRoundHoles(List<NavPoint> pts, DungeonGeometry geo, bool objectsOnly = false,
-                                       Func<NavPoint, NavPoint, bool>? accept = null)
+                                       Func<NavPoint, NavPoint, bool>? accept = null, bool keepLevel = false)
     {
         using var count = CountHoles();
         if (!HolesEnabled || pts.Count < 2) return 0;
@@ -107,7 +125,7 @@ internal static partial class DungeonPathfinder
                 outPts.Add(b);
                 continue;
             }
-            var round = FloorPath(geo, ax, ay, az, bx, by, bz);
+            var round = FloorPath(geo, ax, ay, az, bx, by, bz, keepLevel);
             List<NavPoint>? laid = null;
             if (round != null)
             {
@@ -152,7 +170,8 @@ internal static partial class DungeonPathfinder
 
     // The straight walk a-b goes through something the cells place (an altar, a statue) on the floor it
     // follows; a stretch with no floor under it on the map is no concern here (the walk round holes is the
-    // explore's: a tube's floorless cells would be walked round to nowhere).
+    // explore's, and a walk to somewhere's on its own level: a patrol's tube cells with no floor would be
+    // walked round to nowhere).
     private static bool ThroughPlaced(DungeonGeometry geo, double ax, double ay, double az, double bx, double by, double bz)
     {
         double dx = bx - ax, dy = by - ay, len = Math.Sqrt(dx * dx + dy * dy);
@@ -195,7 +214,8 @@ internal static partial class DungeonPathfinder
     }
 
     // A* round on the floor from a to b; the points between (pulled straight), or null with no way.
-    private static List<(double X, double Y, double Z)>? FloorPath(DungeonGeometry geo, double ax, double ay, double az, double bx, double by, double bz)
+    private static List<(double X, double Y, double Z)>? FloorPath(DungeonGeometry geo, double ax, double ay, double az, double bx, double by, double bz,
+                                                                  bool keepLevel = false)
     {
         bool building = IsBuildingMap(geo);
         double pad = building ? BuildingHolePad : HolePad;
@@ -215,7 +235,8 @@ internal static partial class DungeonPathfinder
         var from = new int[nx * ny];
         for (int k = 0; k < g.Length; k++) { g[k] = double.MaxValue; from[k] = -1; }
 
-        if (!geo.TryFloorHeight(ax, ay, az, building ? BuildingStartBand : HoleStartBand, out double sh)) sh = az;
+        bool startOnFloor = geo.TryFloorHeight(ax, ay, az, building ? BuildingStartBand : keepLevel ? LevelStartBand : HoleStartBand, out double sh);
+        if (!startOnFloor) sh = az;
         int start = Idx(si, sj), goal = Idx(ti, tj);
         height[start] = sh; state[start] = 1;   // the walk stands there already
         g[start] = 0;
@@ -236,11 +257,21 @@ internal static partial class DungeonPathfinder
             {
                 double ring = HoleKeepOff + HoleSample;
                 ex0 -= ring; ey0 -= ring; ex1 += ring; ey1 += ring;
-                esc = new bool[nx * ny];
-                escState = new byte[nx * ny];
-                esc[start] = true;
             }
         }
+        // A walk to somewhere that starts off the floor or too near its edge (2026-12-12, 0x039B: stopped at a pit's rim,
+        // AC's edge slide holding him there with his middle just past the edge on the map, so every sample round him
+        // was too close to the edge and the walk laid from there went straight back over the pit): the floor within
+        // EdgeEscapeR of the start may be crossed, whatever its clearance, on the way back onto the rim and round.
+        bool edgeEsc = keepLevel && (!startOnFloor || geo.ClearanceMemo(ax, ay, sh, HoleKeepOff + 0.1) < HoleKeepOff);
+        if (ex0 <= ex1 || edgeEsc)
+        {
+            esc = new bool[nx * ny];
+            escState = new byte[nx * ny];
+            esc[start] = true;
+        }
+        bool InEscape(double x, double y) => (x >= ex0 && x <= ex1 && y >= ey0 && y <= ey1)
+                                             || (edgeEsc && HoleDist(x, y, ax, ay) <= EdgeEscapeR);
 
         // Floor at a step from `fromH`, and clear of walls and edges (the goal: only its floor).
         bool Walkable(int i, int j, double fromH, bool isGoal, out double h)
@@ -258,13 +289,14 @@ internal static partial class DungeonPathfinder
             return true;
         }
 
-        // On the way out of what the start stands in: a floor sample in its box (or the ring round it), not in a wall.
+        // On the way out of what the start stands in: a floor sample in its box (or the ring round it), or near the start
+        // of a walk off the floor or at its edge (edgeEsc), not in a wall.
         bool Escapes(int i, int j, double fromH, out double h)
         {
             h = 0;
             if (escState == null || i < 0 || j < 0 || i >= nx || j >= ny) return false;
             double x = Gx(i), y = Gy(j);
-            if (x < ex0 || x > ex1 || y < ey0 || y > ey1) return false;
+            if (!InEscape(x, y)) return false;
             if (!geo.TryFloorHeight(x, y, fromH, HoleStep, out h)) return false;
             int k = Idx(i, j);
             if (escState[k] == 0)
@@ -321,13 +353,14 @@ internal static partial class DungeonPathfinder
         for (int k = goal; k != -1; k = from[k]) cells.Add(k);
         cells.Reverse();
         // In a building map, a walk round that goes up or down a floor from the leg's own heights (down to the ground
-        // floor under a stair the map has no floor for) is no way round.
-        if (building)
+        // floor under a stair the map has no floor for) is no way round. So on a walk to somewhere (keepLevel).
+        if (building || keepLevel)
         {
             // The leg's heights: its ends' and the floors under them (a doorway's height is its lowest corner, a metre
             // over the floor under it in some of Holtburg's houses).
-            double zLo = Math.Min(Math.Min(az, bz), Math.Min(sh, height[goal])) - BuildingRoundBand;
-            double zHi = Math.Max(Math.Max(az, bz), Math.Max(sh, height[goal])) + BuildingRoundBand;
+            double band = building ? BuildingRoundBand : LevelRoundBand;
+            double zLo = Math.Min(Math.Min(az, bz), Math.Min(sh, height[goal])) - band;
+            double zHi = Math.Max(Math.Max(az, bz), Math.Max(sh, height[goal])) + band;
             foreach (int k in cells)
                 if (height[k] < zLo || height[k] > zHi) return null;
         }

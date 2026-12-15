@@ -218,7 +218,7 @@ internal static unsafe class Program
     /// <summary>
     /// Worker coroutines (LuaScriptHost): MoonSharp makes ~1 MB of stacks per coroutine (2 MB in
     /// this 64-bit test), so a coroutine per handler call made a 194-line /myquests read cost a
-    /// chat-handling script ~200 MB and got a script stopped by the memory guard (2026-11-30).
+    /// chat-handling script ~200 MB and got threads.lua stopped by the memory guard (2026-11-30).
     /// 300 chat lines through two handlers (one that errors every 50th line, one that sleeps
     /// every 100th) must all arrive, reuse a handful of workers, and allocate far less than
     /// 600 coroutines would.

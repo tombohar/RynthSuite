@@ -118,8 +118,8 @@ internal sealed class DefSettings
     /// </summary>
     public bool QuantityBox = true;
     /// <summary>
-    /// The Day/Night timer's dark box (2026-12-01: a clear background, so it takes no
-    /// room of its own). Off (the default, and what a file from before reads as): the timer
+    /// The Day/Night timer's dark box (2026-12-01, the owner: "I'd like it to have a clear background ... No
+    /// need to take up extra space"). Off (the default, and what a file from before reads as): the timer
     /// is drawn on a clear background, its sun or moon and text shadowed so they read over the radar,
     /// the arrow or the world. On: the dark box as before. Unused since 2026-12-02: the timer is RynthAi's
     /// (its own DayNightBox); kept so a settings file from before still loads.

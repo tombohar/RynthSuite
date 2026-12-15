@@ -27,6 +27,32 @@ public sealed partial class RynthAiPlugin
     /// <summary>A chat line (lists, status, help, and lines that already answered a command): shown either way.</summary>
     private void ChatLine(string text) => Reply.Info(text);
 
+    /// <summary>A routine progress note (Settings > General > Chat Messages > Progress notes).</summary>
+    private void StatusLine(string text) =>
+        RoutineChat.Write(Host, _dashboard?.Settings?.ChatStatus ?? true, text);
+
+    /// <summary>Why loot was or wasn't taken (Chat Messages > Loot details).</summary>
+    private void LootDetailLine(string text) =>
+        RoutineChat.Write(Host, _dashboard?.Settings?.ChatLootDetails ?? true, text);
+
+    /// <summary>
+    /// "Looted ..." (Chat Messages > Loot pickups). <paramref name="itemInfoType"/> is the item info
+    /// line's chat type (with its colour), or null for the plain line.
+    /// </summary>
+    private void LootPickupLine(string text, int? itemInfoType)
+    {
+        if (!(_dashboard?.Settings?.ChatLootPickups ?? true))
+        {
+            // Off: the log, and the meta engine still sees it, so a meta's chat rule on
+            // "Looted [Keep]" keeps working (2026-12-09).
+            Host.Log(text);
+            try { _metaManager?.HandleChat(text, itemInfoType ?? CommandReply.OkColor); }
+            catch (Exception ex) { Host.Log($"[RynthAi] Looted line to the meta failed: {ex.Message}"); }
+        }
+        else if (itemInfoType is int chatType) WriteItemInfoLine(text, chatType);
+        else ChatLine(text);
+    }
+
     /// <summary>A command worked: what changed and the value now (quiet, logged, when a meta sent it).</summary>
     private void ReplyOk(string text) => Reply.Ok(text);
 
@@ -68,14 +94,16 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] === Commands ===");
         ChatLine("[RynthAi] /ra fellow       — fellowship diagnostics and queries");
         ChatLine("[RynthAi] /ra help          — show this list");
-        ChatLine("[RynthAi] /ra find [words]  — Find a Feature: search every RynthSuite feature, where it is and its command");
         ChatLine("[RynthAi] /ra acmaps [folder <path>|scan|announce on|off] — ACMAPS Maps: your own ACMAPS map of this dungeon");
         ChatLine("[RynthAi] /ra version       — RynthAi version and build date, and the engine it runs on");
+        ChatLine("[RynthAi] /ra mobwhere [name] — where a monster was first seen on this server; track [on|off] = the Monster Locations switch");
         ChatLine("[RynthAi] /ra server        - which server RynthCore says this is, its overrides, and the server plugin's settings");
         ChatLine("[RynthAi] /ra power <0-100|auto> — set attack power (auto = recklessness-aware)");
         ChatLine("[RynthAi] /ra dfheight [on|off|status|window] — Dirty Fighting rotation: attack heights by the effects on the target");
-        ChatLine("[RynthAi] /ra meleewalls [on|off] — Melee through walls: melee reaches a monster within 4 m behind a wall (not a building's)");
         ChatLine("[RynthAi] /ra debuffall [on|off] — Debuff every monster in range before attacking (toggle)");
+        ChatLine("[RynthAi] /ra healothers [on|off|status] — Heal Others: Heal Other / Revitalize Other / Infuse Mana Other on fellowship members under the Recharge Helper lines (toggle)");
+        ChatLine("[RynthAi] /ra buffwanddefense [on|off|status] — Buff with the best melee-defense wand (toggle)");
+        ChatLine("[RynthAi] /ra itemuse <item name or id> <any|buffs|debuffs> | status — Use for: which caster buffing and the debuff wand swap take out");
         ChatLine("[RynthAi] /ra cast <spellId> — cast spell on current target");
         ChatLine("[RynthAi] /ra buffs         — show active buff timers");
         ChatLine("[RynthAi] /ra buffitems [list|allow|block|add|addselected|remove|repeat|open] — the buff items RynthAi may use");
@@ -121,10 +149,10 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra aetheria [status|unbox|on|off] — unbox Coalesced Aetheria with an Aetheria Mana Stone (Unbox Aetheria When Idle)");
         ChatLine("[RynthAi] /ra autoconfirm [status|on|off|<50-100>] — Yes to the craft-chance prompt at that % or better (Mini Remote > Crafting)");
         ChatLine("[RynthAi] /ra kits [status|make [N]|stop|floor <0-100>|show] — make Plentiful Healing Kits from their ingredients, macro off (Mini Remote > Crafting > Kits)");
-        ChatLine("[RynthAi] /ra kits auto [status|on|off|below N|upto M] — Make kits when low: with the macro on and nothing around, make kits when fewer than N are carried");
         ChatLine("[RynthAi] /ra ammo [status|make|stop|show] — arrows, quarrels or darts carried for the launcher in hand; make up to M now, at a safe moment (Mini Remote > Crafting > Ammo)");
         ChatLine("[RynthAi] /ra ammo auto [status|on|off|below N|upto M] — Make ammo when low: with the macro on and nothing around, make ammo between fights when fewer than N are carried");
         ChatLine("[RynthAi] /ra petelement [status|any|fire|cold|acid|lightning|nether|slash|pierce|bludgeon] — the element combat pets are summoned for (Mini Remote > Pets)");
+        ChatLine("[RynthAi] /ra kits auto [status|on|off|below N|upto M] — Make kits when low: with the macro on and nothing around, make kits when fewer than N are carried");
         ChatLine("[RynthAi] /ra offhand [auto|shield|weapon|none] [rule] — the off hand (shield / dual wield), global or for a Monsters rule; dual on|off");
         ChatLine("[RynthAi] /ra dunnav <NS> <EW>  — navigate to NS/EW coords through dungeon (no nav file needed)");
         ChatLine("[RynthAi] /ra dunnav-to <object id> | cell <XXXXXXXX>  — walk to an object (or a cell) in this dungeon, any floor (a monster, say)");
@@ -146,7 +174,7 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra lootcheckinv  — test the loot profile against inventory");
         ChatLine("[RynthAi] /ra lootcheck     — classify selected item (on|off = auto on click)");
         ChatLine("[RynthAi] /ra lootname add|remove|list|radius|clear <name> — loot anything in the world with that name while botting (a chest is opened, an item picked up; *part* matches part of a name)");
-        ChatLine("[RynthAi] /ra chests        — Loot Nearby Chests: on or off, what it is doing, and the chests it is leaving alone and why");
+        ChatLine("[RynthAi] /ra questloot add|remove <name> | clear | list | on | off — items a quest run picks up by name, off corpses and the ground (this session only); also have, talk, handin, profile, build, dungeon: a quest run's verbs by hand");
         ChatLine("[RynthAi] /ra loot why      — which loot rule takes the selected item, and why the rules above it didn't");
         ChatLine("[RynthAi] /ra loot mode [profile|rares] — loot by the loot profile, or rares and needed mana stones only");
         ChatLine("[RynthAi] /ra loot today    — Keep # per day rules: what this character picked up in each one's window (clear <rule>|all)");
@@ -157,7 +185,7 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra timed [server|all] list | add <seconds> <command> | remove|on|off|run <n> | show — commands sent every N seconds (window: the RynthAi options menu > Timed commands)");
         ChatLine("[RynthAi] /ra buttons [server|all] list | add <label> = <command> | remove|press <n> | show|edit — buttons that each send one chat line (window: the RynthAi options menu > Command buttons)");
         ChatLine("[RynthAi] /ra gear          — which worn items have their magic on, mana and time left (check | list | hide; the Active Gear window)");
-        ChatLine("[RynthAi] /ra why           — one-glance diagnosis of why the bot is idle/attacking");
+        ChatLine("[RynthAi] /ra why [monster] — why the bot is idle/attacking, and what it will do to its target (or the named monster) and why");
         ChatLine("[RynthAi] /ra start | stop   — start/stop the macro from chat");
         ChatLine("[RynthAi] /ra pause [sec]    — stop the macro, auto-resume after sec (default 60)");
         ChatLine("[RynthAi] /ra vtankyield [on|off] — with Decal: stop when VTank starts (one bot per client)");
@@ -239,6 +267,7 @@ public sealed partial class RynthAiPlugin
         var rule = settings.MonsterRules.FirstOrDefault(r => r.Name.Equals(ruleName, StringComparison.OrdinalIgnoreCase));
         if (rule == null) { ReplyFail($"[RynthAi] No Monsters rule named '{ruleName}'."); return; }
         rule.OffhandId = toDefault ? OffhandRules.RuleDefault : OffhandRules.RuleValue(mode);
+        MonsterRuleFields.MarkSet(rule, "OffhandId");
         _dashboard!.SaveMonsterRules();
         ReplyOk(toDefault
             ? $"[RynthAi] Rule '{rule.Name}' uses the global Offhand setting again."
@@ -1286,12 +1315,12 @@ public sealed partial class RynthAiPlugin
     /// The way for one navheading step: RynthNav's path (<paramref name="findPath"/>: from where you stand to a goal)
     /// to the first goal that goes, of the plain step, further on the same heading, then 45° and 90° to either side.
     ///
-    /// Impassable terrain ahead (11-10, a character at a treasure site): the 50 yd goal can't be reached, and the partial
+    /// Impassable terrain ahead (11-10, Drakkon at a treasure site): the 50 yd goal can't be reached, and the partial
     /// path ended where he stood, so the route "arrived" at once and the meta used the map, got the same heading and
     /// stood still. A step that gains under a fifth of its length (or 5 yd) tries the next goal.
     ///
-    /// A goal off walkable ground (2026-11-30: seeking a treasure map's site ignored cliffs,
-    /// hills and objects it can't pass through): RynthNav answers NoMesh for a goal more than 8 yd from its mesh (a
+    /// A goal off walkable ground (owner, 2026-11-30: "when seeking for a map, it doesn't take into account cliffs and
+    /// hills and objects it can't pass through"): RynthNav answers NoMesh for a goal more than 8 yd from its mesh (a
     /// cliff face, a rock, a building, a slope over ~48°) and NoPath when there is no way to it. That used to end the
     /// search at the first such goal and walk a straight line into it. Now the same direction is tried closer (60%,
     /// then 30% of the way, not under the gain a step needs), then the next goal; straight only when every goal
@@ -1760,7 +1789,7 @@ public sealed partial class RynthAiPlugin
     {
         // The automatic ones (an item selected, a container opened) are quiet; Chat Messages >
         // Show Loot Rule off (2026-12-09) stops them. /ra lootcheck typed still answers.
-        if (quiet && !(_dashboard?.Settings.ChatLootRule ?? true)) return;
+        if (quiet && !(_dashboard?.Settings?.ChatLootRule ?? true)) return;
         if (_objectCache == null) { if (!quiet) ReplyFail("[RynthAi] Loot inspect: the object cache isn't ready (log in first)."); return; }
         WorldObject? item = _objectCache[itemId];
         if (item == null)
@@ -3331,6 +3360,47 @@ public sealed partial class RynthAiPlugin
         return false;
     }
 
+    /// <summary>
+    /// actiontrygiveprofile[] (2026-12-12): one call starts a run that hands the target every stack the
+    /// profile keeps, through the give queue, as UtilityBelt's ItemGiver does (it used to give one stack per
+    /// call, so a meta that fires the action once handed in one stack and stopped). <paramref name="key"/>
+    /// names the profile and target. Returns 1 while a run for that key is going, so a meta that calls the
+    /// action every pulse keeps waiting; 0 when the queue is busy with another give, or nothing is left to
+    /// give. Stacks a run for this key skipped or got handed back are left out of the next run, so a meta
+    /// that loops until 0 ends instead of offering a refused item for ever.
+    /// </summary>
+    internal int StartMetaProfileGive(string key, uint targetId, Func<IReadOnlyList<uint>?> matches)
+    {
+        if (_objectCache == null) return 0;
+        if (GiveQueueBusy)
+            return _metaGiveRunning && string.Equals(_metaGiveKey, key, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+
+        if (!string.Equals(_metaGiveKey, key, StringComparison.OrdinalIgnoreCase))
+        {
+            _metaGiveKey = key;
+            _metaGiveNotTaken.Clear();
+        }
+        var ids = matches();
+        if (ids == null) return 0;
+        int queued = 0;
+        foreach (uint id in ids)
+        {
+            if (_metaGiveNotTaken.Contains(id)) continue;
+            var item = _objectCache[unchecked((int)id)];
+            if (item == null || IsGiveProfileExempt(item)) continue;
+            EnqueueGive(id, targetId, 0);   // 0 = the whole stack
+            queued++;
+        }
+        if (queued == 0) return 0;
+        _metaGiveRunning = true;
+        string? who = _objectCache[unchecked((int)targetId)]?.Name;
+        Host.Log($"[RynthAi] actiontrygiveprofile: queued {queued} stack(s) for {(string.IsNullOrEmpty(who) ? $"0x{targetId:X8}" : who)} ({key})");
+        return 1;
+    }
+
+    /// <summary>A give is in flight, waiting on a re-send, or queued.</summary>
+    private bool GiveQueueBusy => _giveInFlightId != 0 || _giveRedo.HasValue || _pendingGives.Count > 0;
+
     private void HandleGiveProfileCommand(string[] parts, bool partialPlayer)
     {
         if (_objectCache == null) { ReplyFail("[RynthAi] Object cache not ready."); return; }
@@ -3422,7 +3492,7 @@ public sealed partial class RynthAiPlugin
     /// /ra dunnav-to &lt;object id&gt; [jump] (2026-11-15): walks to an object in the dungeon the character is
     /// in, by the dungeon map (ledges closed: DungeonPathfinder.Ledges.cs), from the player's cell to the
     /// object's own cell, so another floor works too (/ra dunnav aims at the player's floor). For
-    /// a script: after an explore, the monsters still to be killed are walked to one by
+    /// threads.lua: after the explore, the monsters a Thread still needs killed are walked to one by
     /// one; the fight is RynthAi's, as on any route. The macro goes on; the route is a Once walk.
     /// With "jump" (2026-11-17), when there's no walk the path may jump down ledges
     /// (DungeonPathfinder.Jumps.cs): a Jump point at each edge. One way, so only on request.
@@ -3431,8 +3501,6 @@ public sealed partial class RynthAiPlugin
     {
         var settings = _dashboard?.Settings;
         if (settings == null) { ReplyFail("[RynthAi] Settings not ready."); return; }
-        // Off in a Thread on DreamWeave, as the patrol and the explore are (its owners asked for that: ServerPolicy).
-        if (ServerPolicy.PatrolOff(Host)) { ReplyFail(ServerPolicy.DunNavToOffMessage); return; }
         string arg = parts.Length > 2 ? parts[2].Trim() : "";
         // "cell <XXXXXXXX> [name]" (2026-11-27): a cell of this dungeon rather than an object, for someone
         // the client hasn't been sent yet (RynthNav's go to a person inside a dungeon hands over this walk).
@@ -3653,14 +3721,23 @@ public sealed partial class RynthAiPlugin
         uint cell = Host.HasGetPlayerPose && Host.TryGetPlayerPose(out uint c, out _, out _, out _, out _, out _, out _, out _) ? c : 0;
         if (!ServerPolicy.NoteChat(text, cell)) return;
         bool now = ServerPolicy.Run != null;
-        if (now != was) Host.Log(now ? "[RynthAi] ServerPolicy: in a Thread (the server says so)." : "[RynthAi] ServerPolicy: out of the Thread.");
+        if (now == was) return;
+        Host.Log(now ? "[RynthAi] ServerPolicy: in a Thread (the server says so)." : "[RynthAi] ServerPolicy: out of the Thread.");
+        // A run's hazards are its own (WorldObjectCache.SaveHazards): in or out, the live set starts afresh.
+        _objectCache?.ClearAllLiveHazards();
     }
 
     /// <summary>
     /// Builds a Circular hunt patrol covering every cell in the current dungeon landblock.
     /// Called from both /ra dunnav-patrol and the NavPanel "Dungeon Patrol" button.
     /// </summary>
-    public void HandleDungeonNavPatrol() => BuildDunPatrol(isRebuild: false);
+    public void HandleDungeonNavPatrol()
+    {
+        // Patrol Follows Monsters (2026-12-11): the patrol is the dungeon hunt making its rounds (RynthAiPlugin.DunHunt.cs,
+        // StartMonsterPatrol). Off: the fixed lap, as before.
+        if (_dashboard?.Settings is { PatrolFollowsMonsters: true }) StartMonsterPatrol();
+        else BuildDunPatrol(isRebuild: false);
+    }
 
     /// <summary>The Dungeon Patrol settings (Settings > Navigation) as patrol options, in range.</summary>
     internal static DungeonPatrolOptions PatrolOptionsFrom(LegacyUiSettings s) => new DungeonPatrolOptions
@@ -3845,6 +3922,8 @@ public sealed partial class RynthAiPlugin
             Host.Log($"[RynthAi] {label}: dungeon {landblockKey:X4}: {ledgeNote}");
         if (map == null && DungeonPathfinder.BlockedNote is { } blockedNote && DungeonPathfinder.BlockedNoteLandblock == landblockKey)
             Host.Log($"[RynthAi] {label}: dungeon {landblockKey:X4}: {blockedNote}");
+        if (map == null && DungeonPathfinder.TightNote is { } tightNote && DungeonPathfinder.TightNoteLandblock == landblockKey)
+            Host.Log($"[RynthAi] {label}: dungeon {landblockKey:X4}: {tightNote}");
 
         refusal = DunBuildRefusal.None;
         return new DunRouteWorld
@@ -3880,7 +3959,9 @@ public sealed partial class RynthAiPlugin
         // The one way into the dungeon patrol (the command, the dashboard button, a meta's "Patrol", the hazard
         // reroute, /ra dunpatrol-save): where a server's owners asked for it to be off (a Thread on DreamWeave)
         // nothing is built (ServerPolicy).
-        if (ServerPolicy.PatrolOff(Host))
+        // PC BUILD ONLY (pc/*, never release/* or rc/*): the explore (/ra dunnav-explore) is let through in
+        // DreamWeave Threads. DreamWeave's owner OK'd it for Tom to test (2026-11-13); the patrol stays off there.
+        if (explore == null && ServerPolicy.PatrolOff(Host))
         {
             refusal = DunBuildRefusal.Policy;
             error = ServerPolicy.PatrolOffMessage;

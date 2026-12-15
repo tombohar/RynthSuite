@@ -5,7 +5,7 @@
 //  so the line is drawn in the colour the targeting raycast gave, with no second
 //  raycast per frame. Filled only while ShowLosLine is on; cleared each scan.
 //
-//  Why: 2026-11-26, a melee character outdoors in 0xB470, locked monsters
+//  Why: 2026-11-26 20:23, Drakkon (melee), outdoors in 0xB470, locked monsters
 //  4.3-4.7 m off in the same outdoor cell behind a wall; the scan's raycast said
 //  clear, nothing landed, and the target was blacklisted after three no-damage
 //  attacks. The line shows in game what the raycast thinks.

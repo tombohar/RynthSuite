@@ -111,7 +111,7 @@ public partial class BuffManager
 
     /// <summary>Casting skill for a buff: the catalog school for profile spells, else by name.</summary>
     internal AcSkillType SkillFor(string baseName) =>
-        _profileByKey.TryGetValue(baseName, out var e) && e.School.Length > 0
+        (_profileByKey.TryGetValue(baseName, out var e) || _extraByKey.TryGetValue(baseName, out e)) && e.School.Length > 0
             ? SpellCatalog.SkillForSchool(e.School)
             : SkillForBuff(baseName);
 
@@ -122,7 +122,8 @@ public partial class BuffManager
     /// </summary>
     private int ResolveProfileFallback(string baseName, AcSkillType skill)
     {
-        if (!_profileByKey.TryGetValue(baseName, out var entry) || !_spellManager.IsKnownSnapshotWarm) return 0;
+        if (!(_profileByKey.TryGetValue(baseName, out var entry) || _extraByKey.TryGetValue(baseName, out entry))
+            || !_spellManager.IsKnownSnapshotWarm) return 0;
 
         int maxTier = _spellManager.GetHighestBuffSpellTier(skill);
         SpellCatalogEntry? best = null;

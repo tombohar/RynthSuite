@@ -7,13 +7,19 @@
 //     the corpse looter uses. Stat-gated rules get a server appraisal first (a few per scan),
 //     then a best-effort classify once GroundAppraiseWaitMs passes.
 //   * Pickup: only once the activity arbiter has handed the tick to Looting (HasLootWork sees
-//     the matches, so navigation is already stopped). MoveItemExternal(item → player); ACE
+//     the matches, so navigation is already stopped). A move into the main pack, or into a side pack
+//     when the main pack is full (LootPickup.Send, as for corpse items, 2026-12-02); ACE
 //     walks the character to the item and picks it up. Confirmed when the item leaves the
 //     ground, retried up to GroundMaxPickupAttempts, then put on a long cooldown.
 //   * Corpses always win: ground loot only runs when no corpse is claimed or open.
+//   * A quest run's items (the quest loot list, RynthAiPlugin.QuestRun.cs): while the list has items they are
+//     picked up off the ground by name, with Ground Loot off too (only they, then), within QuestGroundRange or
+//     the corpse range if that is wider. Each says "[RynthAi] Quest: got <name>." when it is in the pack.
+//     An empty list changes nothing here.
 using System;
 using System.Collections.Generic;
 using RynthCore.Plugin.RynthAi.LegacyUi;
+using RynthCore.Plugin.RynthAi.Loot;
 
 namespace RynthCore.Plugin.RynthAi;
 
@@ -48,20 +54,36 @@ public sealed partial class RynthAiPlugin
     /// <summary>id → ms of the first appraisal request (bounds the wait for stat data).</summary>
     private readonly Dictionary<int, long> _groundAppraiseAt = new();
 
+    /// <summary>How far a quest item on the ground is gone for (metres; the corpse range when that is wider).</summary>
+    internal const double QuestGroundRange = 40.0;
+
+    /// <summary>The claimed item is a quest item (its range is the quest's).</summary>
+    private bool _groundTargetQuest;
+
+    /// <summary>Ground loot runs: the setting, or a quest run's items on the quest loot list.</summary>
+    private static bool GroundLootOn(LegacyUiSettings settings) => settings.EnableGroundLoot || QuestLootList.Active;
+
     /// <summary>A pickup request is out and not yet confirmed — corpse claims wait for it.</summary>
     private bool GroundPickupInFlight => _groundTargetId != 0 && _groundPickupRequestedAt != 0;
 
     /// <summary>Arbiter input: a claimed ground item, or matching ground items seen by the last scan.</summary>
     private bool HasGroundLootWork(LegacyUiSettings settings)
-        => settings.EnableGroundLoot && (_groundTargetId != 0 || _groundMatchesInRange > 0);
+        => GroundLootOn(settings) && (_groundTargetId != 0 || _groundMatchesInRange > 0);
 
     /// <summary>
     /// One ground-loot step (pump thread, called from TickCorpseOpening when no corpse is
     /// claimed or open). Gating for macro / looting / buffing / combat is done by the caller.
     /// </summary>
+    // PublicWeenieDesc._bitfield BF_STUCK (ObjectDescriptionFlag.Stuck): the server won't let it be picked up.
+    internal const uint BfStuck = 0x4;
+
+    /// <summary>The object is fixed where it stands (its Stuck flag); false when the engine can't say.</summary>
+    private bool IsFixedInPlace(uint uid)
+        => Host.HasGetObjectBitfield && Host.TryGetObjectBitfield(uid, out uint bf) && (bf & BfStuck) != 0;
+
     private void TickGroundLoot(LegacyUiSettings settings, double maxMeters)
     {
-        if (!settings.EnableGroundLoot || _objectCache == null || _playerId == 0)
+        if (!GroundLootOn(settings) || _objectCache == null || _playerId == 0)
         {
             ResetGroundLoot(clearCaches: false);
             return;
@@ -70,7 +92,7 @@ public sealed partial class RynthAiPlugin
         long now = CorpseNowMs;
         if (_groundTargetId != 0)
         {
-            TickGroundTarget(maxMeters, now);
+            TickGroundTarget(_groundTargetQuest ? Math.Max(maxMeters, QuestGroundRange) : maxMeters, now);
             return;
         }
 
@@ -96,6 +118,7 @@ public sealed partial class RynthAiPlugin
         _groundTargetAction = action;
         _groundTargetRule = rule;
         _groundTargetIsSalvage = salvage;
+        _groundTargetQuest = rule == QuestLootList.RuleLabel;
         if (!(_navStopIssued && _navStoppedFor == BotActivity.Looting))
             StopNavFor(BotActivity.Looting);
         LootDiag($"[RynthAi] Ground loot: claimed 0x{(uint)best.Id:X8} '{_groundTargetName}' dist={bestDist:F1}m [{action}] rule='{rule}'.");
@@ -118,8 +141,12 @@ public sealed partial class RynthAiPlugin
         // The profile loaders chat on every failed load; a 300 ms scan must not trigger that.
         // Rares mode loads no profile (rares and needed mana stones only).
         string profilePath = (settings.CurrentLootPath ?? string.Empty).Trim().Trim('"');
-        if (!Loot.LootModes.IsRares(settings.LootMode) && (profilePath.Length == 0 || !System.IO.File.Exists(profilePath)))
+        bool profileUsable = Loot.LootModes.IsRares(settings.LootMode) || (profilePath.Length > 0 && System.IO.File.Exists(profilePath));
+        // Ground Loot off (or no loot profile) with a quest run on: its items only, by name (no profile needed).
+        bool questOnly = !settings.EnableGroundLoot || !profileUsable;
+        if (questOnly && !QuestLootList.Active)
             return null;
+        double questMeters = Math.Max(maxMeters, QuestGroundRange);
 
         int playerId = unchecked((int)_playerId);
         int appraisalsSent = 0;
@@ -137,12 +164,32 @@ public sealed partial class RynthAiPlugin
             if (string.IsNullOrWhiteSpace(wo.Name))
                 continue;
 
+            bool quest = QuestLootList.Wants(wo.Name);
+            if (questOnly && !quest)
+                continue;
             // Carried / contained items have no world position, so Distance is MaxValue for them.
             double dist = _objectCache.Distance(playerId, wo.Id);
-            if (dist > maxMeters)
+            if (dist > (quest ? questMeters : maxMeters))
+                continue;
+            if (!CampAllowsLootAt(wo.Id))   // Camp holding a spot: within its loot reach of the spot
                 continue;
             if (!_objectCache.IsOnGround(wo.Id))
                 continue;
+            // Fixed where it stands (a shrine, a statue): used, never carried. A DreamWeave Thread's Wayfarer's
+            // Shrine (2026-11-25) matched a profile's Keep rule and was "picked up" three times, refused each time.
+            if (IsFixedInPlace(unchecked((uint)wo.Id)))
+                continue;
+            if (quest)
+            {
+                // The quest loot list takes it by name (ClassifyLootItem's first rule): no appraisal needed.
+                LootDiag($"[LootEval] ground '{wo.Name}' cls={wo.ObjectClass} dist={dist:F1}m -> KEEP [Keep] rule='{QuestLootList.RuleLabel}'");
+                _groundMatchesInRange++;
+                if (dist < bestDist)
+                {
+                    best = wo; bestDist = dist; bestAction = "Keep"; bestRule = QuestLootList.RuleLabel; bestSalvage = false;
+                }
+                continue;
+            }
 
             uint uid = unchecked((uint)wo.Id);
             bool appraised = Host.HasHasAppraisalData && Host.HasAppraisalData(uid);
@@ -217,9 +264,10 @@ public sealed partial class RynthAiPlugin
             NotePerDayPickedUp(id);   // Keep # per day: it counts now
             if (DescribeLootPickup(id, _groundTargetAction, _groundTargetName, _groundTargetRule,
                     _groundTargetIsSalvage, IsStackAtSend(id), where: "ground") is { } described)
-                SayLooted(described.Line, described.ChatType, described: true);
+                LootPickupLine(described.Line, described.ChatType);
             else
-                SayLooted($"[RynthAi] Looted [{_groundTargetAction}] {_groundTargetName} (ground)", CommandReply.OkColor, described: false);
+                LootPickupLine($"[RynthAi] Looted [{_groundTargetAction}] {_groundTargetName} (ground)", null);
+            NoteQuestItemGot(_groundTargetName);   // a quest run's item step ends on it (RynthAiPlugin.QuestNpc.cs)
             if (_groundTargetIsSalvage)
                 _salvageManager?.EnqueueItem(unchecked((uint)id));
             FinishGroundTarget(now, GroundFailCooldownMs);
@@ -271,7 +319,10 @@ public sealed partial class RynthAiPlugin
         TryRequestGroundPickup(now);
     }
 
-    /// <summary>Sends the pickup (item → player's main pack) when the client isn't busy.</summary>
+    /// <summary>Sends the pickup when the client isn't busy: into the main pack while it has a free slot, else
+    /// into a side pack with room, the way a corpse item goes (<see cref="LootPickup.Send"/>). The client's own move
+    /// drops a pickup aimed at a full main pack without a word or a packet: 2026-12-02 on the local test server a
+    /// quest item lay 2 m away through three tries with the main pack at 102/102 and side packs free.</summary>
     private void TryRequestGroundPickup(long now)
     {
         if (_busyCount > 0 || _groundTargetId == 0)
@@ -280,13 +331,29 @@ public sealed partial class RynthAiPlugin
         uint uid = unchecked((uint)_groundTargetId);
         Host.SelectItem(uid);
         _groundErrSeqAtSend = LastWeenieErrorSeq();
-        bool sent = Host.HasMoveItemExternal
-            ? Host.MoveItemExternal(uid, _playerId, 0)
-            : Host.UseObject(uid);
+        bool sent;
+        string into = "";
+        if (Host.HasMoveItemExternal)
+        {
+            var r = LootPickup.Send(Host, _objectCache, uid, _playerId, out uint dest);
+            if (r is LootPickupResult.NoRoom or LootPickupResult.MainPackFull)
+            {
+                string why = r == LootPickupResult.NoRoom ? "every pack is full" : "the main pack is full and this engine can't put it in a side pack";
+                LootDiag($"[RynthAi] Ground loot: no room for 0x{uid:X8} '{_groundTargetName}' ({why}); leaving it.");
+                if (_groundTargetQuest)
+                    ChatLine($"[RynthAi] Quest: no room for {_groundTargetName} ({why}).");
+                FinishGroundTarget(now, GroundFailCooldownMs);
+                return;
+            }
+            sent = r == LootPickupResult.Moved;
+            if (dest != 0 && dest != _playerId) into = $" into side pack 0x{dest:X8}";
+        }
+        else
+            sent = Host.UseObject(uid);
         _groundPickupAttempts++;
         _groundPickupRequestedAt = now;
         if (sent) NotePerDaySent(unchecked((int)uid));   // Keep # per day: on its way
-        LootDiag($"[RynthAi] Ground loot: pickup {(sent ? "sent" : "rejected")} for 0x{uid:X8} attempt {_groundPickupAttempts}.");
+        LootDiag($"[RynthAi] Ground loot: pickup {(sent ? "sent" : "rejected")} for 0x{uid:X8}{into} attempt {_groundPickupAttempts}.");
     }
 
     /// <summary>Releases the claimed item and parks it for <paramref name="cooldownMs"/>.</summary>
@@ -303,6 +370,7 @@ public sealed partial class RynthAiPlugin
         _groundPickupAttempts = 0;
         _groundTargetName = _groundTargetAction = _groundTargetRule = string.Empty;
         _groundTargetIsSalvage = false;
+        _groundTargetQuest = false;
         _groundLastScanAt = 0; // rescan straight away for the next item
     }
 
@@ -315,6 +383,7 @@ public sealed partial class RynthAiPlugin
         _groundPickupAttempts = 0;
         _groundTargetName = _groundTargetAction = _groundTargetRule = string.Empty;
         _groundTargetIsSalvage = false;
+        _groundTargetQuest = false;
         _groundMatchesInRange = 0;
         if (!clearCaches)
             return;

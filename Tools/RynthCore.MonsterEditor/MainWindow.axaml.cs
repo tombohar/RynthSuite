@@ -38,6 +38,8 @@ public partial class MainWindow : Window
     private bool   _initialized;
     // Set when the monsters file couldn't be read: saving would replace it with what's on screen.
     private bool   _loadFailed;
+    // What the file held when it was read or last saved here (MonsterRulesFile.TrySave).
+    private string _stamp = string.Empty;
 
     public MainWindow()
     {
@@ -115,8 +117,9 @@ public partial class MainWindow : Window
 
         try
         {
-            string markerPath = Path.Combine(_charFolder, "active_profile.txt");
-            string profile    = File.Exists(markerPath) ? File.ReadAllText(markerPath).Trim() : "Default";
+            // The plugin's own reader (marker, its .bak, the profile saved last, Default): a lost
+            // marker used to list Default's weapons here. The plugin rewrites the marker at login.
+            string profile     = RynthCore.Plugin.Shared.ActiveProfileMarker.Resolve(_charFolder).Name;
             string profilePath = Path.Combine(_charFolder, profile + ".json");
 
             if (File.Exists(profilePath))
@@ -141,10 +144,11 @@ public partial class MainWindow : Window
         foreach (var r in Rules) r.PropertyChanged -= Rule_Changed;
         Rules.Clear();
         _loadFailed = false;
+        OfferReload(false);
 
         try
         {
-            foreach (var r in MonsterRulesFile.Load(_monstersPath)) AddRule(r);
+            foreach (var r in MonsterRulesFile.Load(_monstersPath, out _stamp)) AddRule(r);
         }
         catch (Exception ex)
         {
@@ -202,10 +206,26 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(_monstersPath) || _loadFailed) return;
         try
         {
-            MonsterRulesFile.Save(_monstersPath, Rules);
+            if (!MonsterRulesFile.TrySave(_monstersPath, Rules, ref _stamp))
+            {
+                OfferReload(true);
+                SetStatus("Not saved: the file has changed since it was opened (RynthAi saves it too). Reload it, then make your change again.", error: true);
+                return;
+            }
             SetStatus($"Saved {Rules.Count} rule(s) — {DateTime.Now:HH:mm:ss}");
         }
         catch (Exception ex) { SetStatus($"Save error: {ex.Message}", error: true); }
+    }
+
+    private void Reload_Click(object? sender, RoutedEventArgs e)
+    {
+        LoadWeaponOptions();
+        LoadRules();
+    }
+
+    private void OfferReload(bool on)
+    {
+        if (this.FindControl<Button>("ReloadButton") is { } button) button.IsVisible = on;
     }
 
     // ── Row actions ──────────────────────────────────────────────────────────

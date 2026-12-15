@@ -243,11 +243,11 @@ internal static class HealUpSpeedTests
             Check.False(b2.WantsHealNow(), "Heal At 0 and no emergency line: nothing heals in a fight (the setting)");
             b2.CheckVitals();
             Check.False(KitSent, "no kit");
-            Check.Eq(FakeHost.Logs.Count(l => l.Contains("no heal line covers fights", StringComparison.Ordinal)), 1, "said once in the log");
-            Check.Eq(FakeHost.Chat.Count(c => c.Contains("no heal line covers fights", StringComparison.Ordinal)), 1, "and once in chat");
+            Check.Eq(FakeHost.Logs.Count(l => l.Contains("no heal line covers", StringComparison.Ordinal)), 1, "said once in the log");
+            Check.Eq(FakeHost.Chat.Count(c => c.Contains("no heal line covers", StringComparison.Ordinal)), 1, "and once in chat");
             Advance(10_000);
             b2.CheckVitals();
-            Check.Eq(FakeHost.Logs.Count(l => l.Contains("no heal line covers fights", StringComparison.Ordinal)), 1, "not again within a minute");
+            Check.Eq(FakeHost.Logs.Count(l => l.Contains("no heal line covers", StringComparison.Ordinal)), 1, "not again within a minute");
         }
         finally { Done(); }
     }

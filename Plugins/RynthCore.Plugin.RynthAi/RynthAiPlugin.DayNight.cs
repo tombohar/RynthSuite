@@ -6,8 +6,8 @@
 //
 //  It was RynthDefective's (2026-11-04). R-20261202-122606-0b16: /rdef daynight box
 //  answered "Unknown command: rdef" because that player had no RynthDefective loaded.
-//  2026-12-02: it lives in RynthAi, so players don't need RynthDefective for this
-//  small piece. Same window title ("Day/Night"), so
+//  The owner (2026-12-02): "this should reside in rynthai, they shouldn't have to
+//  download defective to get this small bit". Same window title ("Day/Night"), so
 //  RynthCore keeps its saved place, size and the Settings > Interface rows;
 //  /ra daynight [show|hide|clear|box], and /rdef daynight hands over to it.
 //

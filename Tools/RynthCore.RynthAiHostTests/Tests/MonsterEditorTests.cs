@@ -25,6 +25,9 @@ internal static class MonsterEditorTests
         r.Add("monster editor: a plugin file round-trips through the editor (every field kept)", RoundTripKeepsEveryField);
         r.Add("monster editor: Category and MatchExpression load, edit and save", CategoryAndMatchEditable);
         r.Add("monster editor: unknown fields survive, files without the new fields still load", UnknownAndOldFields);
+        r.Add("monster editor: a rule that inherits keeps its picks through a save, and an edited field joins Set", InheritingRules);
+        r.Add("monster editor: a field that is null in the file doesn't stop a save", NullField);
+        r.Add("monster editor: a file changed since it was read is not saved over", StaleSave);
         r.Add("monster editor: a character folder opens the plugin's MonsterProfiles file", FindsThePluginsFile);
     }
 
@@ -70,7 +73,99 @@ internal static class MonsterEditorTests
         Check.True(props.Any(p => p.Name == "MatchExpression") && props.Any(p => p.Name == "Category"), "the plugin's rule has both fields");
         for (int i = 0; i < Math.Min(actual.Count, expected.Count); i++)
             foreach (PropertyInfo p in props)
-                Check.Eq(p.GetValue(actual[i])?.ToString(), p.GetValue(expected[i])?.ToString(), $"{what}: rule {i} {p.Name}");
+                Check.Eq(Shown(p.GetValue(actual[i])), Shown(p.GetValue(expected[i])), $"{what}: rule {i} {p.Name}");
+    }
+
+    private static string? Shown(object? value) => value is List<string> list ? string.Join(",", list) : value?.ToString();
+
+    /// <summary>A rule carrying every field of the plugin's rule, none at its default.</summary>
+    private static PluginRule Everything() => new()
+    {
+        Name = "Drudge", Category = "Drudges", MatchExpression = "true", Priority = 3, DamageType = "Acid", PreferredDamage = "Pierce",
+        WeaponId = 11, WeaponName = "Rule Wand", WeaponElement = "Acid", WeaponNameId = 11,
+        WeaponPick = 12, WeaponPickName = "Picked Wand", WeaponPickElement = "Fire", WeaponPickNameId = 12,
+        OffhandPick = 13, PetPick = "E:Cold", PicksOnly = true,
+        Fester = true, Broadside = true, GravityWell = true, Imperil = true, Yield = true, Vuln = true,
+        Corrosion = true, Corruption = true, DestructiveCurse = true, WeakeningCurse = true, FesteringCurse = true,
+        UseArc = true, UseRing = true, UseStreak = true, UseBolt = false, UseBlast = true, UseWall = true,
+        ExVuln = "Fire", OffhandId = 2, PreferredAmmoItemId = 14, PetDamage = "Cold",
+        CustomDebuffs = "Fire Vulnerability Other VII", AttackPower = "Low", Kite = "PullAway",
+        Set = new List<string> { "WeaponId", "ExVuln" }, RulesSchema = 3,
+    };
+
+    private static void InheritingRules()
+    {
+        var plugin = new List<PluginRule> { new() { Name = "Default", RulesSchema = 3, WeaponPick = 15 }, Everything() };
+        // Every property of the plugin's rule is carried, so none can be missed by the round trip.
+        var blank = new PluginRule();
+        foreach (PropertyInfo p in typeof(PluginRule).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            if (p.CanWrite) Check.True(Shown(p.GetValue(plugin[1])) != Shown(p.GetValue(blank)), "the test rule carries " + p.Name);
+
+        string path = WriteAsPlugin(Dir("inherits"), plugin);
+        MonsterRulesFile.Save(path, MonsterRulesFile.Load(path));
+        SameRules(ReadAsPlugin(path), plugin, "after an editor save");
+
+        // Edits in the editor: what the rule didn't set it sets now, or the plugin would write over it.
+        List<EditorRule> rules = MonsterRulesFile.Load(path);
+        rules[1].Priority = 9;
+        rules[1].Fester = false;
+        rules[1].ExVuln = "Cold";
+        MonsterRulesFile.Save(path, rules);
+        MonsterRulesFile.Save(path, rules);
+        List<PluginRule> back = ReadAsPlugin(path);
+        Check.Eq(Shown(back[1].Set), "WeaponId,ExVuln,Priority,Fester", "the edited fields join the list, once");
+        Check.True(back[0].Set == null, "a rule without a list gets none");
+        MonsterRuleFields.Materialize(back);
+        Check.Eq((back[1].Priority, back[1].Fester, back[1].ExVuln, back[1].WeaponPick), (9, false, "Cold", (int?)12), "and the plugin keeps them");
+        Check.Eq(rules[1].Clone().ExtraFields!.Count, rules[1].ExtraFields!.Count, "a copy of a rule carries them too");
+    }
+
+    private static void NullField()
+    {
+        string path = Path.Combine(Dir("null-field"), "Toon.json");
+        File.WriteAllText(path, "[{\"Name\":\"Default\"},{\"Name\":\"Drudge\",\"DamageType\":null,\"Set\":[\"Priority\"]}]");
+        List<EditorRule> rules = MonsterRulesFile.Load(path);
+        rules[1].Priority = 4;
+        MonsterRulesFile.Save(path, rules);
+        Check.Eq(ReadAsPlugin(path)[1].Priority, 4, "saved");
+        rules = MonsterRulesFile.Load(path);
+        rules[1].DamageType = "Fire";
+        MonsterRulesFile.Save(path, rules);
+        Check.Eq((ReadAsPlugin(path)[1].DamageType, Shown(ReadAsPlugin(path)[1].Set)), ("Fire", "Priority,DamageType"), "and a value given it is set");
+    }
+
+    // The editor can sit open while the plugin saves the file: a save from the editor's older copy
+    // put back the picks and inherited values of the moment it was opened.
+    private static void StaleSave()
+    {
+        string path = WriteAsPlugin(Dir("stale"), PluginRules());
+        List<EditorRule> rules = MonsterRulesFile.Load(path, out string stamp);
+        rules[1].Priority = 5;
+        Check.True(MonsterRulesFile.TrySave(path, rules, ref stamp), "unchanged since it was read: saved");
+        rules[1].Priority = 6;
+        Check.True(MonsterRulesFile.TrySave(path, rules, ref stamp), "and again: its own save is no change");
+
+        List<PluginRule> picked = ReadAsPlugin(path);
+        picked[1].WeaponPick = 77;
+        WriteAsPlugin(Path.GetDirectoryName(path)!, picked);
+        string theirs = File.ReadAllText(path);
+        rules[1].Priority = 7;
+        Check.False(MonsterRulesFile.TrySave(path, rules, ref stamp), "changed by the plugin: refused");
+        Check.False(MonsterRulesFile.TrySave(path, rules, ref stamp), "until it is read again");
+        Check.Eq(File.ReadAllText(path), theirs, "nothing written");
+
+        rules = MonsterRulesFile.Load(path, out stamp);
+        rules[1].Priority = 7;
+        Check.True(MonsterRulesFile.TrySave(path, rules, ref stamp), "after a reload");
+        Check.Eq((ReadAsPlugin(path)[1].Priority, ReadAsPlugin(path)[1].WeaponPick), (7, (int?)77), "the edit and the pick");
+
+        File.Delete(path);
+        Check.False(MonsterRulesFile.TrySave(path, rules, ref stamp), "gone since: refused too");
+        string none = Path.Combine(Dir("stale"), "New.json");
+        if (File.Exists(none)) File.Delete(none);
+        rules = MonsterRulesFile.Load(none, out stamp);
+        rules.Add(new EditorRule { Name = "Default" });
+        Check.True(MonsterRulesFile.TrySave(none, rules, ref stamp), "a file that wasn't there yet is made");
     }
 
     private static void RoundTripKeepsEveryField()

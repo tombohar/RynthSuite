@@ -714,8 +714,19 @@ internal static class MetaTests
         Check.False(rig.Holds(C.MonsterPriorityCountWithinDistance, "3,20"), "not three within 20");
         Check.True(rig.Holds(C.MonsterPriorityCountWithinDistance, "3,100"), "three within 100");
         Check.False(rig.Holds(C.MonsterPriorityCountWithinDistance, "1"), "missing distance");
+        // A rule that sets nothing is a listed monster all the same, picks on it or not; one made
+        // only to hold a Damage tab pick is none.
+        rig.S.MonsterRules[1].Set = new List<string>();
+        rig.S.MonsterRules[1].PetPick = "E:Fire";
+        Check.True(rig.Holds(C.MonsterPriorityCountWithinDistance, "2,20"), "a rule of the player's that sets nothing counts");
+        rig.S.MonsterRules[1].PicksOnly = true;
+        Check.False(rig.Holds(C.MonsterPriorityCountWithinDistance, "1,500"), "a rule made for a pick counts nothing");
         rig.S.MonsterRules.RemoveAt(1);
         Check.False(rig.Holds(C.MonsterPriorityCountWithinDistance, "1,500"), "only Default in the list: nothing is priority");
+        // A rule with no name (an expression-only rule) names no monster, a blank one included.
+        rig.S.MonsterRules.Add(new MonsterRule { Name = "", MatchExpression = "true" });
+        rig.S.MonsterRules.Add(new MonsterRule { Name = " ", MatchExpression = "true" });
+        Check.False(rig.Holds(C.MonsterPriorityCountWithinDistance, "1,500"), "rules with an empty or blank name count nothing");
 
         var noCache = new Rig(host, Player);
         Check.True(noCache.Holds(C.NoMonstersWithinDistance, "50"), "no cache: no monsters");
@@ -925,7 +936,7 @@ internal static class MetaTests
         Check.Eq(reversed.S.ActiveNavIndex, 2, "index mirrored");
     }
 
-    // 2026-12-01 command audit (every command a meta sends must work, or metas break): commands taken
+    // 2026-12-01 command audit (Tom: "It should handle all the commands... or metas break"): commands taken
     // but done wrong. reverseroute flipped on every call whatever its true/false; addnavjump wasn't known;
     // SwitchWandToDebuff switched dispel items on.
     private static void VtCommandAudit()
@@ -1155,6 +1166,20 @@ internal static class MetaTests
         RunAction(rig, A.EmbeddedNavRoute, "Patrol");
         Check.Eq(rig.Ra.Count, 0, "an embedded route named Patrol is used instead");
         Check.Eq(rig.S.CurrentNavPath, "<embedded:Patrol>", "...and loaded");
+
+        // "Camp": Camp (hold a free spot in this dungeon), as /ra camp on; a real route called Camp wins.
+        rig.Ra.Clear();
+        rig.S.CurrentRoute = new NavRouteParser();
+        RunAction(rig, A.EmbeddedNavRoute, "Camp");
+        Check.Eq(string.Join("|", rig.Ra), "/ra camp on", "Camp starts Camp");
+        Check.Eq(rig.S.CurrentRoute.Points.Count, 0, "...and loads no route itself");
+        rig.Ra.Clear();
+        RunAction(rig, A.EmbeddedNavRoute, " camp ");
+        Check.Eq(rig.Ra.Count, 1, "Camp: any case, spaces trimmed");
+        rig.Ra.Clear();
+        rig.S.EmbeddedNavs["Camp"] = once;
+        RunAction(rig, A.EmbeddedNavRoute, "Camp");
+        Check.Eq(rig.Ra.Count, 0, "an embedded route named Camp is used instead");
     }
 
     // The CQ meta family on DreamWeave (C:\Games\metaf\CQHunt~0.af, decompiled by metaf): VTank's

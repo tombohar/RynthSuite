@@ -26,7 +26,7 @@ namespace RynthSort.Tests
             SortController c = Controller(auto: false);
             if (!rules) c.Data.Rules.Clear();
             Ticks(c, world, 0, 1000);
-            var panel = new SortPanel(c, () => { }) { Character = () => "Tester", Now = () => c.Clock };
+            var panel = new SortPanel(c, () => { }) { Character = () => "Drakkon", Now = () => c.Clock };
             var host = new UiHost();
             UiWindow w = host.Add(new UiWindow("RynthSort/Main", "RynthSort") { Visible = true });
             return (c, panel, host, w, world);
@@ -292,7 +292,7 @@ namespace RynthSort.Tests
             for (int i = 0; i < SortStore.MaxRules; i++)
                 c.Data.Rules.Add(SortRule.For(1 + i % 8, new[] { ObjectClasses.Choices[i % ObjectClasses.Choices.Length] }, "x" + i));
             Ticks(c, world, 0, 1000);
-            var panel = new SortPanel(c, () => { }) { Character = () => "Tester", Icons = () => true, CanSelect = () => true };
+            var panel = new SortPanel(c, () => { }) { Character = () => "Drakkon", Icons = () => true, CanSelect = () => true };
             var host = new UiHost();
             UiWindow w = host.Add(new UiWindow("RynthSort/Main", "RynthSort") { Visible = true });
             foreach (int level in new[] { 2, 3 })

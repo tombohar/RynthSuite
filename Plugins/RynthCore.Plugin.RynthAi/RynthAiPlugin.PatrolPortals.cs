@@ -130,12 +130,7 @@ public sealed partial class RynthAiPlugin
         if (dx * dx + dy * dy > PatrolPortalGoneMeters * PatrolPortalGoneMeters) return false;
         if (pc == s.Cell) return true;
         Dictionary<uint, DungeonNavNode>? graph;
-        try
-        {
-            var map = DungeonMapOverride?.Invoke(landblock);
-            var cellDat = DungeonMapOverride == null ? _raycast?.GeometryLoader.CellDat : null;
-            graph = map?.Graph ?? (cellDat is { IsLoaded: true } ? DungeonPathfinder.GetGraph(landblock, cellDat) : null);
-        }
+        try { graph = DunHuntGraph(landblock, out _); }
         catch { return false; }
         return graph != null && graph.TryGetValue(pc, out var n) && n.Visible != null && Array.IndexOf(n.Visible, s.Cell) >= 0;
     }

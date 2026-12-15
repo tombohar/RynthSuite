@@ -21,8 +21,8 @@ public sealed partial class RynthAiPlugin
     private const double NavPanelNearbyYd = 150;
     private const int NavPanelNearbyMax = 8;
 
-    /// <summary>The Hunt tab: off in the public release builds, which leave the hunt out of their panels (on in PC builds).</summary>
-    private static readonly bool NavPanelHuntTab = false;
+    /// <summary>The Hunt tab: on in PC builds. The public release builds leave the hunt out of their panels.</summary>
+    private static readonly bool NavPanelHuntTab = true;
 
     private void FillNavPanelState(NavBridgePayload p)
     {
@@ -33,8 +33,9 @@ public sealed partial class RynthAiPlugin
         // What moves the character now. The hunt and the patrol each lay their own route, so they win
         // over "route"; Follow overrides the route while it is on.
         bool macro = s.IsMacroRunning;
-        if (HuntActive) p.Mode = "hunt";
-        else if (_dunPatrolActive && macro && s.EnableNavigation) p.Mode = "patrol";
+        bool monsterPatrol = MonsterPatrolActive;   // Patrol Follows Monsters: the hunt's rounds, shown as the patrol
+        if (HuntActive && !monsterPatrol) p.Mode = "hunt";
+        else if ((monsterPatrol || _dunPatrolActive) && macro && s.EnableNavigation) p.Mode = "patrol";
         else if (s.FollowMode && macro) p.Mode = "follow";
         else if (macro && s.EnableNavigation && s.CurrentRoute.Points.Count > 0) p.Mode = "route";
 
@@ -83,13 +84,13 @@ public sealed partial class RynthAiPlugin
             p.InDungeon = InDungeon(cell);
             if (p.InDungeon) p.PlaceName = $"dungeon 0x{cell >> 16:X4}";
         }
-        p.PatrolOn = _dunPatrolActive;
+        p.PatrolOn = _dunPatrolActive || monsterPatrol;
 
         // Hunt (outdoors, or the dungeon hunt in a dungeon).
         p.HuntAvailable = NavPanelHuntTab;
         if (NavPanelHuntTab)
         {
-            p.HuntOn = HuntActive;
+            p.HuntOn = HuntActive && !monsterPatrol;
             p.HuntKeepAfterDeath = s.KeepHuntingAfterDeath;
             if (_hunt.Active)
             {
@@ -100,6 +101,7 @@ public sealed partial class RynthAiPlugin
                     p.HuntTargetDist = YardsTo(me, _hunt.TargetId);
                 }
             }
+            else if (_dunHunt.Active) p.HuntNote = _dunHunt.Note ?? string.Empty;
         }
     }
 

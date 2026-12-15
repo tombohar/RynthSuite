@@ -93,8 +93,9 @@ internal sealed class CharacterSnapshot
     /// <summary>Server + character, the identity readers merge on (names are unique per server).</summary>
     public string Key => MakeKey(Server, Character);
 
+    /// <summary>The server by its compact key, so one server saved under two spellings ("Infinite Leaftide", "InfiniteLeaftide") is one character.</summary>
     public static string MakeKey(string server, string character) =>
-        (server ?? string.Empty).Trim().ToLowerInvariant() + "\u001f" + (character ?? string.Empty).Trim().ToLowerInvariant();
+        RynthCore.Plugin.Shared.ServerNameKey.Compact(server) + "\u001f" + (character ?? string.Empty).Trim().ToLowerInvariant();
 
     /// <summary>The newest time anything in this snapshot was seen.</summary>
     public DateTime NewestUtc

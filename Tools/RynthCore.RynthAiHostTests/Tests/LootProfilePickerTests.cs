@@ -127,9 +127,9 @@ internal static class LootProfilePickerTests
         dash.SelectLootProfileByName("Beta.utl");
         Check.Eq(s.LootProfileIdx, 1, "Beta is entry 1");
 
-        Touch(loot, "Alpha.utl", "Gamma.json");
+        Touch(loot, "Alpha.utl", "Camp.json");
         Relist(dash);   // TickNavFolder does this within 3 s of the folder changing
-        Check.Eq(string.Join("|", dash.LootProfileNames()), "None|Alpha.utl|Beta.utl|Gamma.json", "the new files are listed");
+        Check.Eq(string.Join("|", dash.LootProfileNames()), "None|Alpha.utl|Beta.utl|Camp.json", "the new files are listed");
         Check.Eq(s.LootProfileIdx, 2, "the selection follows Beta to its new place");
 
         File.Delete(Path.Combine(loot, "Beta.utl"));

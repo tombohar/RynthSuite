@@ -99,11 +99,11 @@ internal static class SectionsManifest
     public const string ActiveGearTitle = RynthAiPlugin.ActiveGearTitle, ActiveGearSurface = RynthAiPlugin.ActiveGearSurface;
 
     /// <summary>
-    /// The Find a Feature window (RynthAiPlugin.FeatureSearch.cs, 2026-11-13): searches the feature catalog
-    /// (Docs/features/*.json), drawn by RynthAi in the engine's frame (plugin API v89). No bar button (the
-    /// bar is full): the dashboard's options menu (Find a feature) and /ra find open it.
+    /// The Command Buttons window (RynthAiPlugin.CommandButtons.cs, 2026-11-26): buttons that each send one
+    /// chat line, per character, server and for all, drawn by RynthAi in the engine's frame (plugin API v89).
+    /// No bar button (the bar is full): the dashboard's options menu (Command buttons) and /ra buttons open it.
     /// </summary>
-    public const string FeatureSearchTitle = RynthAiPlugin.FeatureSearchTitle, FeatureSearchSurface = RynthAiPlugin.FeatureSearchSurface;
+    public const string CommandButtonsTitle = RynthAiPlugin.CommandButtonsTitle, CommandButtonsSurface = RynthAiPlugin.CommandButtonsSurface;
 
     /// <summary>
     /// The ACMAPS Maps window (RynthAiPlugin.AcMaps.cs, 2026-11-26): the player's own ACMAPS map of the dungeon
@@ -113,12 +113,11 @@ internal static class SectionsManifest
     public const string AcMapsTitle = RynthAiPlugin.AcMapsTitle, AcMapsSurface = RynthAiPlugin.AcMapsSurface;
 
     /// <summary>
-    /// The Command Buttons window (RynthAiPlugin.CommandButtons.cs, 2026-11-26): buttons that each send one
-    /// chat line, per character, server and for all, drawn by RynthAi in the engine's frame (plugin API v89).
-    /// No bar button (the bar is full): the dashboard's options menu (Command buttons), /ra buttons and Find
-    /// a Feature open it.
+    /// The Auto Content window (RynthAiPlugin.AutoContent.cs, 2026-12-08): Patrol and Hunt, a tab each, drawn
+    /// by RynthAi in the engine's frame (plugin API v89). No bar button: right-click the dashboard's Patrol or
+    /// Hunt, and /ra autocontent open it.
     /// </summary>
-    public const string CommandButtonsTitle = RynthAiPlugin.CommandButtonsTitle, CommandButtonsSurface = RynthAiPlugin.CommandButtonsSurface;
+    public const string AutoContentTitle = RynthAiPlugin.AutoContentTitle, AutoContentSurface = RynthAiPlugin.AutoContentSurface;
 
     /// <summary>
     /// The Trade Shop window (RynthAiPlugin.TradeShop.cs, 2026-11-24): the shop's switch, the sale waiting for
@@ -163,20 +162,19 @@ internal static class SectionsManifest
     /// The manifest JSON for <paramref name="views"/> (UTF-8 text, schema version 1), with the dashboard
     /// window when <paramref name="dashboard"/>, the Monster Stats window when <paramref name="monsterStats"/>,
     /// the Timed Commands window when <paramref name="timedCommands"/>, the Active Gear window when
-    /// <paramref name="activeGear"/>, the Find a Feature window when <paramref name="featureSearch"/>, the ACMAPS
-    /// Maps window when <paramref name="acMaps"/>, the Command Buttons window when <paramref name="commandButtons"/>
-    /// and the Trade Shop window when <paramref name="tradeShop"/>.
+    /// <paramref name="activeGear"/>, the Command Buttons window when <paramref name="commandButtons"/> and the ACMAPS
+    /// Maps window when <paramref name="acMaps"/>.
     /// </summary>
     public static string Build(IReadOnlyList<View> views, IReadOnlyList<Section> sections, bool dashboard = false, bool monsterStats = false,
-        bool timedCommands = false, bool activeGear = false, bool featureSearch = false, bool acMaps = false,
-        bool commandButtons = false, bool tradeShop = false, bool dayNight = false, bool editors = false)
+        bool timedCommands = false, bool activeGear = false, bool commandButtons = false, bool acMaps = false, bool tradeShop = false, bool dayNight = false,
+        bool autoContent = false, bool editors = false)
     {
         using var stream = new MemoryStream(4096);
         using (var w = new Utf8JsonWriter(stream))
         {
             w.WriteStartObject();
             w.WriteNumber("version", 1);
-            bool windows = dashboard || monsterStats || timedCommands || activeGear || featureSearch || acMaps || commandButtons || tradeShop || dayNight || editors;
+            bool windows = dashboard || monsterStats || timedCommands || activeGear || commandButtons || acMaps || tradeShop || dayNight || autoContent || editors;
             if (windows)
                 w.WriteStartArray("windows");
             if (dashboard)
@@ -242,17 +240,17 @@ internal static class SectionsManifest
                 w.WriteBoolean("edgeToEdge", true);
                 w.WriteEndObject();
             }
-            if (featureSearch)
+            if (commandButtons)
             {
                 w.WriteStartObject();
-                w.WriteString("id", "featuresearch");
-                w.WriteString("title", FeatureSearchTitle);
-                w.WriteString("surface", FeatureSearchSurface);
-                w.WriteString("icon", RynthCore.Plugin.Shared.RynthUi.RynthIcons.MagnifyingGlass);
-                w.WriteNumber("width", 560);
-                w.WriteNumber("height", 460);
-                w.WriteNumber("minWidth", 360);
-                w.WriteNumber("minHeight", 200);
+                w.WriteString("id", "commandbuttons");
+                w.WriteString("title", CommandButtonsTitle);
+                w.WriteString("surface", CommandButtonsSurface);
+                w.WriteString("icon", RynthCore.Plugin.Shared.RynthUi.RynthIcons.SquaresFour);
+                w.WriteNumber("width", 380);
+                w.WriteNumber("height", 180);
+                w.WriteNumber("minWidth", 140);
+                w.WriteNumber("minHeight", 80);
                 w.WriteBoolean("bar", false);
                 w.WriteBoolean("edgeToEdge", true);
                 w.WriteEndObject();
@@ -272,17 +270,17 @@ internal static class SectionsManifest
                 w.WriteBoolean("edgeToEdge", true);
                 w.WriteEndObject();
             }
-            if (commandButtons)
+            if (autoContent)
             {
                 w.WriteStartObject();
-                w.WriteString("id", "commandbuttons");
-                w.WriteString("title", CommandButtonsTitle);
-                w.WriteString("surface", CommandButtonsSurface);
-                w.WriteString("icon", RynthCore.Plugin.Shared.RynthUi.RynthIcons.SquaresFour);
-                w.WriteNumber("width", 380);
-                w.WriteNumber("height", 180);
-                w.WriteNumber("minWidth", 140);
-                w.WriteNumber("minHeight", 80);
+                w.WriteString("id", "autocontent");
+                w.WriteString("title", AutoContentTitle);
+                w.WriteString("surface", AutoContentSurface);
+                w.WriteString("icon", RynthCore.Plugin.Shared.RynthUi.RynthIcons.Footprints);
+                w.WriteNumber("width", 400);
+                w.WriteNumber("height", 520);
+                w.WriteNumber("minWidth", 300);
+                w.WriteNumber("minHeight", 220);
                 w.WriteBoolean("bar", false);
                 w.WriteBoolean("edgeToEdge", true);
                 w.WriteEndObject();

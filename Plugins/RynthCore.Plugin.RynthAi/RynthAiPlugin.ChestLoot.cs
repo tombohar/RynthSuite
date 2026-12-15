@@ -284,7 +284,7 @@ public sealed partial class RynthAiPlugin
 
         string chestName = _objectCache?[chestId]?.Name is { Length: > 0 } cn ? cn : "the chest";
         if (sayNothingMatched && NothingLootedLine(chestName, chest: true) is { } nothingLine)
-            ChatLine(nothingLine);
+            LootDetailLine(nothingLine);
         if (leaveOpen)
         {
             string done = why == "completed"

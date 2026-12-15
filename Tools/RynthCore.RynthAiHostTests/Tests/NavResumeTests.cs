@@ -38,6 +38,8 @@ internal static class NavResumeTests
         r.Add("nav resume: a rule that first fires after the start loads its route fresh", FirstFireAfterStartIsFresh);
         r.Add("nav resume: a replayed /vt nav load or /ra nav load of the running .nav keeps its place; a replayed /ra nav restart is skipped", ChatNavLoadKept);
         r.Add("nav resume: /ra nav restart runs the route from the top; the player's Nav switch re-runs a finished Once route", RestartCommand);
+        r.Add("nav resume: indoors the closest waypoint counts height (a route's point on the floor below isn't the one joined); outdoors on the flat", ClosestWaypointByHeight);
+        r.Add("nav resume: Thread 0x039B on the real dats - a route loaded on the walkway is joined at the nearest waypoint in sight, not the one under the walkway (if the dats are here)", ClosestWaypointInSight039B);
     }
 
     // ── Rig ───────────────────────────────────────────────────────────────────
@@ -326,6 +328,86 @@ internal static class NavResumeTests
         restarter.S.ForceStateReset = true;
         restarter.Tick();
         Check.Eq(restarter.Ra.Count, 2, "a real state entry runs it again");
+    }
+
+    // ── The closest waypoint, by height indoors ──────────────────────────────
+
+    // 2026-12-12, Thread 0x039B: a Linear route from the arrival on the walkway (z 6) down to the floors below. Loaded
+    // at the arrival, it was joined at [72]: 0.9 m away on the flat, 18 m below the walkway. The walk to [74] ran into
+    // the walkway's edge; the stuck detour went over the walkway's pits.
+    private static void ClosestWaypointByHeight()
+    {
+        static NavPoint P(double x, double y, double z) => new()
+        {
+            Type = NavPointType.Point, NS = DungeonGeometry.WorldToNav(29760 + y), EW = DungeonGeometry.WorldToNav(576 + x), Z = z / 240.0,
+        };
+        var route = new NavRouteParser { RouteType = RT.Linear };
+        route.Points.Add(P(36.9, -39.9, 6));     // [0] the arrival, on the walkway
+        route.Points.Add(P(42.1, -40.0, 6));
+        route.Points.Add(P(29.1, -38.8, -12));   // [2] the floor below
+        route.Points.Add(P(26.8, -40.2, -12));   // [3] 0.9 m from where the character stands, 18 m down
+        route.Points.Add(P(23.9, -40.4, -12));
+        double ns = DungeonGeometry.WorldToNav(29760 - 40.5), ew = DungeonGeometry.WorldToNav(576 + 26.0), navZ = 6.0 / 240.0;
+        int flat = NavCoordinateHelper.NearestWaypoint(route, ns, ew, navZ, 0);
+        int indoors = NavCoordinateHelper.NearestWaypoint(route, ns, ew, navZ, NavCoordinateHelper.IndoorHeightWeight);
+        Check.Eq(flat, 3, "on the flat: the point on the floor below (as it was)");
+        Check.Eq(indoors, 0, "indoors: the arrival on the walkway, 11 m off on the same floor");
+        // Standing on the floor below, the same spot joins it there.
+        Check.Eq(NavCoordinateHelper.NearestWaypoint(route, ns, ew, -12.0 / 240.0, NavCoordinateHelper.IndoorHeightWeight), 3, "from the floor below: its own point");
+    }
+
+    // The same on the dungeon map: the nearest waypoint the character can walk to in sight (no wall, on the floor all the
+    // way, nothing placed between: NavRecoveryPlanner.WalkInSightOn). The route's points round where it stuck: the
+    // walkway from the arrival (z 6) and the floor under it (z -12).
+    private static void ClosestWaypointInSight039B()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new RynthCore.Plugin.RynthAi.Raycasting.GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        try
+        {
+            const uint lb = 0x039B;
+            const double ox = 3 * 192.0, oy = 0x9B * 192.0;
+            DungeonPathfinder.InvalidateCache();
+            var geo = DungeonPathfinder.GetGeometry(lb, loader.CellDat, loader.DungeonLOS)!;
+            Check.NotNull(geo, "geometry");
+            static NavPoint P(double x, double y, double z) => new()
+            {
+                Type = NavPointType.Point, NS = DungeonGeometry.WorldToNav(oy + y), EW = DungeonGeometry.WorldToNav(ox + x), Z = z / 240.0,
+            };
+            var route = new NavRouteParser { RouteType = RT.Linear };
+            foreach (var (x, y, z) in new[]
+            {
+                (36.9, -39.9, 6.0), (42.1, -40.0, 6.0), (50.1, -40.0, 6.0), (50.2, -33.7, 6.0),                        // [0]..[3] the walkway
+                (40.1, -27.6, -12.0), (37.6, -30.0, -12.0), (34.7, -30.3, -12.0), (31.2, -30.4, -12.0),                // [4].. the floor below
+                (29.5, -33.2, -12.0), (29.8, -36.5, -12.0), (29.1, -38.8, -12.0), (26.8, -40.2, -12.0),                //   [11]: 0.9 m on the flat
+                (23.9, -40.4, -12.0), (17.3, -40.4, -12.0), (13.0, -40.1, -12.0),
+            })
+                route.Points.Add(P(x, y, z));
+
+            double ns = DungeonGeometry.WorldToNav(oy - 40.5), ew = DungeonGeometry.WorldToNav(ox + 26.0);
+            foreach (double z in new[] { 6.0, -12.0 })
+            {
+                double pz = z;
+                int best = NavCoordinateHelper.NearestWaypoint(route, ns, ew, z / 240.0, 0,
+                    pt => NavRecoveryPlanner.WalkInSightOn(geo, ns, ew, pz, pt), out int nearest, out bool? sight);
+                Console.WriteLine($"    from z {z}: nearest on the flat [{nearest}], joined [{best}] (in sight: {sight})");
+                Check.Eq(nearest, 11, $"from z {z}: on the flat, the point 0.9 m off under the walkway");
+                double bz = route.Points[best].Z * 240.0;
+                if (z > 0)
+                {
+                    Check.Eq(sight, (bool?)true, "from the walkway: a waypoint in sight");
+                    Check.True(bz > 0, $"from the walkway: joined on the walkway (z {bz:F0})");
+                }
+                else Check.Eq(best, 11, "from the floor below: its own nearest point, in sight");
+            }
+        }
+        finally
+        {
+            loader.Dispose();
+            DungeonPathfinder.InvalidateCache();
+        }
     }
 
     // ── /ra nav restart and the player's Nav switch ───────────────────────────

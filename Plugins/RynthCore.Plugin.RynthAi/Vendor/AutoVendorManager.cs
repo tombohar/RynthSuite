@@ -255,7 +255,7 @@ internal sealed class AutoVendorManager
         {
             _openVendorId = 0;
             _openVendorProfilePath = null;
-            Chat($"Vendor closed: {VendorName(vendorId)}");
+            Note($"Vendor closed: {VendorName(vendorId)}");
             _cart.ClearBuy();
             _cart.ClearSell();
         }
@@ -281,7 +281,7 @@ internal sealed class AutoVendorManager
         }
         else
         {
-            Chat($"Vendor open: {name}");
+            Note($"Vendor open: {name}");
         }
     }
 
@@ -539,12 +539,25 @@ internal sealed class AutoVendorManager
         _bailAt = Now();
         _nextActionAt = 0;
         _host.Log($"[RynthAi] AutoVendor: {_vendorName} [0x{merchantId:X8}] profile '{path}' ({_profile.Rules.Count} rules)");
-        if (_settings.AutoVendorEnableSelling && TryGetVendor(out VendorView zv, out _) && zv.Id == merchantId && SellsForNothing(zv))
+        if (TryGetVendor(out VendorView zv, out _) && zv.Id == merchantId)
         {
-            string why = $"{_vendorName} pays nothing for items (buy rate 0): nothing is sold to it with default.utl. " +
-                         $"To hand it items anyway (a storage vault), give it its own profile, {_vendorName}.utl.";
-            Tool(why);
-            _host.Log($"[RynthAi] AutoVendor: {why}");
+            bool noSell = _settings.AutoVendorEnableSelling && SellsForNothing(zv);
+            bool noBuy = _settings.AutoVendorEnableBuying && TakesForNothing(zv);
+            string? why = noSell && noBuy
+                ? $"{_vendorName} pays nothing for items and charges nothing (buy and sell rate 0): nothing is sold to it or bought from it with default.utl. " +
+                  $"To use it as a storage vault, give it its own profile, {_vendorName}.utl."
+                : noSell
+                ? $"{_vendorName} pays nothing for items (buy rate 0): nothing is sold to it with default.utl. " +
+                  $"To hand it items anyway (a storage vault), give it its own profile, {_vendorName}.utl."
+                : noBuy
+                ? $"{_vendorName} charges nothing for items (sell rate 0): nothing is bought from it with default.utl. " +
+                  $"To take items from it anyway (a storage vault), give it its own profile, {_vendorName}.utl."
+                : null;
+            if (why != null)
+            {
+                Tool(why);
+                _host.Log($"[RynthAi] AutoVendor: {why}");
+            }
         }
 
         BuildIdQueue();
@@ -600,7 +613,7 @@ internal sealed class AutoVendorManager
             _idQueue.Add(id);
         }
         if (_idQueue.Count > 0)
-            Tool($"identifying {_idQueue.Count} item(s)...");
+            Step($"identifying {_idQueue.Count} item(s)...");
     }
 
     private void TickIdentify(long now)
@@ -781,7 +794,7 @@ internal sealed class AutoVendorManager
             TradeFailed(isBuy: true, TradeMessage(), now);
             return;
         }
-        Tool(string.Format(CultureInfo.InvariantCulture, "buying {0} (~{1:n0} {2})", sb, plan.Total, v.UsesAltCurrency ? "currency" : "pyreals"));
+        Step(string.Format(CultureInfo.InvariantCulture, "buying {0} (~{1:n0} {2})", sb, plan.Total, v.UsesAltCurrency ? "currency" : "pyreals"));
         _requestId = id;
         _tradeIsBuy = true;
         _tradeSentAt = now;
@@ -804,7 +817,7 @@ internal sealed class AutoVendorManager
             TradeFailed(isBuy: false, TradeMessage(), now);
             return;
         }
-        Tool(string.Format(CultureInfo.InvariantCulture, "selling {0} item(s) (~{1:n0} pyreals)", ids.Count, plan.Total));
+        Step(string.Format(CultureInfo.InvariantCulture, "selling {0} item(s) (~{1:n0} pyreals)", ids.Count, plan.Total));
         _requestId = id;
         _tradeIsBuy = false;
         _tradeSentAt = now;
@@ -967,7 +980,7 @@ internal sealed class AutoVendorManager
             TradeFailed(isBuy: false, $"could not split {item.Name}", now);
             return;
         }
-        Tool($"splitting {amount} off {item.Name} ({why})");
+        Step($"splitting {amount} off {item.Name} ({why})");
         _bailAt = now;
         _phase = Phase.WaitSplit;
     }
@@ -1068,7 +1081,7 @@ internal sealed class AutoVendorManager
             TidyFailed($"could not merge {source.Name}");
             return;
         }
-        Tool($"merging {source.Name} stacks ({why})");
+        Step($"merging {source.Name} stacks ({why})");
         _splitDeadline = now + SplitWaitMs;
         _nextPollAt = now + PollMs;
         _bailAt = now;
@@ -1111,7 +1124,7 @@ internal sealed class AutoVendorManager
 
     private List<BuyWant> CollectWants(VendorView v, List<WorldObject> inv, VTankLootContext ctx)
     {
-        if (!_settings.AutoVendorEnableBuying || _profile == null)
+        if (!_settings.AutoVendorEnableBuying || _profile == null || TakesForNothing(v))
             return new List<BuyWant>();
         var judged = new List<(Listing, BuyDecision)>();
         foreach (Listing l in Listings(v))
@@ -1207,7 +1220,7 @@ internal sealed class AutoVendorManager
 
             ItemFacts f = InventoryFacts(wo, safety.Appraised);
             ProfileVerdict verdict = AutoVendorRules.Decide(_profile.Rules, Judge(EvalObject(wo), f, ctx));
-            SellDecision sd = AutoVendorRules.JudgeSell(verdict);
+            SellDecision sd = AutoVendorRules.JudgeSell(verdict, wo.ObjectClass == AcObjectClass.Salvage);
 
             if (unsafeWhy != null)
             {
@@ -1307,7 +1320,10 @@ internal sealed class AutoVendorManager
         var wants = CollectWants(v, inv, ctx);
         foreach (var w in wants)
             Chat($"  {AutoVendorPlanner.CategoryName(w.Item.ItemType)} -> {w.Item.Name} * {(w.Amount == int.MaxValue ? "max" : w.Amount.ToString("n0", CultureInfo.InvariantCulture))} - {w.RuleName}");
-        if (wants.Count == 0) Chat("  (Nothing)");
+        if (wants.Count == 0)
+            Chat(_settings.AutoVendorEnableBuying && TakesForNothing(v)
+                ? $"  (Nothing - {_vendorName} charges nothing (sell rate 0) and the profile is default.utl)"
+                : "  (Nothing)");
 
         Chat("Sell Items:");
         var held = new List<string>();
@@ -1425,11 +1441,19 @@ internal sealed class AutoVendorManager
     /// sold to it. Since the engine trades with zero-rate vendors (a free storage vault), a
     /// default.utl's Sell rules, written to turn loot into pyreals, would otherwise hand every
     /// matching item to such a vendor for nothing (on stock ACE for 1 pyreal a stack). A vault the
-    /// player means to fill gets its own profile, which sells (deposits) as written. Buying is not
-    /// changed: a vendor that charges 0 already ends the session at its first buy ("No vendor price
-    /// found").
+    /// player means to fill gets its own profile, which sells (deposits) as written. Buying from a
+    /// vendor that charges nothing: <see cref="TakesForNothing"/>.
     /// </summary>
     private bool SellsForNothing(VendorView v) => v.BuyRate == 0f && !_profileIsVendors;
+
+    /// <summary>
+    /// A vendor that charges nothing (sell rate 0, a free storage vendor), met with default.utl: nothing
+    /// is bought (taken out of it). Its prices are 0, which the planner takes as real since 2026-11-29,
+    /// so default.utl's Keep rules, written for shops, would otherwise empty a storage vendor of every
+    /// match on each visit. The vendor's own profile (or one named on /ub autovendor) buys as written.
+    /// Before, any Keep match there ended the session ("No vendor price found").
+    /// </summary>
+    private bool TakesForNothing(VendorView v) => AutoVendorPlanner.ChargesNothing(v) && !_profileIsVendors;
 
     // PublicWeenieDesc._bitfield BF_VENDOR (retail's ObjectDescriptionFlag.Vendor, which ACE sets too).
     private const uint BfVendor = 0x00000200;
@@ -2028,6 +2052,9 @@ internal sealed class AutoVendorManager
 
     private void Chat(string msg) => _host.WriteToChat($"[RynthAi] {msg}", 1);
     private void Tool(string msg) => _host.WriteToChat($"[RynthAi] AutoVendor: {msg}", 1);
+    // Progress notes (Settings > General > Chat Messages).
+    private void Note(string msg) => RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi] {msg}", 1);
+    private void Step(string msg) => RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi] AutoVendor: {msg}", 1);
     private void Error(string msg) => _host.WriteToChat($"[RynthAi] AutoVendor: {msg}", 2);
 
     /// <summary>The plugin's command replies (CommandReply.cs): a /ub vendor command answers by them.</summary>

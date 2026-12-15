@@ -70,6 +70,7 @@ internal static class WeaponTests
         r.Add("tester's case: Dragon's Isle, an unlisted fire wand and Blades", TesterDragonsIsle);
         r.Add("weapon choice: combat's rule is the most specific name (root-name rule vs one kind's), whatever the order", CombatRuleMostSpecific);
         r.Add("weapon choice: the monster's own rule element beats the DEFAULT weapon; the Default row's doesn't", OwnElementBeatsDefaultWeapon);
+        r.Add("weapon choice: an element inherited from a name rule beats the DEFAULT weapon; one inherited from DEFAULT doesn't", InheritedElementVsDefaultWeapon);
         r.Add("slayer must match element: off, any slayer first; on, the element's slayer, else the element's weapon", SlayerMatchesElementChoice);
         r.Add("slayer must match element: Auto uses the weakest element a weapon has; no weapon of it, the best slayer", SlayerMatchesElementAuto);
         r.Add("slayer must match element: its slayer pick goes past the swap cap (ForThisMonster); off, it doesn't", SlayerMatchesElementPastCap);
@@ -489,6 +490,10 @@ internal static class WeaponTests
 
     // ── Root-name rules, own element vs DEFAULT weapon, Slayer Must Match Element (2026-12-08) ──
 
+    /// <summary>The rule combat applies to a monster (GetRuleForTarget: its covering rule, else DEFAULT).</summary>
+    private static MonsterRule? RuleFor(Rig rig, WorldObject target) =>
+        rig.C.OwnRuleFor(target, target.Name) ?? rig.S.MonsterRules.Find(m => m.Name == "Default");
+
     private static void CombatRuleMostSpecific()
     {
         var rig = new Rig(1535, "Gloom Shadow Bowyer");
@@ -497,22 +502,22 @@ internal static class WeaponTests
         var kind = new MonsterRule { Name = "Gloom Shadow Bowyer", DamageType = "Cold" };
         rig.S.MonsterRules.Add(root);
         rig.S.MonsterRules.Add(kind);
-        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(rig.Target), kind), "root rule listed first: the kind's own rule");
+        Check.True(ReferenceEquals(RuleFor(rig, rig.Target), kind), "root rule listed first: the kind's own rule");
         var other = new WorldObject(unchecked((int)Monster) + 1, "Gloom Shadow Battlemage", AcObjectClass.Monster);
-        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(other), root), "another kind: the root rule");
+        Check.True(ReferenceEquals(RuleFor(rig, other), root), "another kind: the root rule");
 
         // The Damage panel inserts a monster's own rule right after Default: the order flips.
         rig.S.MonsterRules.Remove(kind);
         rig.S.MonsterRules.Insert(1, kind);
-        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(rig.Target), kind), "the kind's rule listed first: still its own");
-        Check.True(ReferenceEquals(rig.C.GetRuleForTarget(other), root), "and the root rule still covers the rest");
+        Check.True(ReferenceEquals(RuleFor(rig, rig.Target), kind), "the kind's rule listed first: still its own");
+        Check.True(ReferenceEquals(RuleFor(rig, other), root), "and the root rule still covers the rest");
         var none = new WorldObject(unchecked((int)Monster) + 2, "Drudge Skulker", AcObjectClass.Monster);
-        Check.Eq(rig.C.GetRuleForTarget(none)?.Name, "Default", "no name matches: the Default row");
+        Check.Eq(RuleFor(rig, none)?.Name, "Default", "no name matches: the Default row");
 
         // The rule's element reaches the weapon choice: the root rule's Fire for the Battlemage.
         rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
         FakeHost.Wcids[Monster + 1] = 1536;
-        Check.Eq(unchecked((uint)rig.C.PlanFor(other, rig.C.GetRuleForTarget(other)).WeaponId), FireWand, "the root rule's Fire picks the fire wand");
+        Check.Eq(unchecked((uint)rig.C.PlanFor(other, RuleFor(rig, other)).WeaponId), FireWand, "the root rule's Fire picks the fire wand");
     }
 
     private static void OwnElementBeatsDefaultWeapon()
@@ -528,6 +533,7 @@ internal static class WeaponTests
         Check.Eq(own.WeaponId, 2, "the monster's own rule of Cold: the Cold wand, not the DEFAULT weapon");
         Check.Eq(own.Source, "Monsters rule Cold", "source");
         Check.True(own.ForThisMonster, "the monster's own pick");
+        Check.Eq(own.Basis, WeaponBasis.RuleElement, "basis: the rule's element");
 
         var noneOfIt = WeaponPlanner.Choose(list, "Acid", weak, All, fixedWeaponId: 1, fixedSource: "Damage tab default",
             fixedIsDefault: true, ruleIsOwn: true);
@@ -557,6 +563,42 @@ internal static class WeaponTests
         rig.Store.SetDefaultWeapon(0);
     }
 
+    // PC rules inherit field by field (MonsterRuleFields): the kind's rule may not set the damage type
+    // itself. One it takes from a name rule covering it is still that rule's choice for the monster;
+    // one it only takes from the DEFAULT row is every monster's, and the DEFAULT weapon stays.
+    private static void InheritedElementVsDefaultWeapon()
+    {
+        var rig = new Rig(1535, "Gloom Shadow Bowyer");
+        rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+        rig.S.EnsureDefaultRule();
+        var defRow = rig.S.MonsterRules[0];
+        var kind = new MonsterRule { Name = "Gloom Shadow Bowyer", Priority = 3, Set = new List<string> { "Priority" } };
+        rig.S.MonsterRules.Add(kind);
+        rig.Store.SetDefaultWeapon(ListedWand);
+        try
+        {
+            defRow.DamageType = "Fire";
+            var rule = RuleFor(rig, rig.Target);
+            Check.Eq((rule?.Name, rule?.DamageType), ("Gloom Shadow Bowyer", "Fire"), "the kind's rule, its damage type from DEFAULT");
+            Check.Eq(unchecked((uint)rig.C.PlanFor(rig.Target, rule).WeaponId), ListedWand,
+                "a damage type only the DEFAULT row gives: the DEFAULT weapon");
+
+            defRow.DamageType = "Auto";
+            var root = new MonsterRule { Name = "Gloom Shadow", DamageType = "Fire", Set = new List<string> { "DamageType" } };
+            rig.S.MonsterRules.Add(root);
+            rule = RuleFor(rig, rig.Target);
+            Check.Eq((rule?.Name, rule?.DamageType), ("Gloom Shadow Bowyer", "Fire"), "the kind's rule, its damage type from the root rule");
+            var p = rig.C.PlanFor(rig.Target, rule);
+            Check.Eq(unchecked((uint)p.WeaponId), FireWand, "the root rule's Fire beats the DEFAULT weapon");
+            Check.True(p.ForThisMonster, "and is this monster's choice (past the swap cap)");
+        }
+        finally
+        {
+            defRow.DamageType = "Auto";
+            rig.Store.SetDefaultWeapon(0);
+        }
+    }
+
     private static void SlayerMatchesElementChoice()
     {
         var weak = Rank(("Fire", 1.4), ("Cold", 1.0), ("Lightning", 0.5));
@@ -567,19 +609,19 @@ internal static class WeaponTests
 
         var off = WeaponPlanner.Choose(list, "Fire", weak, All, creatureType: Olthoi);
         Check.Eq(off.WeaponId, 2, "off: the biggest slayer, though the rule says Fire");
-        Check.True(off.Slayer, "a slayer plan");
+        Check.Eq(off.Basis, WeaponBasis.Slayer, "a slayer plan");
         Check.False(off.ForThisMonster, "off: a slayer isn't the monster's own pick");
 
         var fire = WeaponPlanner.Choose(list, "Fire", weak, All, creatureType: Olthoi, slayerMatchesElement: true);
         Check.Eq(fire.WeaponId, 1, "on, rule Fire, no Fire slayer: the Fire wand");
         Check.Eq(fire.Source, "Monsters rule Fire", "source");
-        Check.False(fire.Slayer, "not a slayer");
+        Check.True(fire.Basis != WeaponBasis.Slayer, "not a slayer");
 
         var cold = WeaponPlanner.Choose(list, "Cold", weak, All, creatureType: Olthoi, slayerMatchesElement: true);
         Check.Eq(cold.WeaponId, 3, "on, rule Cold: the Cold slayer, over a bigger slayer of another element");
         Check.True(cold.Source.StartsWith("slayer"), "source: " + cold.Source);
         Check.Eq(cold.Element, "Cold", "casts Cold");
-        Check.True(cold.ForThisMonster && cold.Slayer, "on: the slayer is the monster's own pick");
+        Check.True(cold.ForThisMonster && cold.Basis == WeaponBasis.Slayer, "on: the slayer is the monster's own pick");
 
         var acid = WeaponPlanner.Choose(list, "Acid", weak, All, creatureType: Olthoi, slayerMatchesElement: true);
         Check.Eq(acid.WeaponId, 2, "on, rule Acid and no Acid weapon at all: the best slayer");
@@ -639,12 +681,12 @@ internal static class WeaponTests
         try
         {
             var off = rig.C.PlanFor(rig.Target, null);
-            Check.True(off.Slayer, "the Lightning wand is a slayer of this monster: " + off.Source);
+            Check.True(off.Basis == WeaponBasis.Slayer, "the Lightning wand is a slayer of this monster: " + off.Source);
             Check.False(off.ForThisMonster, "off: a slayer is capped like a weakness pick");
             rig.S.SlayerMatchesElement = true;
             rig.S.ItemRules = new List<ItemRule>(rig.S.ItemRules);   // a new list: the plan isn't reused
             var on = rig.C.PlanFor(rig.Target, null);
-            Check.True(on.Slayer && on.ForThisMonster, "on: the slayer goes past the swap cap for a new target: " + on.Source);
+            Check.True(on.Basis == WeaponBasis.Slayer && on.ForThisMonster, "on: the slayer goes past the swap cap for a new target: " + on.Source);
         }
         finally
         {
@@ -794,7 +836,8 @@ internal static class WeaponTests
         // Through CombatManager: the store's learned best (GetBestWeapon) doesn't beat a listed slayer.
         var rig = new Rig(990002, "Olthoi Learner");
         rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
-        for (int i = 0; i < 4; i++) rig.Store.RecordHit(FireWand, 990002, "Olthoi Learner", "Fire", 7, 300, false);
+        for (int i = 0; i < 4; i++) rig.Store.RecordFightTime(FireWand, 990002, "Olthoi Learner", 4, null);
+        for (int i = 0; i < 4; i++) rig.Store.RecordFightTime(ListedWand, 990002, "Olthoi Learner", 9, null);
         Check.Eq(rig.Store.GetBestWeapon(990002), FireWand, "the Damage tab learned the fire wand as best");
         rig.C.InHandOverride = () => unchecked((int)FireWand);
         FakeHost.Ints[(ListedWand, 166)] = Olthoi;
@@ -1214,14 +1257,9 @@ internal static class WeaponTests
         const uint Unknown = 0x6000006F;
         p = rig.C.PlanFor(rig.Target, Own(Unknown));
         Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "an unknown rule weapon is skipped: the weakness pick");
-        // R-20261130-200251-9dff: that used to be silent. Now the log says why, once.
-        int UnknownNotes() => FakeHost.Logs.Count(l => l.Contains($"0x{Unknown:X8}") && l.Contains("left out: the game doesn't know that item"));
-        Check.Eq(UnknownNotes(), 1, "the unknown rule weapon is logged, with why");
-        rig.C.PlanFor(rig.Target, Own(Unknown));
-        Check.Eq(UnknownNotes(), 1, "once");
         rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
 
-        // A rule weapon the server refused 'skill too low' lately sits out (said why); one already
+        // A rule weapon the server refused 'skill too low' lately sits out; one already
         // in hand stays the plan's weapon: it is wielded, so it can be (R-20261130-200251-9dff).
         var tooLow = (Dictionary<int, DateTime>)typeof(CombatManager)
             .GetField("_skillTooLowUntil", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rig.C)!;
@@ -1229,8 +1267,6 @@ internal static class WeaponTests
         rig.C.InHandOverride = () => unchecked((int)ListedWand);
         p = rig.C.PlanFor(rig.Target, Own(FireWand));
         Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "refused lately and not in hand: the weakness pick");
-        Check.True(FakeHost.Logs.Any(l => l.Contains("Monsters rule 'Ethereal' weapon") && l.Contains("left out: the server refused it lately")),
-            "the log says why: " + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains("left out")).Take(4)));
         rig.C.InHandOverride = () => unchecked((int)FireWand);
         p = rig.C.PlanFor(rig.Target, Own(FireWand));
         Check.Eq(unchecked((uint)p.WeaponId), FireWand, "already in hand: the rule's weapon stays");
@@ -1259,7 +1295,8 @@ internal static class WeaponTests
         var rig = new Rig(1535, "Ethereal Wisp");
         rig.Store.SetDefaultWeapon(FireWand);                  // picked on the Damage tab before the list edit
         rig.Store.SetManualWeapon(1535, FireWand);
-        for (int i = 0; i < 4; i++) rig.Store.RecordHit(FireWand, 1535, "Ethereal Wisp", "Slash", 7, 300, false);
+        for (int i = 0; i < 4; i++) rig.Store.RecordFightTime(FireWand, 1535, "Ethereal Wisp", 4, null);
+        for (int i = 0; i < 4; i++) rig.Store.RecordFightTime(ListedWand, 1535, "Ethereal Wisp", 9, null);
         Check.Eq(rig.Store.GetBestWeapon(1535), FireWand, "the Damage tab learned the fire wand as best");
         rig.C.InHandOverride = () => unchecked((int)FireWand);
 

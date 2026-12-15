@@ -16,7 +16,7 @@ namespace RynthCore.RynthAiHostTests.Tests;
 // 2026-11-26: Show Line of Sight (ShowLosLine, off by default; /ra losline [on|off]; Settings > Combat >
 // Line Of Sight). A line in the world from the character to the combat target in the colour of the
 // verdict the target scan's raycast gave it (no second raycast): green clear, red blocked with a
-// yellow marker where it hit, dashed green when clear without a geometry test. Why: a melee character
+// yellow marker where it hit, dashed green when clear without a geometry test. Why: Drakkon (melee)
 // at 0xB470 swung at monsters 4.3-4.7 m off behind a wall that the scan's raycast called clear.
 internal static class LosLineTests
 {
@@ -150,7 +150,7 @@ internal static class LosLineTests
         {
             FakeHost.Reset();
             FakeHost.Nav3DCalls = nav3D;
-            Place(Player, "Tester", Lb | 0x29, playerX, 100, 50, creature: false);
+            Place(Player, "Drakkon", Lb | 0x29, playerX, 100, 50, creature: false);
             FakeHost.PlayerPose = (Lb | 0x29, playerX, 100f, 50f);
         }
 

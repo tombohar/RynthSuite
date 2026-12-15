@@ -51,7 +51,7 @@ internal sealed class LuaScriptHost
     // which only a full collection frees. RynthLua used to make one per event handler call and
     // per hud pass, so a 194-line /myquests read cost each script with a chat handler ~200 MB and
     // a 20-per-second window 20 MB/s. The heap figure the memory guard reads then passed 800 MB
-    // and the guard stopped scripts that had done nothing wrong (2026-11-30).
+    // and the guard stopped scripts that had done nothing wrong (threads.lua, 2026-11-30 20:36).
     // Now a thread runs on a worker: a Lua loop that calls the function it is given, yields the
     // done token with the results, and waits for the next function. A worker whose function
     // ended normally goes back to a small pool; one that raised an error, or was aborted or

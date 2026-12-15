@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Offline checks for RynthQuest: who and where a guide step names, the run's steps (travel, pickups, dungeons,
+    people inside them, society quests, the hand-in), the broker messages with RynthOracle, /rq and the remote
+    actions, and the Quest Run window's display list through the engine's own parser (RynthCore
+    src/RynthCore.Engine/UI/ScriptWindows/DisplayListParser.cs, compiled in from the sibling RynthCore checkout).
+    Nothing native is loaded: no AC, no ImGui context. The quests are made up.
+    Run: dotnet run -c Release   (exit 0 = pass, 1 = fail)
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RootNamespace>RynthQuest.Tests</RootNamespace>
+    <NoWarn>$(NoWarn);CS0649;CS0169;CS0414;CS8618</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\RynthCore\src\RynthCore.PluginCore\RynthCore.PluginCore.csproj" />
+    <ProjectReference Include="..\..\..\RynthCore\src\RynthCore.PluginSdk\RynthCore.PluginSdk.csproj" />
+    <!-- The engine parser's whitelists use ImGui.NET's enums. -->
+    <PackageReference Include="ImGui.NET" Version="1.91.6.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthQuest\**\*.cs" Exclude="..\..\Plugins\RynthCore.Plugin.RynthQuest\obj\**;..\..\Plugins\RynthCore.Plugin.RynthQuest\bin\**" Link="RynthQuest\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\Plugins\Shared\QuestGuideData.cs" Link="RynthQuest\Shared\QuestGuideData.cs" />
+    <Compile Include="..\..\Plugins\Shared\QuestRunMessages.cs" Link="RynthQuest\Shared\QuestRunMessages.cs" />
+    <Compile Include="..\..\Plugins\Shared\CommandReply.cs" Link="RynthQuest\Shared\CommandReply.cs" />
+    <Compile Include="..\..\..\RynthCore\src\RynthCore.Engine\UI\ScriptWindows\DisplayListParser.cs" Link="Engine\DisplayListParser.cs" />
+  </ItemGroup>
+
+</Project>

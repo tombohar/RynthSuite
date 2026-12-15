@@ -92,6 +92,43 @@ internal sealed class ScriptHud
     public readonly Dictionary<uint, (string Text, bool Submitted)> Texts = new();
     /// <summary>CollapsingHeader / TreeNode open states the player set. Persistent (pruned to the keys a pass drew).</summary>
     public readonly Dictionary<uint, bool> OpenStates = new();
+    /// <summary>
+    /// Sortable tables' sorts as the engine last reported them (column * 4 + direction, -1 none), by
+    /// table key, and the tables whose sort changed since the script last read it (TableGetSortSpecs'
+    /// SpecsDirty). Persistent and not pruned: a table on a hidden tab keeps its sort.
+    /// </summary>
+    public readonly Dictionary<uint, int> TableSorts = new();
+    public readonly HashSet<uint> SortsDirty = new();
+    /// <summary>
+    /// Op level 4: items the engine last reported hovered (IsItemHovered; pruned to the keys a pass drew),
+    /// and the clicks it reported that no pass has taken yet (HudFormat.Item* bits; IsItemClicked).
+    /// </summary>
+    public readonly HashSet<uint> ItemHover = new();
+    public readonly Dictionary<uint, byte> ItemClicks = new();
+    /// <summary>The "IsItemHovered needs a widget with an ID" note was printed (once per hud).</summary>
+    public bool ItemStateWarned;
+    /// <summary>
+    /// Op level 4: popups the script opened or closed from code (OpenPopup / CloseCurrentPopup), by key.
+    /// A request rides on the popup's op until the engine reports the popup open (or closed).
+    /// </summary>
+    public readonly Dictionary<uint, PopupRequests> Popups = new();
+    /// <summary>
+    /// Op level 4, canvases with an id: clicks no pass has taken yet (canvas units, button), where the
+    /// mouse is over one (only for canvases the script asked GetCanvasHover about: CanvasHoverWanted).
+    /// </summary>
+    public readonly Dictionary<uint, Queue<(float X, float Y, int Button)>> CanvasClicks = new();
+    public readonly Dictionary<uint, (float X, float Y)> CanvasHover = new();
+    public readonly HashSet<uint> CanvasHoverWanted = new();
+    /// <summary>
+    /// Op level 5: payloads dropped on this hud's targets that no pass has taken yet (by target key), the
+    /// sources the engine reports dragged now, and each source's payload as the last pass recorded it
+    /// (GetDragDropPayload).
+    /// </summary>
+    public readonly Dictionary<uint, List<HudDrop>> Drops = new();
+    public readonly HashSet<uint> Dragging = new();
+    public readonly Dictionary<uint, (string Type, string Data)> DragPayloads = new();
+    /// <summary>The "an animation had nothing after it" note was printed (once per hud).</summary>
+    public bool AnimWarned;
     /// <summary>The window's last reported geometry (Geometry events).</summary>
     public HudGeometry Geometry;
     /// <summary>The first event seq not yet reflected in a recorded list (0 = none).</summary>
@@ -135,6 +172,9 @@ internal sealed class ScriptHud
         Ints.Clear();
         Floats.Clear();
         Texts.Clear();
+        ItemClicks.Clear();
+        CanvasClicks.Clear();
+        Drops.Clear();
         FirstUnappliedSeq = 0;
         ConsumedInput = false;
     }
@@ -157,6 +197,19 @@ internal sealed class ScriptHud
     }
 
     public HudHeader Header() => new(Title, HeaderFlags(), DefaultSize, MinSize, RequestSize, RequestPos, LastError);
+}
+
+/// <summary>A payload dropped on one of a hud's targets (op level 5, a Drop event).</summary>
+internal readonly record struct HudDrop(uint SourceWindow, uint SourceKey, float X, float Y, string Type, string Data);
+
+/// <summary>A popup's open and close requests from code (op level 4); a number the engine acts on once.</summary>
+internal sealed class PopupRequests
+{
+    public ushort Open, Close;
+    /// <summary>OpenPopup was called and the engine hasn't reported the popup open yet.</summary>
+    public bool PendingOpen;
+    /// <summary>CloseCurrentPopup was called and the engine hasn't reported the popup closed yet.</summary>
+    public bool PendingClose;
 }
 
 /// <summary>The window's geometry from the engine: logical units at UI scale 1, measured in the panel's body region.</summary>
@@ -216,7 +269,7 @@ internal static class HudFormat
     /// InputFloat, DragInt and DragFloat within format 1. An engine reporting less (0 on engines
     /// before 2026-09-30) would skip those ops, so the imgui functions refuse to record them.
     /// </summary>
-    public const ushort OpLevel = 2;
+    public const ushort OpLevel = 5;
     public const uint BodyUnchanged = 0xFFFFFFFF;
     public const int MaxString = 4096;
     public const int MaxStr8 = 128;
@@ -272,6 +325,65 @@ internal static class HudFormat
     public const byte OpChild = 0x40;
     public const byte OpCollapsingHeader = 0x41;
     public const byte OpTreeNode = 0x42;
+    // Op level 3 (2026-11-25): Docs/RYNTHLUA_WINDOWS_DESIGN.md §10; the engine's parser has the payloads.
+    public const byte OpRadioButton = 0x2E;
+    public const byte OpPlot = 0x2F;
+    public const byte OpPushStyleVar = 0x34;
+    public const byte OpPopStyleVar = 0x35;
+    public const byte OpPushFont = 0x36;
+    public const byte OpPopFont = 0x37;
+    public const byte OpSetNextItemWidth = 0x39;
+    public const byte OpDisabled = 0x43;
+    public const byte OpCanvas = 0x44;
+    public const byte OpTable = 0x50;
+    public const byte OpTableSetupColumn = 0x51;
+    public const byte OpTableHeadersRow = 0x52;
+    public const byte OpTableNextRow = 0x53;
+    public const byte OpTableNextColumn = 0x54;
+    public const byte OpTableSetColumnIndex = 0x55;
+    public const byte OpTabBar = 0x56;
+    public const byte OpTabItem = 0x57;
+    public const byte OpCanvasShape = 0x58;
+    public const byte OpCanvasText = 0x59;
+    public const int MaxTableColumns = 32;
+    public const int MaxPlotValues = 512;
+    // Op level 4 (2026-11-26): Docs/RYNTHLUA_WINDOWS_DESIGN.md §11.
+    public const byte OpItemTooltip = 0x45;
+    public const byte OpPopup = 0x46;
+    public const byte OpCombo2 = 0x49;
+    public const byte OpMenu = 0x4A;
+    public const byte OpMenuItem = 0x4B;
+    /// <summary>Popup kinds (the engine's PopupKind).</summary>
+    public const byte PopupContextItem = 0, PopupContextWindow = 1, PopupPlain = 2, PopupModal = 3;
+    /// <summary>A label in the 3D world: only in the world list (FlagWorld).</summary>
+    public const byte OpWorldLabel = 0x60;
+    /// <summary>WorldLabel flags (the engine's ScriptWorldLabels): a dark plate; a place at the player's height.</summary>
+    public const byte WorldLabelBackground = 1, WorldLabelNoZ = 2;
+    /// <summary>Op header flags (op level 4): report the item's state; the script knows it as hovered.</summary>
+    public const byte OpWantsItem = 2, OpKnownHovered = 4;
+    /// <summary>Item event flags (the engine's ScriptItemFlags).</summary>
+    public const byte ItemHovered = 1, ItemLeft = 2, ItemRight = 4, ItemMiddle = 8, ItemDouble = 16;
+    // Op level 5 (2026-11-26): Docs/RYNTHLUA_WINDOWS_DESIGN.md §12.
+    public const byte OpInvisibleButton = 0x3A;
+    public const byte OpItemOverlay = 0x47;
+    public const byte OpDragSource = 0x48;
+    public const byte OpDragPayload = 0x4C;
+    public const byte OpDropTarget = 0x4D;
+    public const byte OpDropAccept = 0x4E;
+    public const byte OpAnimate = 0x4F;
+    public const byte OpCanvasImage = 0x5A;
+    public const byte OpCanvasGroup = 0x5B;
+    /// <summary>CanvasShape kinds (the engine's CanvasShapeKind): level 3's 0..5, level 5's 6..9.</summary>
+    public const byte ShapeRect = 1, ShapeRectFilled = 2, ShapeRectGradient = 6, ShapePolyline = 7, ShapeConvexFilled = 8, ShapeArc = 9;
+    /// <summary>Animation kinds (the engine's AnimKind) and the blend-once flag.</summary>
+    public const byte AnimPulse = 0, AnimLift = 1, AnimFadeIn = 2, AnimSpin = 3, AnimProgress = 4, AnimBlend = 5, AnimBlendOnce = 1;
+    public const ushort AnimNoStyleColor = 0xFFFF;
+    /// <summary>The engine's level-5 limits (DisplayListParser).</summary>
+    public const int MaxCanvasPoints = 2048, MaxShapePoints = 64, MaxGroupDepth = 8, MaxAnimations = 64, MaxAnimsPerOp = 4;
+    public const int MaxDragType = 32, MaxDragData = 256, MaxAcceptTypes = 8;
+    public const float MaxOverlayPad = 64f;
+    /// <summary>UiGetInfo Flags bit3: the engine's script window motion is off (engine.json "ScriptWindowMotion": false).</summary>
+    public const uint InfoMotionOff = 8;
 
     // Window flags
     public const uint FlagVisible = 1u << 0;
@@ -284,6 +396,8 @@ internal static class HudFormat
     public const uint FlagNoPopOut = 1u << 8;
     public const uint FlagHasError = 1u << 9;
     public const uint FlagPosIsDefault = 1u << 10;
+    /// <summary>Op level 4: not a window but the world list (labels in the 3D world); one per submit at most.</summary>
+    public const uint FlagWorld = 1u << 12;
 
     // Event types
     public const ushort EvClicked = 1;
@@ -295,6 +409,14 @@ internal static class HudFormat
     public const ushort EvGeometry = 7;
     public const ushort EvVisibility = 8;
     public const ushort EvError = 10;
+    public const ushort EvItem = 11;   // op level 4
+    public const ushort EvCanvas = 12;
+    public const ushort EvDrop = 13;        // op level 5
+    public const ushort EvDragState = 14;
+    /// <summary>A canvas's reports (the engine's): its clicks; where the mouse is over it.</summary>
+    public const byte CanvasClicks = 1, CanvasHover = 2;
+    /// <summary>A Canvas event's button for a hover report (not a click).</summary>
+    public const byte CanvasHoverOnly = 255;
 
     // Geometry event flags
     public const uint GeoFocused = 1u << 0;
@@ -345,9 +467,16 @@ internal static class HudFormat
     /// <paramref name="buffer"/> (grown as needed).
     /// </summary>
     public static int WriteSubmit(ref byte[] buffer, IReadOnlyList<ScriptHud> huds, int count, uint ackSeq,
-        int maxTotal = DefaultMaxSubmitBytes, int start = 0)
+        int maxTotal = DefaultMaxSubmitBytes, int start = 0, WorldListBody? world = null)
     {
-        long budget = (long)maxTotal - 16 - (long)count * MaxWindowHeader;
+        int windows = count + (world != null ? 1 : 0);
+        long budget = (long)maxTotal - 16 - (long)windows * MaxWindowHeader;
+        // The world list first (small, and labels shouldn't wait behind a busy hud).
+        if (world != null)
+        {
+            world.InSubmit = world.Dirty && world.Length <= budget;
+            if (world.InSubmit) budget -= world.Length;
+        }
         int first = count > 0 ? (int)((uint)start % (uint)count) : 0;
         for (int k = 0; k < count; k++)
         {
@@ -359,12 +488,13 @@ internal static class HudFormat
         int size = 16;
         for (int i = 0; i < count; i++)
             size += MaxWindowHeader + (huds[i].BodyInSubmit ? huds[i].BodyLength : 0);
+        if (world != null) size += MaxWindowHeader + (world.InSubmit ? world.Length : 0);
         if (buffer.Length < size) buffer = new byte[Math.Max(size, buffer.Length * 2)];
         Span<byte> b = buffer;
 
         BinaryPrimitives.WriteUInt32LittleEndian(b, Magic);
         BinaryPrimitives.WriteUInt16LittleEndian(b[4..], FormatVersion);
-        BinaryPrimitives.WriteUInt16LittleEndian(b[6..], (ushort)count);
+        BinaryPrimitives.WriteUInt16LittleEndian(b[6..], (ushort)windows);
         BinaryPrimitives.WriteUInt32LittleEndian(b[8..], ackSeq);
         int pos = 16;
         for (int i = 0; i < count; i++)
@@ -385,6 +515,29 @@ internal static class HudFormat
                 BinaryPrimitives.WriteUInt32LittleEndian(b[pos..], (uint)h.BodyLength); pos += 4;
                 h.Body.AsSpan(0, h.BodyLength).CopyTo(b[pos..]);
                 pos += h.BodyLength;
+            }
+            else
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(b[pos..], BodyUnchanged); pos += 4;
+            }
+        }
+        if (world != null)
+        {
+            // Op level 4: the world list, a window with FlagWorld only (never shown as one: not Visible,
+            // not in the bar), no title, no sizes.
+            pos = Str8(b, pos, WorldListBody.KeyUtf8);
+            pos = Str8(b, pos, ReadOnlySpan<byte>.Empty);
+            BinaryPrimitives.WriteUInt32LittleEndian(b[pos..], FlagWorld); pos += 4;
+            pos = Size(b, pos, Vector2.Zero);
+            pos = Size(b, pos, Vector2.Zero);
+            pos = Request(b, pos, NoRequest);
+            pos = Request(b, pos, NoRequest);
+            BinaryPrimitives.WriteUInt32LittleEndian(b[pos..], world.ListSeq); pos += 4;
+            if (world.InSubmit)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(b[pos..], (uint)world.Length); pos += 4;
+                world.Body.AsSpan(0, world.Length).CopyTo(b[pos..]);
+                pos += world.Length;
             }
             else
             {
@@ -462,7 +615,7 @@ internal sealed class HudRecorder
     public int MaxOps = 1500;
     public int MaxBytes = 64 * 1024;
 
-    private enum BlockKind : byte { Root, Child, Tree }
+    private enum BlockKind : byte { Root, Child, Tree, Table, TabBar, TabItem, Disabled, Canvas, Tooltip, Popup, Combo, Menu, Overlay, Group, DragSource, DropTarget }
 
     private struct Frame
     {
@@ -473,6 +626,19 @@ internal sealed class HudRecorder
         public int LengthAt;
         /// <summary>PushIDs and PushStyleColors open in this scope.</summary>
         public int Ids, Colors;
+        /// <summary>PushStyleVars and PushFonts open in this scope (op level 3).</summary>
+        public int Vars, Fonts;
+        /// <summary>A table: its key, its columns, the TableSetupColumns so far, and whether a row or cell has begun.</summary>
+        public uint Key;
+        public int Columns, Setups;
+        public bool Cell;
+        /// <summary>A tab bar: its items so far (the first is selected by default).</summary>
+        public int Items;
+        /// <summary>The last item when the block opened: a tooltip or popup gives it back when it closes, as ImGui does.</summary>
+        public int SavedItemAt;
+        public uint SavedItemKey;
+        /// <summary>A popup: where its close request (u16) sits in the scratch buffer (CloseCurrentPopup patches it).</summary>
+        public int CloseAt;
     }
 
     private readonly Frame[] _frames = new Frame[MaxDepth + 1];   // [0] = the root scope
@@ -483,6 +649,21 @@ internal sealed class HudRecorder
     /// <summary>Scopes this pass left open that the recorder closed (IDs and colours inside closed blocks).</summary>
     private int _autoClosed;
     private byte[] _tmp = new byte[256];
+    /// <summary>
+    /// Op level 4: ImGui's "last item" as the replay will have it: where its op header sits (-1 none) and
+    /// its key (0: an item without one, such as text). IsItemHovered / IsItemClicked mark that op.
+    /// </summary>
+    private int _lastItemAt = -1;
+    private uint _lastItemKey;
+    private byte _curCode;
+    /// <summary>
+    /// Op level 5: Animate ops waiting for their target (written just before the next op that can take
+    /// them, wherever it is; dropped when a block or the pass ends first), and this pass's budgets.
+    /// </summary>
+    private readonly byte[] _anim = new byte[HudFormat.MaxAnimsPerOp * AnimOpSize];
+    private int _animCount;
+    private int _animsThisPass, _pointsThisPass;
+    private const int AnimOpSize = 4 + 28;
 
     public void Begin(ScriptHud hud, int maxOps, int maxBytes)
     {
@@ -497,6 +678,11 @@ internal sealed class HudRecorder
         _idCount = 0;
         _autoClosed = 0;
         _stackHash = hud.Hash;
+        _lastItemAt = -1;
+        _lastItemKey = 0;
+        _animCount = 0;
+        _animsThisPass = 0;
+        _pointsThisPass = 0;
     }
 
     /// <summary>
@@ -506,9 +692,10 @@ internal sealed class HudRecorder
     public ScriptHud End()
     {
         ScriptHud hud = Hud!;
+        DropPendingAnims();
         int left = _autoClosed;
         while (_frameCount > 1) left += CloseTop() + 1;
-        left += _frames[0].Ids + _frames[0].Colors;   // the engine pops the root's leftovers itself
+        left += _frames[0].Ids + _frames[0].Colors + _frames[0].Vars + _frames[0].Fonts;   // the engine pops the root's leftovers itself
         _idCount = 0;
         if (left > 0 && !hud.ScopeWarned)
         {
@@ -529,6 +716,7 @@ internal sealed class HudRecorder
         Hud = null;
         _frameCount = 1;
         _idCount = 0;
+        _animCount = 0;
     }
 
     /// <summary>Open blocks plus open PushIDs (the engine's nesting depth).</summary>
@@ -889,14 +1077,7 @@ internal sealed class HudRecorder
         OpenBlock(BlockKind.Child, key);
     }
 
-    public void EndChild()
-    {
-        if (_frames[_frameCount - 1].Kind != BlockKind.Child)
-            throw new ScriptRuntimeException(_frames[_frameCount - 1].Kind == BlockKind.Tree
-                ? "ImGui.EndChild() inside an open TreeNode; call TreePop() first"
-                : "ImGui.EndChild() without a matching BeginChild()");
-        _autoClosed += CloseTop();
-    }
+    public void EndChild() => CloseKind(BlockKind.Child, "EndChild", "without a matching BeginChild()");
 
     /// <summary>A plain op (ImGui has no end call for it): its contents follow it as ordinary ops.</summary>
     public void CollapsingHeader(uint key, string label, uint flags, bool recordedOpen)
@@ -928,14 +1109,7 @@ internal sealed class HudRecorder
         }
     }
 
-    public void TreePop()
-    {
-        if (_frames[_frameCount - 1].Kind != BlockKind.Tree)
-            throw new ScriptRuntimeException(_frames[_frameCount - 1].Kind == BlockKind.Child
-                ? "ImGui.TreePop() inside an open BeginChild(); call EndChild() first"
-                : "ImGui.TreePop() without an open TreeNode");
-        _autoClosed += CloseTop();
-    }
+    public void TreePop() => CloseKind(BlockKind.Tree, "TreePop", "without an open TreeNode");
 
     private void OpenBlock(BlockKind kind, uint key)
     {
@@ -943,7 +1117,11 @@ internal sealed class HudRecorder
         int lengthAt = hud.ScratchLength;
         U32(0);   // BlockLength, patched by CloseTop
         CheckBytes();   // before the frame opens, so a throw leaves nothing half-open
-        _frames[_frameCount++] = new Frame { Kind = kind, SavedHash = _stackHash, LengthAt = lengthAt };
+        _frames[_frameCount++] = new Frame
+        {
+            Kind = kind, SavedHash = _stackHash, LengthAt = lengthAt, Key = key,
+            SavedItemAt = _lastItemAt, SavedItemKey = _lastItemKey,
+        };
         _stackHash = key;
     }
 
@@ -951,12 +1129,800 @@ internal sealed class HudRecorder
     private int CloseTop()
     {
         ScriptHud hud = Hud!;
+        DropPendingAnims();   // an animation inside a block applies to something in it
         Frame f = _frames[--_frameCount];
         _idCount -= f.Ids;
         _stackHash = f.SavedHash;
         int length = hud.ScratchLength - (f.LengthAt + 4);
         BinaryPrimitives.WriteUInt32LittleEndian(hud.Scratch.AsSpan(f.LengthAt), (uint)length);
-        return f.Ids + f.Colors;
+        // ImGui's last item after the block: a tooltip or popup gives back the one before it (ImGui's
+        // End() restores it); a child window or table is an item without a key; a tree, tab or disabled
+        // block leaves its own last item.
+        switch (f.Kind)
+        {
+            case BlockKind.Tooltip:
+            case BlockKind.Popup:
+            case BlockKind.Combo:
+            case BlockKind.Menu:
+            // Op level 5: an overlay, a group and a drop target only draw or listen; a drag source's
+            // preview is ImGui's drag tooltip: each gives back the item before it.
+            case BlockKind.Overlay:
+            case BlockKind.Group:
+            case BlockKind.DragSource:
+            case BlockKind.DropTarget:
+                // A combo or menu gives back itself (it was the last item when its block opened).
+                _lastItemAt = f.SavedItemAt;
+                _lastItemKey = f.SavedItemKey;
+                break;
+            case BlockKind.Child:
+            case BlockKind.Table:
+            case BlockKind.TabBar:
+                _lastItemAt = -1;
+                _lastItemKey = 0;
+                break;
+        }
+        return f.Ids + f.Colors + f.Vars + f.Fonts;
+    }
+
+    // ── Op level 4 (2026-11-26): tooltips and item state ────────────────
+
+    /// <summary>The ops ImGui counts as an item (its "last item" after them).</summary>
+    private static bool IsItemCode(byte code) =>
+        code is >= HudFormat.OpText and <= HudFormat.OpLabelText or HudFormat.OpSeparator or HudFormat.OpDummy
+        or >= HudFormat.OpButton and <= HudFormat.OpPlot
+        or HudFormat.OpCollapsingHeader or HudFormat.OpTreeNode or HudFormat.OpCanvas or HudFormat.OpTabItem
+        or HudFormat.OpCombo2 or HudFormat.OpMenu or HudFormat.OpMenuItem or HudFormat.OpInvisibleButton;
+
+    /// <summary>The items whose hover and clicks the engine can report (they have a key): the engine's CanReportItem.</summary>
+    private static bool CanReportItem(byte code) =>
+        code is >= HudFormat.OpButton and <= HudFormat.OpSelectable or HudFormat.OpImageButton
+        or >= HudFormat.OpInputInt and <= HudFormat.OpRadioButton
+        or HudFormat.OpCollapsingHeader or HudFormat.OpTreeNode or HudFormat.OpTabItem
+        or HudFormat.OpCombo2 or HudFormat.OpMenu or HudFormat.OpMenuItem or HudFormat.OpInvisibleButton;
+
+    /// <summary>What a tooltip may hold, as the engine's AllowedInTooltip: display ops only.</summary>
+    private static bool AllowedInTooltip(byte code) =>
+        code is >= HudFormat.OpText and <= HudFormat.OpLabelText
+        or >= HudFormat.OpSeparator and <= HudFormat.OpUnindent
+        or HudFormat.OpProgressBar or HudFormat.OpImage or HudFormat.OpPlot
+        or HudFormat.OpPushID or HudFormat.OpPopID or HudFormat.OpPushStyleColor or HudFormat.OpPopStyleColor
+        or HudFormat.OpPushStyleVar or HudFormat.OpPopStyleVar or HudFormat.OpPushFont or HudFormat.OpPopFont
+        or HudFormat.OpSetNextItemWidth or HudFormat.OpDisabled or HudFormat.OpCanvas
+        or HudFormat.OpCanvasShape or HudFormat.OpCanvasText
+        or >= HudFormat.OpTable and <= HudFormat.OpTableSetColumnIndex
+        or HudFormat.OpItemOverlay or HudFormat.OpCanvasImage or HudFormat.OpCanvasGroup;
+
+    /// <summary>The ops that draw into a canvas, an overlay or a group (the engine's IsCanvasOp).</summary>
+    private static bool IsCanvasOp(byte code) =>
+        code is HudFormat.OpCanvasShape or HudFormat.OpCanvasText or HudFormat.OpCanvasImage or HudFormat.OpCanvasGroup;
+
+    /// <summary>What an animation can be attached to (the engine's IsAnimTarget).</summary>
+    private static bool IsAnimTarget(byte code) =>
+        code is >= HudFormat.OpText and <= HudFormat.OpLabelText or >= HudFormat.OpButton and <= HudFormat.OpPlot
+        or HudFormat.OpInvisibleButton or HudFormat.OpMenuItem or HudFormat.OpCanvas or HudFormat.OpItemOverlay
+        or HudFormat.OpCanvasShape or HudFormat.OpCanvasText or HudFormat.OpCanvasImage or HudFormat.OpCanvasGroup;
+
+    private bool InKind(BlockKind kind)
+    {
+        for (int i = _frameCount - 1; i > 0; i--)
+            if (_frames[i].Kind == kind) return true;
+        return false;
+    }
+
+    /// <summary>The last item's key (0: none, or an item without a key such as text).</summary>
+    public uint LastItemKey => _lastItemAt >= 0 ? _lastItemKey : 0;
+
+    /// <summary>Asks the engine for the last item's hover and clicks; <paramref name="knownHovered"/> is the hover the script has.</summary>
+    public void WantLastItem(bool knownHovered)
+    {
+        if (_lastItemAt < 0 || _lastItemKey == 0) return;
+        ScriptHud hud = Hud!;
+        byte f = (byte)(hud.Scratch[_lastItemAt + 1] | HudFormat.OpWantsItem);
+        f = knownHovered ? (byte)(f | HudFormat.OpKnownHovered) : (byte)(f & ~HudFormat.OpKnownHovered);
+        hud.Scratch[_lastItemAt + 1] = f;
+    }
+
+    /// <summary>A tooltip: <paramref name="now"/> false = the item before it's (shown while it is hovered), true = shown now.</summary>
+    public void BeginTooltip(bool now)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpItemTooltip, HudFormat.OpHasBlock);
+        U8(now ? (byte)1 : (byte)0);
+        EndOp(payload);
+        OpenBlock(BlockKind.Tooltip, _stackHash);
+    }
+
+    public void EndTooltip() => CloseKind(BlockKind.Tooltip, "EndTooltip", "without a matching BeginItemTooltip() or BeginTooltip()");
+
+    // ── Op level 4: popups, combos, menus ───────────────────────────────
+
+    /// <summary>
+    /// A popup (HudFormat.Popup* kind) and its content, recorded every pass; the engine shows it while
+    /// it is open. <paramref name="openRequest"/> / <paramref name="closeRequest"/>: 0 or a number the
+    /// engine acts on once (OpenPopup / CloseCurrentPopup).
+    /// </summary>
+    public void BeginPopup(byte kind, uint key, string id, uint flags, bool recordedOpen, ushort openRequest, ushort closeRequest)
+    {
+        CheckDepth();
+        ScriptHud hud = Hud!;
+        int payload = BeginOp(HudFormat.OpPopup, HudFormat.OpHasBlock);
+        U8(kind);
+        // Not Keyed: a popup often shares its name with the button that opens it ("Options"), which is
+        // fine in ImGui; it is still a key this pass drew (its open state is kept).
+        U32(key);
+        Str(id ?? string.Empty);
+        hud.SeenKeys.Add(key);
+        U32(flags);
+        U8(recordedOpen ? (byte)1 : (byte)0);
+        U16(openRequest);
+        int closeAt = hud.ScratchLength;
+        U16(closeRequest);
+        EndOp(payload);
+        OpenBlock(BlockKind.Popup, key);
+        _frames[_frameCount - 1].CloseAt = closeAt;
+    }
+
+    public void EndPopup() => CloseKind(BlockKind.Popup, "EndPopup", "without a matching BeginPopup(), BeginPopupModal() or BeginPopupContext*()");
+
+    /// <summary>The innermost open popup (any depth): its key and where its close request sits. False outside one.</summary>
+    public bool CurrentPopup(out uint key, out int closeAt)
+    {
+        for (int i = _frameCount - 1; i > 0; i--)
+            if (_frames[i].Kind == BlockKind.Popup) { key = _frames[i].Key; closeAt = _frames[i].CloseAt; return true; }
+        key = 0;
+        closeAt = -1;
+        return false;
+    }
+
+    /// <summary>Writes a close request into an open popup's op (CloseCurrentPopup, after its Begin).</summary>
+    public void PatchCloseRequest(int closeAt, ushort request)
+    {
+        if (closeAt < 0) return;
+        BinaryPrimitives.WriteUInt16LittleEndian(Hud!.Scratch.AsSpan(closeAt), request);
+    }
+
+    public void BeginCombo(uint key, string label, string preview, uint flags)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpCombo2, HudFormat.OpHasBlock);
+        Keyed(key, label);
+        Str(preview ?? string.Empty);
+        U32(flags);
+        EndOp(payload);
+        OpenBlock(BlockKind.Combo, key);
+    }
+
+    public void EndCombo() => CloseKind(BlockKind.Combo, "EndCombo", "without a matching BeginCombo()");
+
+    /// <summary>A popup, combo or menu encloses the cursor, without a child window in between (where BeginMenu goes).</summary>
+    private bool InMenuHost()
+    {
+        for (int i = _frameCount - 1; i > 0; i--)
+        {
+            BlockKind k = _frames[i].Kind;
+            if (k is BlockKind.Popup or BlockKind.Combo or BlockKind.Menu) return true;
+            if (k == BlockKind.Child) return false;
+        }
+        return false;
+    }
+
+    public void BeginMenu(uint key, string label, bool enabled)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpMenu, HudFormat.OpHasBlock);
+        Keyed(key, label);
+        U8(enabled ? (byte)1 : (byte)0);
+        EndOp(payload);
+        OpenBlock(BlockKind.Menu, key);
+    }
+
+    public void EndMenu() => CloseKind(BlockKind.Menu, "EndMenu", "without a matching BeginMenu()");
+
+    public void MenuItem(uint key, string label, string shortcut, bool selected, bool enabled)
+    {
+        int payload = BeginOp(HudFormat.OpMenuItem);
+        Keyed(key, label);
+        Str(shortcut ?? string.Empty);
+        U8(selected ? (byte)1 : (byte)0);
+        U8(enabled ? (byte)1 : (byte)0);
+        EndOp(payload);
+    }
+
+    // ── Op level 3 (2026-11-25): tables, tabs, style, fonts, plots, a canvas ──
+
+    /// <summary>
+    /// What belongs where, as the engine's parser has it (it drops anything else): a tab bar holds only
+    /// its tabs, a canvas only its shapes, a table's row calls only the table itself, and a table
+    /// nothing before its first row or cell. Here a mistake is an error the script's author can read.
+    /// </summary>
+    private void CheckBelongs(byte code)
+    {
+        ref Frame top = ref _frames[_frameCount - 1];
+        bool tableOp = code is HudFormat.OpTableSetupColumn or HudFormat.OpTableHeadersRow or HudFormat.OpTableNextRow
+            or HudFormat.OpTableNextColumn or HudFormat.OpTableSetColumnIndex;
+        bool canvasOp = IsCanvasOp(code);
+        bool canvasScope = top.Kind is BlockKind.Canvas or BlockKind.Overlay or BlockKind.Group;
+        if (top.Kind == BlockKind.TabBar && code != HudFormat.OpTabItem)
+            throw new ScriptRuntimeException("only BeginTabItem() goes directly inside a BeginTabBar(); put the rest inside a tab");
+        if (code == HudFormat.OpTabItem && top.Kind != BlockKind.TabBar)
+            throw new ScriptRuntimeException("BeginTabItem() outside a BeginTabBar()");
+        if (canvasScope && !canvasOp && code != HudFormat.OpDropTarget)
+            throw new ScriptRuntimeException(top.Kind switch
+            {
+                BlockKind.Overlay => "only the Canvas* calls draw inside a BeginItemOverlay(); call EndItemOverlay() first",
+                BlockKind.Group => "only the Canvas* calls draw inside a BeginCanvasGroup(); call EndCanvasGroup() first",
+                _ => "only the Canvas* calls draw inside a BeginCanvas(); call EndCanvas() first",
+            });
+        if (canvasOp && !canvasScope)
+            throw new ScriptRuntimeException("the Canvas* calls draw only inside a BeginCanvas() (or, op level 5, a BeginItemOverlay())");
+        // Op level 5: a drop target holds its accepts only; a payload goes directly in its source.
+        if (top.Kind == BlockKind.DropTarget && code != HudFormat.OpDropAccept)
+            throw new ScriptRuntimeException("only AcceptDragDropPayload() goes between BeginDragDropTarget() and EndDragDropTarget()");
+        if (code == HudFormat.OpDropAccept && top.Kind != BlockKind.DropTarget)
+            throw new ScriptRuntimeException("AcceptDragDropPayload() works only directly between BeginDragDropTarget() and EndDragDropTarget()");
+        if (code == HudFormat.OpDragPayload && top.Kind != BlockKind.DragSource)
+            throw new ScriptRuntimeException("SetDragDropPayload() works only directly between BeginDragDropSource() and EndDragDropSource()");
+        if (code != HudFormat.OpDragPayload && !AllowedInTooltip(code) && InKind(BlockKind.DragSource))
+            throw new ScriptRuntimeException("a drag preview only shows things (text, icons, the canvas): no widgets, popups, drag sources or drop targets in it");
+        if (tableOp && top.Kind != BlockKind.Table)
+            throw new ScriptRuntimeException(_frameCount > 1 && HasOpenTable()
+                ? "the Table* calls go directly in the table, not inside a block in one of its cells"
+                : "the Table* calls go between BeginTable() and EndTable()");
+        if (top.Kind == BlockKind.Table && !tableOp && !top.Cell)
+            throw new ScriptRuntimeException("call TableNextRow() or TableNextColumn() before putting anything in a table");
+        if (!AllowedInTooltip(code) && InKind(BlockKind.Tooltip))
+            throw new ScriptRuntimeException("a tooltip only shows things (text, icons, separators, tables, plots, the canvas); it takes no input, so no widgets, headers, tabs, popups or child windows in it");
+        if (code == HudFormat.OpMenu && !InMenuHost())
+            throw new ScriptRuntimeException("BeginMenu() goes inside a popup, a combo or another menu (BeginPopup*, BeginCombo, BeginMenu); for a plain list use MenuItem or Selectable");
+    }
+
+    private bool HasOpenTable()
+    {
+        for (int i = _frameCount - 1; i > 0; i--)
+            if (_frames[i].Kind == BlockKind.Table) return true;
+        return false;
+    }
+
+    /// <summary>The innermost open table's key (TableGetSortSpecs, anywhere inside the table).</summary>
+    public bool CurrentTable(out uint key)
+    {
+        for (int i = _frameCount - 1; i > 0; i--)
+            if (_frames[i].Kind == BlockKind.Table) { key = _frames[i].Key; return true; }
+        key = 0;
+        return false;
+    }
+
+    /// <summary>A tab bar's next item: is it the bar's first (selected when nothing is known yet)?</summary>
+    public bool NextTabIsFirst() => _frames[_frameCount - 1].Kind == BlockKind.TabBar && _frames[_frameCount - 1].Items == 0;
+
+    /// <summary>Closes the innermost block if it is a <paramref name="kind"/>; otherwise says what is in the way.</summary>
+    private void CloseKind(BlockKind kind, string endName, string without)
+    {
+        BlockKind top = _frames[_frameCount - 1].Kind;
+        if (top != kind)
+            throw new ScriptRuntimeException(top == BlockKind.Root
+                ? $"ImGui.{endName}() {without}"
+                : $"ImGui.{endName}() inside an open {Opened(top)}; call {Closer(top)}() first");
+        _autoClosed += CloseTop();
+    }
+
+    private static string Opened(BlockKind k) => k switch
+    {
+        BlockKind.Child => "BeginChild()",
+        BlockKind.Tree => "TreeNode",
+        BlockKind.Table => "BeginTable()",
+        BlockKind.TabBar => "BeginTabBar()",
+        BlockKind.TabItem => "BeginTabItem()",
+        BlockKind.Disabled => "BeginDisabled()",
+        BlockKind.Canvas => "BeginCanvas()",
+        BlockKind.Tooltip => "BeginItemTooltip() / BeginTooltip()",
+        BlockKind.Popup => "BeginPopup*()",
+        BlockKind.Combo => "BeginCombo()",
+        BlockKind.Menu => "BeginMenu()",
+        BlockKind.Overlay => "BeginItemOverlay()",
+        BlockKind.Group => "BeginCanvasGroup() / CanvasPushClipRect()",
+        BlockKind.DragSource => "BeginDragDropSource()",
+        BlockKind.DropTarget => "BeginDragDropTarget()",
+        _ => "block",
+    };
+
+    private static string Closer(BlockKind k) => k switch
+    {
+        BlockKind.Child => "EndChild",
+        BlockKind.Tree => "TreePop",
+        BlockKind.Table => "EndTable",
+        BlockKind.TabBar => "EndTabBar",
+        BlockKind.TabItem => "EndTabItem",
+        BlockKind.Disabled => "EndDisabled",
+        BlockKind.Canvas => "EndCanvas",
+        BlockKind.Tooltip => "EndTooltip",
+        BlockKind.Popup => "EndPopup",
+        BlockKind.Combo => "EndCombo",
+        BlockKind.Menu => "EndMenu",
+        BlockKind.Overlay => "EndItemOverlay",
+        BlockKind.Group => "EndCanvasGroup (or CanvasPopClipRect)",
+        BlockKind.DragSource => "EndDragDropSource",
+        BlockKind.DropTarget => "EndDragDropTarget",
+        _ => "End",
+    };
+
+    public void RadioButton(uint key, string label, bool active)
+    {
+        int payload = BeginOp(HudFormat.OpRadioButton);
+        Keyed(key, label);
+        U8(active ? (byte)1 : (byte)0);
+        EndOp(payload);
+    }
+
+    /// <summary>A plot: lines (histogram false) or a histogram; NaN scale = automatic; the last MaxPlotValues values.</summary>
+    public void Plot(bool histogram, string label, IReadOnlyList<float> values, int offset, string overlay, float min, float max, float w, float h)
+    {
+        int payload = BeginOp(HudFormat.OpPlot);
+        U8(histogram ? (byte)1 : (byte)0);
+        Str(label ?? string.Empty);
+        Str(overlay ?? string.Empty);
+        U8((byte)((float.IsFinite(min) ? 0 : 1) | (float.IsFinite(max) ? 0 : 2)));
+        F32(min);
+        F32(max);
+        F32(w);
+        F32(h);
+        int n = Math.Min(values.Count, HudFormat.MaxPlotValues);
+        U16((ushort)n);
+        // ImGui's values_offset: the plot starts at that value and wraps (a ring buffer).
+        int start = values.Count - n;
+        int shift = values.Count > 0 ? ((offset % values.Count) + values.Count) % values.Count : 0;
+        for (int i = 0; i < n; i++) F32(values[(start + i + shift) % values.Count]);
+        EndOp(payload);
+    }
+
+    public void PushStyleVar(int var, float x, float y)
+    {
+        int payload = BeginOp(HudFormat.OpPushStyleVar);
+        U16((ushort)Math.Clamp(var, 0, ushort.MaxValue));
+        F32(x);
+        F32(y);
+        EndOp(payload);
+        _frames[_frameCount - 1].Vars++;
+    }
+
+    public void PopStyleVar(int count)
+    {
+        if (count <= 0) return;
+        ref Frame top = ref _frames[_frameCount - 1];
+        if (count > top.Vars)
+            throw new ScriptRuntimeException($"ImGui.PopStyleVar({count}) pops more than were pushed ({top.Vars} in this block)");
+        for (int left = count; left > 0; left -= 255)
+        {
+            int payload = BeginOp(HudFormat.OpPopStyleVar);
+            U8((byte)Math.Min(left, 255));
+            EndOp(payload);
+        }
+        top.Vars -= count;
+    }
+
+    public void PushFont(byte font)
+    {
+        int payload = BeginOp(HudFormat.OpPushFont);
+        U8(font);
+        EndOp(payload);
+        _frames[_frameCount - 1].Fonts++;
+    }
+
+    public void PopFont()
+    {
+        ref Frame top = ref _frames[_frameCount - 1];
+        if (top.Fonts == 0) throw new ScriptRuntimeException("ImGui.PopFont() without a PushFont() in this block");
+        int payload = BeginOp(HudFormat.OpPopFont);
+        U8(1);
+        EndOp(payload);
+        top.Fonts--;
+    }
+
+    public void SetNextItemWidth(float w)
+    {
+        int payload = BeginOp(HudFormat.OpSetNextItemWidth);
+        F32(w);
+        EndOp(payload);
+    }
+
+    public void BeginDisabled(bool disabled)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpDisabled, HudFormat.OpHasBlock);
+        U8(disabled ? (byte)1 : (byte)0);
+        EndOp(payload);
+        OpenBlock(BlockKind.Disabled, _stackHash);
+    }
+
+    public void EndDisabled() => CloseKind(BlockKind.Disabled, "EndDisabled", "without a matching BeginDisabled()");
+
+    /// <summary>
+    /// A canvas; <paramref name="key"/> nonzero (op level 4): the engine reports its clicks and, with
+    /// <paramref name="reports"/> HudFormat.CanvasHover, where the mouse is over it. Without a key the op
+    /// is the level-3 one, byte for byte.
+    /// </summary>
+    public void BeginCanvas(float w, float h, uint key = 0, byte reports = 0, string id = "")
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpCanvas, HudFormat.OpHasBlock);
+        F32(w);
+        F32(h);
+        if (key != 0)
+        {
+            U32(key);
+            U8(reports);
+            NoteKey(Hud!, key, id);
+        }
+        EndOp(payload);
+        OpenBlock(BlockKind.Canvas, _stackHash);
+    }
+
+    public void EndCanvas() => CloseKind(BlockKind.Canvas, "EndCanvas", "without a matching BeginCanvas()");
+
+    /// <summary>A shape (the engine's CanvasShapeKind): points x0, y0, x1, y1, x2, y2 (a circle: x, y, r), in canvas units.</summary>
+    public void CanvasShape(byte shape, uint abgr, float x0, float y0, float x1, float y1, float x2, float y2, float rounding, float thickness)
+    {
+        int payload = BeginOp(HudFormat.OpCanvasShape);
+        U8(shape);
+        U32(abgr);
+        F32(x0); F32(y0); F32(x1); F32(y1); F32(x2); F32(y2);
+        F32(rounding);
+        F32(thickness);
+        EndOp(payload);
+    }
+
+    public void CanvasText(float x, float y, uint abgr, string text)
+    {
+        int payload = BeginOp(HudFormat.OpCanvasText);
+        F32(x);
+        F32(y);
+        U32(abgr);
+        Str(text ?? string.Empty);
+        EndOp(payload);
+    }
+
+    /// <summary>A table; <paramref name="knownSort"/> is the sort the script knows (-2 none known: the engine reports it).</summary>
+    public void BeginTable(uint key, string id, int columns, uint flags, float outerW, float outerH, float innerWidth, int knownSort)
+    {
+        if (columns < 1 || columns > HudFormat.MaxTableColumns)
+            throw new ScriptRuntimeException($"ImGui.BeginTable: {columns} columns (1 to {HudFormat.MaxTableColumns})");
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpTable, HudFormat.OpHasBlock);
+        Keyed(key, id);
+        U8((byte)columns);
+        U32(flags);
+        F32(outerW);
+        F32(outerH);
+        F32(innerWidth);
+        I32(knownSort);
+        EndOp(payload);
+        OpenBlock(BlockKind.Table, key);
+        _frames[_frameCount - 1].Columns = columns;
+    }
+
+    public void EndTable() => CloseKind(BlockKind.Table, "EndTable", "without a matching BeginTable()");
+
+    public void TableSetupColumn(string label, uint flags, float widthOrWeight)
+    {
+        ref Frame top = ref _frames[_frameCount - 1];
+        if (top.Kind == BlockKind.Table)
+        {
+            if (top.Cell) throw new ScriptRuntimeException("ImGui.TableSetupColumn() after the table's first row: set the columns up first");
+            if (top.Setups >= top.Columns)
+                throw new ScriptRuntimeException($"ImGui.TableSetupColumn() called more times than the table has columns ({top.Columns})");
+        }
+        int payload = BeginOp(HudFormat.OpTableSetupColumn);
+        Str(label ?? string.Empty);
+        U32(flags);
+        F32(widthOrWeight);
+        EndOp(payload);
+        top.Setups++;
+    }
+
+    public void TableHeadersRow()
+    {
+        EndOp(BeginOp(HudFormat.OpTableHeadersRow));
+        _frames[_frameCount - 1].Cell = true;
+    }
+
+    public void TableNextRow(float minHeight)
+    {
+        int payload = BeginOp(HudFormat.OpTableNextRow);
+        F32(minHeight);
+        EndOp(payload);
+        _frames[_frameCount - 1].Cell = true;
+    }
+
+    public void TableNextColumn()
+    {
+        EndOp(BeginOp(HudFormat.OpTableNextColumn));
+        _frames[_frameCount - 1].Cell = true;
+    }
+
+    public void TableSetColumnIndex(int column)
+    {
+        ref Frame top = ref _frames[_frameCount - 1];
+        if (top.Kind == BlockKind.Table && (column < 0 || column >= top.Columns))
+            throw new ScriptRuntimeException($"ImGui.TableSetColumnIndex({column}): the table has columns 0 to {top.Columns - 1}");
+        if (top.Kind == BlockKind.Table && !top.Cell)
+            throw new ScriptRuntimeException("ImGui.TableSetColumnIndex() before the table's first row: call TableNextRow() first");
+        int payload = BeginOp(HudFormat.OpTableSetColumnIndex);
+        U8((byte)Math.Clamp(column, 0, 255));
+        EndOp(payload);
+        top.Cell = true;
+    }
+
+    public void BeginTabBar(uint key, string id, uint flags)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpTabBar, HudFormat.OpHasBlock);
+        Str(id ?? string.Empty);
+        U32(flags);
+        EndOp(payload);
+        OpenBlock(BlockKind.TabBar, key);
+    }
+
+    public void EndTabBar() => CloseKind(BlockKind.TabBar, "EndTabBar", "without a matching BeginTabBar()");
+
+    /// <summary>
+    /// A tab. Recorded selected: the block stays open until <see cref="EndTabItem"/>. Not selected: an
+    /// empty block, closed at once (the script doesn't call EndTabItem for it), as a closed TreeNode.
+    /// </summary>
+    public void TabItem(uint key, string label, uint flags, bool recordedSelected)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpTabItem, HudFormat.OpHasBlock);
+        Keyed(key, label);
+        U32(flags);
+        U8(recordedSelected ? (byte)1 : (byte)0);
+        EndOp(payload);
+        _frames[_frameCount - 1].Items++;
+        if (recordedSelected) OpenBlock(BlockKind.TabItem, key);
+        else
+        {
+            U32(0);
+            CheckBytes();
+        }
+    }
+
+    public void EndTabItem() => CloseKind(BlockKind.TabItem, "EndTabItem", "without a selected BeginTabItem() (call it only when BeginTabItem returned true)");
+
+    // ── Op level 5 (2026-11-26): drawing like a plugin ──────────────────
+
+    /// <summary>Inside a canvas, an overlay or a group (where the Canvas* calls and region drop targets go).</summary>
+    public bool InCanvas => _frames[_frameCount - 1].Kind is BlockKind.Canvas or BlockKind.Overlay or BlockKind.Group;
+
+    public void InvisibleButton(uint key, string id, float w, float h, uint flags)
+    {
+        int payload = BeginOp(HudFormat.OpInvisibleButton);
+        Keyed(key, id);
+        F32(w);
+        F32(h);
+        U32(flags);
+        EndOp(payload);
+    }
+
+    /// <summary>Canvas shapes on the item before it: <paramref name="anchor"/> 0..8 (row-major from its top-left), layer 0 item / 1 front.</summary>
+    public void BeginItemOverlay(byte anchor, byte layer, float pad)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpItemOverlay, HudFormat.OpHasBlock);
+        U8(anchor);
+        U8(layer);
+        F32(pad);
+        EndOp(payload);
+        OpenBlock(BlockKind.Overlay, _stackHash);
+    }
+
+    public void EndItemOverlay() => CloseKind(BlockKind.Overlay, "EndItemOverlay", "without a matching BeginItemOverlay()");
+
+    /// <summary>A rect kind (1 outline, 2 filled, 6 gradient) with ImDrawFlags corners, or a frame rectangle (x0, y0 from the frame's top-left, x1, y1 from its bottom-right).</summary>
+    public void CanvasRect5(byte shape, uint abgr, float x0, float y0, float x1, float y1, float rounding, float thickness,
+        uint corners, bool frame, uint ur = 0, uint br = 0, uint bl = 0)
+    {
+        int payload = BeginOp(HudFormat.OpCanvasShape);
+        U8(shape);
+        U32(abgr);
+        F32(x0); F32(y0); F32(x1); F32(y1); F32(0); F32(0);
+        F32(rounding);
+        F32(thickness);
+        if (shape == HudFormat.ShapeRectGradient) { U32(ur); U32(br); U32(bl); }
+        U32(corners);
+        U8(frame ? (byte)1 : (byte)0);
+        EndOp(payload);
+    }
+
+    /// <summary>A polyline (7) or a convex fill (8): <paramref name="xy"/> holds x, y pairs in canvas units.</summary>
+    public void CanvasPoly(byte shape, uint abgr, IReadOnlyList<float> xy, float thickness, bool closed)
+    {
+        int n = xy.Count / 2;
+        int min = shape == HudFormat.ShapePolyline ? 2 : 3;
+        if (n < min || n > HudFormat.MaxShapePoints)
+            throw new ScriptRuntimeException($"{(shape == HudFormat.ShapePolyline ? "ImGui.CanvasPolyline" : "ImGui.CanvasConvexPolyFilled")}: {n} points ({min} to {HudFormat.MaxShapePoints})");
+        if (_pointsThisPass + n > HudFormat.MaxCanvasPoints)
+            throw new ScriptRuntimeException($"hud {Hud!.Name} drew more than {HudFormat.MaxCanvasPoints} polygon points");
+        int payload = BeginOp(HudFormat.OpCanvasShape);
+        U8(shape);
+        U32(abgr);
+        for (int i = 0; i < 6; i++) F32(0);
+        F32(0);
+        F32(thickness);
+        U16((ushort)n);
+        for (int i = 0; i < n * 2; i++) F32(xy[i]);
+        if (shape == HudFormat.ShapePolyline) U32(closed ? 1u : 0u);   // ImDrawFlags.Closed
+        EndOp(payload);
+        _pointsThisPass += n;
+    }
+
+    /// <summary>An arc (a ring segment) about x, y from angle a0 to a1 (radians, clockwise from +x).</summary>
+    public void CanvasArc(float x, float y, float radius, float a0, float a1, uint abgr, float thickness) =>
+        CanvasShape(HudFormat.ShapeArc, abgr, x, y, radius, a0, a1, 0, 0, thickness);
+
+    /// <summary>CanvasText with an alignment (the engine's bits: 1 centre x, 2 right, 4 centre y, 8 bottom).</summary>
+    public void CanvasTextAligned(float x, float y, uint abgr, string text, byte align)
+    {
+        int payload = BeginOp(HudFormat.OpCanvasText);
+        F32(x);
+        F32(y);
+        U32(abgr);
+        Str(text ?? string.Empty);
+        U8(align);
+        EndOp(payload);
+    }
+
+    /// <summary>An icon (kind and id, as Image) in the rectangle x0, y0 - x1, y1 (canvas units).</summary>
+    public void CanvasImage(byte kind, uint id, float x0, float y0, float x1, float y1, uint tint, float rounding)
+    {
+        int payload = BeginOp(HudFormat.OpCanvasImage);
+        U8(kind);
+        U32(id);
+        F32(x0); F32(y0); F32(x1); F32(y1);
+        U32(tint);
+        F32(rounding);
+        EndOp(payload);
+    }
+
+    /// <summary>A group of canvas shapes (clipped to its rectangle with <paramref name="clip"/>): an animation moves it as one.</summary>
+    public void BeginCanvasGroup(float x0, float y0, float x1, float y1, bool clip)
+    {
+        int groups = 0;
+        for (int i = _frameCount - 1; i > 0; i--)
+            if (_frames[i].Kind == BlockKind.Group) groups++;
+        if (groups >= HudFormat.MaxGroupDepth)
+            throw new ScriptRuntimeException($"canvas groups and clip rects nested deeper than {HudFormat.MaxGroupDepth}");
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpCanvasGroup, HudFormat.OpHasBlock);
+        F32(x0); F32(y0); F32(x1); F32(y1);
+        U8(clip ? (byte)1 : (byte)0);
+        EndOp(payload);
+        OpenBlock(BlockKind.Group, _stackHash);
+    }
+
+    public void EndCanvasGroup(string endName) => CloseKind(BlockKind.Group, endName, "without a matching BeginCanvasGroup() or CanvasPushClipRect()");
+
+    /// <summary>A drag source on the item before it; <paramref name="dragging"/> is what the engine last reported.</summary>
+    public void BeginDragSource(uint key, uint flags, bool dragging)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpDragSource, HudFormat.OpHasBlock);
+        U32(key);
+        U32(flags);
+        U8(dragging ? (byte)1 : (byte)0);
+        EndOp(payload);
+        OpenBlock(BlockKind.DragSource, _stackHash);
+        _frames[_frameCount - 1].Key = key;
+    }
+
+    public void EndDragSource() => CloseKind(BlockKind.DragSource, "EndDragDropSource", "without a matching BeginDragDropSource()");
+
+    /// <summary>The open drag source's key (SetDragDropPayload), or false outside one.</summary>
+    public bool CurrentDragSource(out uint key, out bool hasPayload)
+    {
+        ref Frame top = ref _frames[_frameCount - 1];
+        key = top.Kind == BlockKind.DragSource ? top.Key : 0;
+        hasPayload = top.Kind == BlockKind.DragSource && top.Items > 0;
+        return top.Kind == BlockKind.DragSource;
+    }
+
+    public void DragPayload(string type, string data)
+    {
+        int payload = BeginOp(HudFormat.OpDragPayload);
+        Str(type);
+        Str(data ?? string.Empty, HudFormat.MaxDragData);
+        EndOp(payload);
+        _frames[_frameCount - 1].Items++;
+    }
+
+    /// <summary>A drop target: kind 0 the item before it, 1 a rectangle in canvas units; the engine's highlight colours (0 = ImGui's) and rounding.</summary>
+    public void BeginDropTarget(uint key, byte kind, float x0, float y0, float x1, float y1, uint highlight, uint fill, float rounding)
+    {
+        CheckDepth();
+        int payload = BeginOp(HudFormat.OpDropTarget, HudFormat.OpHasBlock);
+        U32(key);
+        U8(kind);
+        F32(x0); F32(y0); F32(x1); F32(y1);
+        U32(highlight);
+        U32(fill);
+        F32(rounding);
+        EndOp(payload);
+        OpenBlock(BlockKind.DropTarget, _stackHash);
+        _frames[_frameCount - 1].Key = key;
+    }
+
+    public void EndDropTarget() => CloseKind(BlockKind.DropTarget, "EndDragDropTarget", "without a matching BeginDragDropTarget()");
+
+    /// <summary>The open drop target's key and how many types it accepts so far, or false outside one.</summary>
+    public bool CurrentDropTarget(out uint key, out int accepts)
+    {
+        ref Frame top = ref _frames[_frameCount - 1];
+        key = top.Kind == BlockKind.DropTarget ? top.Key : 0;
+        accepts = top.Kind == BlockKind.DropTarget ? top.Items : 0;
+        return top.Kind == BlockKind.DropTarget;
+    }
+
+    public void DropAccept(string type, uint flags)
+    {
+        int payload = BeginOp(HudFormat.OpDropAccept);
+        Str(type);
+        U32(flags);
+        EndOp(payload);
+        _frames[_frameCount - 1].Items++;
+    }
+
+    /// <summary>
+    /// An animation for the next op that can take one (written just before it, wherever it is: after a
+    /// PushID, a SameLine, a PushStyleColor). At most 4 on one op and 64 a pass.
+    /// </summary>
+    public void Animate(uint key, uint start, byte kind, byte flags, ushort styleColor, float time, float p1, float p2, uint color)
+    {
+        ScriptHud hud = Hud ?? throw new ScriptRuntimeException("ImGui calls only work inside a hud's OnRender");
+        if (_animCount >= HudFormat.MaxAnimsPerOp)
+            throw new ScriptRuntimeException($"ImGui.Animate: at most {HudFormat.MaxAnimsPerOp} animations on one item");
+        if (_animsThisPass + _animCount >= HudFormat.MaxAnimations)
+            throw new ScriptRuntimeException($"hud {hud.Name} asked for more than {HudFormat.MaxAnimations} animations");
+        Span<byte> b = _anim.AsSpan(_animCount * AnimOpSize, AnimOpSize);
+        b[0] = HudFormat.OpAnimate;
+        b[1] = 0;
+        BinaryPrimitives.WriteUInt16LittleEndian(b[2..], AnimOpSize - 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(b[4..], key);
+        BinaryPrimitives.WriteUInt32LittleEndian(b[8..], start);
+        b[12] = kind;
+        b[13] = flags;
+        BinaryPrimitives.WriteUInt16LittleEndian(b[14..], styleColor);
+        BinaryPrimitives.WriteSingleLittleEndian(b[16..], float.IsFinite(time) ? time : 0f);
+        BinaryPrimitives.WriteSingleLittleEndian(b[20..], float.IsFinite(p1) ? p1 : 0f);
+        BinaryPrimitives.WriteSingleLittleEndian(b[24..], float.IsFinite(p2) ? p2 : 0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(b[28..], color);
+        _animCount++;
+    }
+
+    /// <summary>Animations waiting for their target (the next op that can take one).</summary>
+    public int PendingAnimations => _animCount;
+
+    /// <summary>Writes the waiting Animate ops just before their target's header.</summary>
+    private void FlushAnims(ScriptHud hud)
+    {
+        if (hud.OpCount + _animCount >= MaxOps)
+            throw new ScriptRuntimeException($"hud {hud.Name} drew more than {MaxOps} items");
+        int n = _animCount * AnimOpSize;
+        Ensure(hud, n);
+        _anim.AsSpan(0, n).CopyTo(hud.Scratch.AsSpan(hud.ScratchLength));
+        hud.ScratchLength += n;
+        hud.OpCount += _animCount;
+        _animsThisPass += _animCount;
+        _animCount = 0;
+        CheckBytes();
+    }
+
+    /// <summary>Animations a block's end (or the pass's) left with nothing to animate go, with one note per hud.</summary>
+    private void DropPendingAnims()
+    {
+        if (_animCount == 0) return;
+        _animCount = 0;
+        ScriptHud hud = Hud!;
+        if (hud.AnimWarned) return;
+        hud.AnimWarned = true;
+        hud.Ctx.Host.Print($"hud {hud.Name}: ImGui.Animate applies to the next item or shape, and nothing followed it before its block or the pass ended");
     }
 
     private void CheckDepth()
@@ -973,14 +1939,23 @@ internal sealed class HudRecorder
         U32(key);
         Str(label ?? string.Empty);
         NoteKey(Hud!, key, label ?? string.Empty);
+        if (CanReportItem(_curCode)) _lastItemKey = key;
     }
 
     private int BeginOp(byte code, byte opFlags = 0)
     {
         ScriptHud hud = Hud ?? throw new ScriptRuntimeException("ImGui calls only work inside a hud's OnRender");
+        CheckBelongs(code);
+        if (_animCount > 0 && IsAnimTarget(code)) FlushAnims(hud);   // op level 5: its animations go just before it
         if (hud.OpCount >= MaxOps)
             throw new ScriptRuntimeException($"hud {hud.Name} drew more than {MaxOps} items");
         hud.OpCount++;
+        _curCode = code;
+        if (IsItemCode(code))
+        {
+            _lastItemAt = hud.ScratchLength;   // this op's header (its flags byte follows the code)
+            _lastItemKey = 0;                  // Keyed sets it for an item that has one
+        }
         Ensure(hud, 4);
         hud.Scratch[hud.ScratchLength++] = code;
         hud.Scratch[hud.ScratchLength++] = opFlags;

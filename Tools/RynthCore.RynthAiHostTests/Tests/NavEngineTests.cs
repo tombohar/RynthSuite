@@ -52,6 +52,7 @@ internal static class NavEngineTests
         r.Add("nav engine (11-28): back from a fight, nothing of the route near in sight: the map's way to the waypoint", InSightNoneFallsBack);
         r.Add("nav engine (11-28): a fight during the walk to the route in sight: looked at again from where it ends", InSightInterrupted);
         r.Add("nav engine (11-28): Lugian Excavations 0x02E7 on the real dats: the patrol's legs are clear walks, the 18:56 wall stuck isn't, and the route in sight is found from there and from the rooms off the route (if the dats are here)", InSightLugianRealDats);
+        r.Add("use when passing (12-09): Lugian Excavations 0x02E7 on the real dats: an object along a patrol leg is in sight, one behind the 18:56 stuck's wall isn't (if the dats are here)", UseWhenPassingSightLugianRealDats);
         r.Add("nav engine (11-29): the map's long way back through fight after fight: planned again after each while it gets nearer; three that bring it no nearer end it", LongWalkThroughFights);
         r.Add("nav engine (11-29): the nearest waypoint on foot (the patrol's start with nothing in sight): the shortest walk of the nearest few and the old start", NearestOnFootPick);
         r.Add("nav engine: Go To Closest Waypoint off keeps the last waypoint (hazard/corpse still rejoin)", ResumeNearestOff);
@@ -100,6 +101,12 @@ internal static class NavEngineTests
         r.Add("nav engine (11-29): a Vendor point whose window never opens says so once and goes on after 20 s", VendorPointNeverOpens);
         r.Add("nav engine (11-29): a Vendor point whose vendor can't be found says so once and goes on after 15 s", VendorPointNotFound);
         r.Add("nav engine (11-29): a vendor opened by hand away from a Vendor point changes nothing", VendorOpenedElsewhere);
+        r.Add("nav engine (12-05): inside a waypoint's reach with no clear walk on to the next on the dungeon map: walks on to it, turns at half a yard", MapGateArrival);
+        r.Add("nav engine (12-05): a clear walk on (or a map that can't say): the waypoint is taken at the reach as before", MapGateClearOrUnknown);
+        r.Add("nav engine (12-05): a sweep-pass with no clear walk on: held, the walk goes back to the waypoint", MapGateSweepPass);
+        r.Add("nav engine (12-05): a dense waypoint isn't skipped when the walk past it to the one after isn't clear", MapGateDenseSkip);
+        r.Add("nav engine (12-05): a held turn is taken after 4 s wherever the walk got to (never circled)", MapGateTimeCap);
+        r.Add("nav engine (12-05): Daiklos Dungeon 0x0185 on the real dats: from the 22:02 snag the next waypoint is behind a barrel stack and the current one isn't, and so for recovery #78's second point (if the dats are here)", MapGateDaiklosRealDats);
     }
 
     // ── Rig ───────────────────────────────────────────────────────────────────
@@ -798,6 +805,135 @@ internal static class NavEngineTests
         Check.Eq(LogCount("back from a pause"), 0, "nothing re-picked");
     }
 
+    // ── Map turn gate (12-05) ─────────────────────────────────────────────────
+    // Daiklos Dungeon 0x0185: waypoints taken at the 1.5 yd reach, by a dense skip or a sweep-pass, a yard off the route
+    // after a fight, and nav steered at the next one through the barrel stack the leg went round.
+
+    /// <summary>A barrel stack's west face north of [1] (east 9.2, north 1 to 6): the leg [1]->[2] (east 10) passes it,
+    /// a walk from short of [1] straight to [2] doesn't.</summary>
+    private static readonly (double, double, double, double)[] Stack = { (1, 9.2, 6, 9.2) };
+
+    private static NavRouteParser Corner() => Route(RT.Circular, Pt(0, 0), Pt(0, 10), Pt(6, 10), Pt(6, 0));
+
+    private static void MapGateArrival()
+    {
+        FakeHost.Reset(); At(0, 8.6);                   // 1.4 yd short of [1]: inside the 1.5 yd reach
+        var p = new FakePlanner { InSight = Walls(Stack) };
+        var nav = new Nav(Corner(), idx: 1, planner: p);
+        nav.Tick();
+        Check.Eq(nav.Idx, 1, "held on [1]: no clear walk to [2] from 1.4 yd short of it");
+        At(0, 8.95); nav.Tick();                        // 1.05 yd: the walk to [2] still crosses the stack
+        Check.Eq(nav.Idx, 1, "still held at 1.05 yd (the doorway reach would have taken it)");
+        At(0, 9.6); nav.Tick();                         // 0.4 yd
+        Check.Eq(nav.Idx, 2, "taken at half a yard");
+        Check.Eq(LogCount("held to 0.5yd: no clear walk to the next on the dungeon map"), 1, "the arrival line says it was held");
+    }
+
+    private static void MapGateClearOrUnknown()
+    {
+        foreach (bool? answer in new bool?[] { true, null })
+        {
+            FakeHost.Reset(); At(0, 8.6);
+            var nav = new Nav(Corner(), idx: 1, planner: new FakePlanner { InSight = _ => answer });
+            nav.Tick();
+            string what = answer == true ? "a clear walk on" : "the map can't say";
+            Check.Eq(nav.Idx, 2, $"{what}: [1] taken at 1.4 yd as before");
+            Check.Eq(LogCount("held to"), 0, $"{what}: nothing held");
+        }
+        // No planner at all (outdoors, nothing set): as before.
+        FakeHost.Reset(); At(0, 8.6);
+        var bare = new Nav(Corner(), idx: 1);
+        bare.Tick();
+        Check.Eq(bare.Idx, 2, "no planner: as before");
+    }
+
+    private static void MapGateSweepPass()
+    {
+        foreach (bool walls in new[] { true, false })
+        {
+            FakeHost.Reset(); At(2, 8);                 // 2.8 yd from [1], inside its 3.75 yd sweep
+            var nav = new Nav(Corner(), idx: 1, planner: new FakePlanner { InSight = walls ? Walls(Stack) : _ => true });
+            nav.Tick();
+            At(2.5, 7.5); nav.Tick();                   // 0.7 yd farther out: a sweep-pass
+            if (walls)
+            {
+                Check.Eq(nav.Idx, 1, "held: from here the walk to [2] crosses the stack, the walk to [1] doesn't");
+                Check.Eq(LogCount("sweep-pass"), 0, "no sweep-pass");
+            }
+            else
+            {
+                Check.Eq(nav.Idx, 2, "a clear walk on: the sweep-pass as before");
+                Check.Eq(LogCount("sweep-pass [1]"), 1, "said");
+            }
+        }
+    }
+
+    private static void MapGateDenseSkip()
+    {
+        foreach (bool walls in new[] { true, false })
+        {
+            FakeHost.Reset(); At(0, 8.6);               // on [1] (0.4 yd); [2] 1.4 yd on, inside the reach
+            var route = Route(RT.Circular, Pt(0, 0), Pt(0, 9), Pt(0, 10), Pt(6, 10), Pt(6, 0));
+            var nav = new Nav(route, idx: 1, planner: new FakePlanner { InSight = walls ? Walls(Stack) : _ => true });
+            nav.Tick();
+            if (walls)
+            {
+                Check.Eq(nav.Idx, 2, "[2] kept: the walk past it to [3] crosses the stack");
+                Check.Eq(LogCount("dense waypoint"), 0, "nothing skipped");
+            }
+            else
+            {
+                Check.Eq(nav.Idx, 3, "a clear walk on: [2] skipped as before");
+                Check.Eq(LogCount("skipped 1 dense waypoint"), 1, "said");
+            }
+        }
+    }
+
+    private static void MapGateTimeCap()
+    {
+        FakeHost.Reset(); At(0, 8.6);
+        var nav = new Nav(Corner(), idx: 1, planner: new FakePlanner { InSight = Walls(Stack) });
+        nav.Run(3.5);                                   // the fake character doesn't move: it never gets nearer
+        Check.Eq(nav.Idx, 1, "held for 3.5 s");
+        nav.Run(1.0);
+        Check.Eq(nav.Idx, 2, "taken after 4 s");
+    }
+
+    private static void MapGateDaiklosRealDats()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        var before = DungeonPathfinder.StaticMeshSource;
+        try
+        {
+            DungeonPathfinder.StaticMeshSource = lb => loader.GetDungeonStaticMeshes(lb);
+            const uint lb = 0x0185;
+            DungeonPathfinder.InvalidateCache();
+            var geo = DungeonPathfinder.GetGeometry(lb, loader.CellDat, loader.DungeonLOS)!;
+            Check.True(geo.PlacedCount > 0, $"0x0185's barrels are on its map ({geo.PlacedCount} placed)");
+            const double ox = 0x01 * 192.0, oy = 0x85 * 192.0;
+            static NavPoint P(double x, double y) => new() { Type = T.Point, NS = DungeonGeometry.WorldToNav(oy + y), EW = DungeonGeometry.WorldToNav(ox + x), Z = -11.81 / 240.0 };
+            bool? From(double x, double y, NavPoint t) => NavRecoveryPlanner.WalkInSightOn(geo, DungeonGeometry.WorldToNav(oy + y), DungeonGeometry.WorldToNav(ox + x), -12.0, t);
+
+            // 22:02:48 "arrived at [49] dist=1.2yd", then stuck at (34.32, -48.84) heading for [50] through the stack in cell 0194.
+            Check.Eq(From(34.32, -48.84, P(32.69, -46.21)), (bool?)false, "from the 22:02 snag, no clear walk to [50] (a barrel stack between)");
+            Check.Eq(From(34.32, -48.84, P(33.10, -49.18)), (bool?)true, "a clear walk back to [49]: the gate holds the turn there");
+            Check.Eq(From(33.10, -49.18, P(32.69, -46.21)), (bool?)true, "and the leg [49]->[50] the route laid is clear");
+
+            // Recovery #78 (22:04:02) from (25.99, -63.81): its first point (27.00, -63.31) 1.1 m off, its second through cell 0197's stack.
+            Check.Eq(From(25.99, -63.81, P(26.50, -60.81)), (bool?)false, "recovery #78: no clear walk to its second point from where it took the first");
+            Check.Eq(From(25.99, -63.81, P(27.00, -63.31)), (bool?)true, "a clear walk to the first: held there");
+        }
+        finally
+        {
+            DungeonPathfinder.StaticMeshSource = before;
+            DungeonPathfinder.InvalidateCache();
+            loader.Dispose();
+        }
+    }
+
     // ── Back to the route in sight (11-28) ───────────────────────────────────
     // Lugian Excavations, a melee patrol with Monster Range 20 m: after the fights nav steered straight at the patrol's
     // waypoint behind a wall and ran into it. The dungeon map's straight-walk answer is faked here by walls on the plan.
@@ -1081,6 +1217,40 @@ internal static class NavEngineTests
             if (a == true) LastClear = target;
             return a;
         }
+    }
+
+    private static void UseWhenPassingSightLugianRealDats()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        try
+        {
+            var geo = DungeonPathfinder.GetGeometry(0x02E7, loader.CellDat, loader.DungeonLOS);
+            Check.True(geo != null, "Lugian Excavations loaded");
+            if (geo == null) return;
+            var pts = LugianPatrol.Select(p => World(p.X, p.Y, p.Z)).ToList();
+            int n = pts.Count, seen = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var a = pts[i];
+                var b = pts[(i + 1) % n];
+                if (NavRecoveryPlanner.WalkInSightOn(geo, a.NS, a.EW, a.Z * 240.0, b) != true) continue;
+                // A clear walk: an object at the leg's end is in sight from its start.
+                if (RynthAiPlugin.UseWhenPassingInSightOn(geo, a.NS, a.EW, a.Z * 240.0, b.NS, b.EW, b.Z * 240.0)) seen++;
+                else Console.WriteLine($"    [{i}]->[{(i + 1) % n}] a clear walk but the object not in sight");
+            }
+            Check.True(seen >= n - 4, $"objects at the ends of the clear patrol legs are in sight ({seen}/{n})");
+
+            var stuck = World(2 * 192 + 332.13, 0xE7 * 192 - 397.02, 0);
+            var behind = pts[15];
+            Check.False(RynthAiPlugin.UseWhenPassingInSightOn(geo, stuck.NS, stuck.EW, 0, behind.NS, behind.EW, behind.Z * 240.0),
+                "from the 18:56 stuck, an object at [15] (behind the wall) is not in sight");
+            Check.True(RynthAiPlugin.UseWhenPassingInSightOn(geo, stuck.NS, stuck.EW, 0, stuck.NS, stuck.EW, 0),
+                "an object where the character stands is in sight");
+        }
+        finally { DungeonPathfinder.InvalidateCache(); }
     }
 
     private static void InSightLugianRealDats()

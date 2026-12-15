@@ -52,9 +52,15 @@ public static class KiteModes
     /// On the DEFAULT line, Default resolves to Off (safe: no pull until the player opts in).
     /// </summary>
     public static string Effective(MonsterRule? rule, MonsterRule? defaultRule)
+        => Effective(rule, defaultRule, out _);
+
+    /// <summary><see cref="Effective(MonsterRule?, MonsterRule?)"/>, saying which rule gave the mode
+    /// (<paramref name="from"/>; null = neither asks, so Off).</summary>
+    public static string Effective(MonsterRule? rule, MonsterRule? defaultRule, out MonsterRule? from)
     {
+        from = null;
         string own = Normalize(rule?.Kite);
-        if (own != Default) return own;
+        if (own != Default) { from = rule; return own; }
         // The DEFAULT row itself: Default means Off.
         if (rule != null && defaultRule != null
             && ReferenceEquals(rule, defaultRule))
@@ -62,7 +68,9 @@ public static class KiteModes
         if (rule != null && string.Equals(rule.Name, "Default", StringComparison.OrdinalIgnoreCase))
             return Off;
         string fromDefault = Normalize(defaultRule?.Kite);
-        return fromDefault == Default ? Off : fromDefault;
+        if (fromDefault == Default) return Off;
+        from = defaultRule;
+        return fromDefault;
     }
 
     /// <summary>True when combat should pull this monster before finishing it.</summary>

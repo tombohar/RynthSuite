@@ -37,6 +37,8 @@ internal sealed class RynthRadarUi
     // Cleared with the visited cells on a landblock change. (2026-10-02 flood work.)
     private readonly System.Collections.Generic.Dictionary<int, (string Name, byte Kind, string Label)> _staticKinds = new();
     private int _creatureNpcLandblock;
+    // Doors of this snapshot already drawn with their D# label (the lever pass skips them).
+    private System.Collections.Generic.HashSet<uint>? _leverLabelled;
     // Radar kind per creature (monster, NPC, player, vendor, your pet), settled answers only,
     // per landblock. Fellows are players looked up live (membership changes).
     private readonly System.Collections.Generic.Dictionary<int, (string Name, byte Kind)> _creatureKinds = new();
@@ -490,6 +492,13 @@ internal sealed class RynthRadarUi
                 if (kind == 0) continue;
             }
 
+            // A door a lever opens is D1, D2 ...; its lever (below) L1, L2 ... (LeverDoorLabels).
+            if (kind == KindDoor && indoor && LeverDoorLabels.DoorLabel(landblock, uid) is { Length: > 0 } dl)
+            {
+                label = dl;
+                (_leverLabelled ??= new()).Add(uid);
+            }
+
             payload.Markers.Add(new RadarMarker
             {
                 Kind = kind,
@@ -498,6 +507,22 @@ internal sealed class RynthRadarUi
                 Id = uid,
             });
         }
+
+        // The lever doors and their levers the client hasn't got in view yet, from ACE's data, and every lever.
+        if (indoor)
+            foreach (var spot in LeverDoorLabels.Spots(landblock))
+            {
+                if (!spot.IsLever && _leverLabelled != null && _leverLabelled.Contains(spot.Id)) continue;
+                if (!TryLandblockOffset(spot.Cell, landblock, indoor, out float sgx, out float sgy)) continue;
+                payload.Markers.Add(new RadarMarker
+                {
+                    Kind = KindDoor,
+                    X = spot.X + sgx, Y = spot.Y + sgy, Z = spot.Z,
+                    Label = spot.Label,
+                    Id = spot.Id,
+                });
+            }
+        _leverLabelled?.Clear();
 
         // Corpses come and go within one landblock: forget them past a few hundred (re-read is cheap).
         if (_corpseKillers.Count > 512) _corpseKillers.Clear();

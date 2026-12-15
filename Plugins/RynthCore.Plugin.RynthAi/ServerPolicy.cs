@@ -32,6 +32,9 @@ namespace RynthCore.Plugin.RynthAi;
 /// missing. The state is kept in a process-wide environment variable, so a plugin reloaded inside a Thread
 /// still knows; a logout forgets it (the next login's [REALM] line says where the character is).
 ///
+/// PC build only (pc/*, never release/*): the dungeon explore (/ra dunnav-explore) isn't held to this in Threads;
+/// DreamWeave's owner OK'd that for Tom to test (2026-11-13). Releases keep the explore off in Threads too.
+///
 /// A world name the client can't give yet counts as "not listed": the check is repeated while a patrol
 /// runs, so one that is running when the character enters a Thread is stood down at once.
 /// </summary>
@@ -49,7 +52,6 @@ internal static class ServerPolicy
     private const string ThreadVar = "RYNTHAI_THREAD_RUN";
 
     public const string PatrolOffMessage = "[RynthAi] The dungeon patrol is turned off in Threads on DreamWeave (its owners asked for that).";
-    public const string DunNavToOffMessage = "[RynthAi] DunNav-To is turned off in Threads on DreamWeave (its owners asked for that).";
 
     /// <summary>A Thread run: the dungeon landblock it is in (0 = not known yet) and the landblock the gem was
     /// used in (0 = none: the run was learned from a [REALM] line).</summary>

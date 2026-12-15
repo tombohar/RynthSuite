@@ -42,6 +42,8 @@ internal static class LootNothingLineTests
         r.Add("nothing to loot: a chest whose only match is a Keep # at its count ends with 'you already have enough'", CappedChestSaysNothingToLoot);
         r.Add("nothing to loot: a corpse with no matching item keeps 'matches the loot profile'", NoMatchKeepsOldLine);
         r.Add("nothing to loot: a corpse whose only match is a mana stone at its keep count ends with 'you already have enough'", CappedManaStoneSaysNothingToLoot);
+        r.Add("chat messages: Loot pickups off loots the same and says no 'Looted'; the log has it", PickupsOff);
+        r.Add("chat messages: Loot details off says no 'Keep #' or 'Nothing to loot'; the log has them", DetailsOff);
     }
 
     // ── Clock and world ───────────────────────────────────────────────────────
@@ -208,6 +210,24 @@ internal static class LootNothingLineTests
         Check.True(Said("Looted [KeepUpTo] Black Opal"), $"and said ({ChatDump()})");
         Check.False(Said("Nothing to loot"), "no 'nothing to loot' line");
         Check.False(Said("matches the loot profile"), "nor 'nothing matches'");
+    });
+
+    private static void PickupsOff() => Clocked(() =>
+    {
+        LootCorpse(keepOne: true, gemInPack: false, bot => bot.S.ChatLootPickups = false);
+        Check.True(FakeHost.ExternalMoves.Any(m => m.Id == Gem && m.Target == Player), "the gem is still looted");
+        Check.False(Said("Looted ["), $"no pickup line in chat ({ChatDump()})");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Looted [KeepUpTo] Black Opal")), "the log has it");
+        Check.True(Said("Keep # 'Gems': have 0/1"), $"loot details are their own box ({ChatDump()})");
+    });
+
+    private static void DetailsOff() => Clocked(() =>
+    {
+        LootCorpse(keepOne: true, gemInPack: true, bot => bot.S.ChatLootDetails = false);
+        Check.False(Said("Keep #"), $"no Keep # line ({ChatDump()})");
+        Check.False(Said("Nothing to loot"), $"no end line ({ChatDump()})");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Keep # 'Gems': have 1/1")), "the log has the Keep # line");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Nothing to loot on Corpse of Brier Wasp")), "and the end line");
     });
 
     private static void CappedChestSaysNothingToLoot() => Clocked(() =>

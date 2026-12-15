@@ -10,7 +10,11 @@
         <!-- Status bar -->
         <Border DockPanel.Dock="Bottom" Background="#181825" BorderBrush="#45475A"
                 BorderThickness="0,1,0,0" Padding="4,2">
-            <TextBlock Name="StatusText" Foreground="#A6E3A1"/>
+            <DockPanel LastChildFill="True">
+                <Button Name="ReloadButton" DockPanel.Dock="Right" Content="Reload" IsVisible="False"
+                        Click="Reload_Click" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock Name="StatusText" Foreground="#A6E3A1" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </DockPanel>
         </Border>
 
         <!-- Add row -->

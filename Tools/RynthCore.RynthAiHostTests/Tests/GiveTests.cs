@@ -58,6 +58,39 @@ internal static class GiveTests
         r.Add("give: /ub givea queues a give-all (0), so an unreadable count there sends the whole object", GiveAllQueuesWholeStack);
         r.Add("give: a target that stays busy for a minute is skipped and counted", BusyGivesUpAfterAMinute);
         r.Add("give: a no-answer re-send that could not go out still counts as a try", FailedResendCountsAsATry);
+        r.Add("give: a saved Give Interval of 150 (the old default) loads as 0; a tuned one is kept", OldGiveIntervalLoadsAsZero);
+        r.Add("give: with the interval at 0 each give goes on the tick the last was answered", ZeroIntervalNoGap);
+        r.Add("give profile: one actiontrygiveprofile call hands the NPC every matching stack (UB's ItemGiver); 1 while going, 0 when done", MetaProfileGivesAll);
+        r.Add("give profile: a stack the NPC never took is not offered again, so a meta looping until 0 ends", MetaProfileNotTakenNotOfferedAgain);
+        r.Add("give: a target that takes nothing for 3 stacks in a row ends the run (timed out), the rest not sent", RunTimesOutAfterThreeUntaken);
+    }
+
+    private static void OldGiveIntervalLoadsAsZero()
+    {
+        Check.Eq(new LegacyUiSettings().GiveQueueIntervalMs, 0, "new settings: 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(150), 0, "saved 150 (the default until 2026-10-12) -> 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(0), 0, "0 stays 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(-5), 0, "nonsense -> 0");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(200), 200, "a tuned value is kept");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(9000), 2000, "clamped to the slider's 2000");
+        var old = System.Text.Json.JsonSerializer.Deserialize("{\"GiveQueueIntervalMs\":150}", RynthAiJsonContext.Default.LegacyUiSettings)!;
+        Check.Eq(old.GiveQueueIntervalMs, 150, "the old profile really carries 150");
+        Check.Eq(LegacyUiSettings.MigrateGiveQueueIntervalMs(old.GiveQueueIntervalMs), 0, "an old profile with 150 loads as 0");
+    }
+
+    private static void ZeroIntervalNoGap()
+    {
+        var w = new World();
+        w.S.GiveQueueIntervalMs = 0;
+        // The fake server answers every give at once. Run ticks the queue 20 times with the clock
+        // standing still: each answer is seen on the next tick and the next give leaves on that tick,
+        // so all three go with no time passing. With the old 150 ms floor only the first would.
+        w.Run("/ub give Mana Mote to Town Crier");
+        Check.Eq(FakeHost.Gives.Count, 3, "all three given, each as soon as the last was answered, no time passing");
+        var w2 = new World();
+        w2.S.GiveQueueIntervalMs = 150;
+        w2.Run("/ub give Mana Mote to Town Crier");
+        Check.Eq(FakeHost.Gives.Count, 1, "a 150 ms floor (the old default) holds the second give though the server answered");
     }
 
     private sealed class World
@@ -67,6 +100,7 @@ internal static class GiveTests
         /// <summary>The queue's fake millisecond clock.</summary>
         public long Now;
         public readonly WorldObjectCache Cache;
+        public readonly RynthCoreHost Host;
 
         public World()
         {
@@ -88,7 +122,7 @@ internal static class GiveTests
                 FakeHost.ItemTypes[id] = 0x80;   // misc
             }
             FakeHost.Wielded[WornMote] = 0x8000;   // worn: never given
-            var host = FakeHost.Create(playerId: Player);
+            var host = Host = FakeHost.Create(playerId: Player);
             typeof(RynthPluginBase).GetMethod("Attach", Any)!.Invoke(P, new object[] { FakeHost.LastApi });
             var dash = (LegacyDashboardRenderer)RuntimeHelpers.GetUninitializedObject(typeof(LegacyDashboardRenderer));
             typeof(LegacyDashboardRenderer).GetField("_profileLoaded", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(dash, true);   // a stand-in with its profile in memory
@@ -149,6 +183,93 @@ internal static class GiveTests
         public bool ChatHas(string part) => FakeHost.Chat.Any(c => c.Contains(part, StringComparison.Ordinal));
 
         public uint[] GivenItems => FakeHost.Gives.Select(g => g.Item).ToArray();
+
+        /// <summary>A meta's expression engine wired to this plugin's give queue, as MetaManager wires it.</summary>
+        public RynthCore.Plugin.RynthAi.Meta.ExpressionEngine MetaEngine()
+        {
+            FakeHost.Bitfields[Npc] = 0x4;   // an NPC: not a player, not attackable (actiontrygiveprofile gives to NPCs only)
+            Cache.OnCreateObject(Npc);
+            Cache.Tick();
+            Directory.CreateDirectory(RynthCore.Plugin.RynthAi.Meta.ExpressionEngine.ItemGiverDir);
+            var p = new LootProfile { Name = "give all" };
+            p.Rules.Add(new LootRule { Name = "All", Action = LootAction.Keep });
+            p.Save(Path.Combine(RynthCore.Plugin.RynthAi.Meta.ExpressionEngine.ItemGiverDir, "giveall.json"));
+            var e = ExpressionTests.Engine(Host, playerId: Player);
+            e.SetObjectCache(Cache);
+            e.ProfileGive = P.StartMetaProfileGive;
+            return e;
+        }
+
+        /// <summary>
+        /// One tick, as the game has it after a give to an NPC: the server destroys the item it took, and
+        /// the client's delete takes it off the cache's pack list (the list actiontrygiveprofile reads).
+        /// </summary>
+        public void TickWithDeletes(long advanceMs = 0)
+        {
+            Tick(advanceMs);
+            foreach (var (item, owner) in FakeHost.Containers.ToArray())
+                if (owner == Npc && Cache[unchecked((int)item)] != null) Cache.OnDeleteObject(item);
+        }
+    }
+
+    // Backticks: an unquoted name with a space doesn't reach the action as one argument.
+    private const string ProfileGiveExpr = "actiontrygiveprofile[`giveall.json`,`Town Crier`]";
+
+    private static void MetaProfileGivesAll()
+    {
+        var w = new World();
+        w.AddStack(Carapace, "Olthoi Slayer Carapace", 3);
+        w.NpcTakesOnePerGive();
+        var e = w.MetaEngine();
+        Check.Eq(e.Evaluate(ProfileGiveExpr), "1", "the run starts");
+        w.TickWithDeletes();
+        int sent = FakeHost.Gives.Count;
+        Check.Eq(e.Evaluate(ProfileGiveExpr), "1", "called again mid-run: still going");
+        Check.Eq(FakeHost.Gives.Count, sent, "and that call sends nothing of its own");
+        for (int i = 0; i < 40; i++) w.TickWithDeletes();   // no more meta calls: the run carries on by itself
+        foreach (uint id in new[] { Mote1, Mote2, Mote3, Other })
+            Check.True(w.GivenItems.Contains(id), $"0x{id:X8} handed in");
+        Check.Eq(w.GivenItems.Count(id => id == Carapace), 3, "the stack fed to the NPC one per give until gone");
+        Check.False(w.GivenItems.Contains(WornMote), "worn gear stays on");
+        Check.True(FakeHost.Gives.All(g => g.Target == Npc), "all to the NPC");
+        Check.True(w.ChatHas("Give queue complete: 7 item(s) given"), "the run's summary");
+        Check.Eq(e.Evaluate(ProfileGiveExpr), "0", "nothing left: 0");
+    }
+
+    private static void MetaProfileNotTakenNotOfferedAgain()
+    {
+        var w = new World();
+        // The NPC never answers Mote2; everything else lands.
+        FakeHost.GiveHandler = (item, target, _) => { if (item != Mote2) FakeHost.Containers[item] = target; };
+        var e = w.MetaEngine();
+        int calls = 0;
+        // A meta that calls the action every pulse until it says 0.
+        while (calls < 100 && e.Evaluate(ProfileGiveExpr) == "1") { calls++; w.TickWithDeletes(1000); }
+        Check.True(calls < 100, "the loop ends");
+        Check.Eq(w.GivenItems.Count(id => id == Mote2), 2, "the untaken stack: two tries, never offered again");
+        foreach (uint id in new[] { Mote1, Mote3, Other })
+            Check.Eq(w.GivenItems.Count(g => g == id), 1, $"0x{id:X8} handed in once");
+        Check.True(w.ChatHas("1 stack(s) skipped"), "the summary counts the skip");
+    }
+
+    private static void RunTimesOutAfterThreeUntaken()
+    {
+        var w = new World();
+        FakeHost.GiveLands = false;   // the target never takes anything
+        foreach (uint id in new[] { Mote1, Mote2, Mote3, Other }) w.Call("EnqueueGive", id, Npc, 0);
+        for (int i = 0; i < 20; i++) w.Tick(3001);
+        Check.Eq(FakeHost.Gives.Count, 6, "three stacks, two tries each");
+        Check.False(w.GivenItems.Contains(Other), "the fourth is never sent");
+        Check.True(w.ChatHas("took nothing for 3 stacks in a row"), "and it says why it stopped");
+        Check.True(w.ChatHas("timed out with 1 stack(s) left"), "the summary says it timed out");
+
+        // One stack taken resets the count: untaken, taken, untaken, untaken runs to the end.
+        var w2 = new World();
+        FakeHost.GiveHandler = (item, target, _) => { if (item == Mote2) FakeHost.Containers[item] = target; };
+        foreach (uint id in new[] { Mote1, Mote2, Mote3, Other }) w2.Call("EnqueueGive", id, Npc, 0);
+        for (int i = 0; i < 20; i++) w2.Tick(3001);
+        Check.Eq(FakeHost.Gives.Count, 7, "every stack tried");
+        Check.False(w2.ChatHas("took nothing"), "no time-out");
     }
 
     private static void UbGivesAll()

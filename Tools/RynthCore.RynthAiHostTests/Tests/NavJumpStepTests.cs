@@ -11,8 +11,8 @@ using RynthCore.RynthAiTests.Harness;
 namespace RynthCore.RynthAiHostTests.Tests;
 
 // Jump steps for routes made by hand, and ranav[] (2026-11-18). Thread 0x00C1's pit, where the fighting is, can
-// only be dropped into, and recording a route doesn't see a jump, so a script runs a route per Thread
-// ("There are a lot of places jumps are required to reach"):
+// only be dropped into, and recording a route doesn't see a jump, so threads.lua's Places run a route per Thread
+// (Tom: "There are a lot of places jumps are required to reach"):
 //   - /ra nav addjump [ms] [shift] adds a Jump step where you stand, facing your way (300 ms by default), saved;
 //   - while recording, the next point waits until you have jumped and landed (never one in the air);
 //   - ranav[] tells a script which route is loaded, where it is on it and whether a Once route has ended.

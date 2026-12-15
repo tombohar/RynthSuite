@@ -52,6 +52,8 @@
     <Compile Include="..\Shared\ClientDataFolder.cs" Link="Shared\ClientDataFolder.cs" />
     <!-- One logged, guarded way to use an object (who used what, and why). -->
     <Compile Include="..\Shared\UseAudit.cs" Link="Shared\UseAudit.cs" />
+    <!-- One server under two spellings (announced world name, launcher name): the compact key that finds its folder. -->
+    <Compile Include="..\Shared\ServerNameKey.cs" Link="Shared\ServerNameKey.cs" />
     <!-- Movement calls logged with the subsystem that sent them (stuck-cast diagnosis, 2026-10-05). -->
     <Compile Include="..\Shared\MoveAudit.cs" Link="Shared\MoveAudit.cs" />
     <!-- One server action at a time, paced on the server's answers (stuck use/cast, 2026-10-06). -->
@@ -67,6 +69,7 @@
     <Compile Include="..\Shared\KillCounter.cs" Link="Shared\KillCounter.cs" />
     <Compile Include="..\Shared\TrackerSessionStore.cs" Link="Shared\TrackerSessionStore.cs" />
     <Compile Include="..\Shared\SessionStats.cs" Link="Shared\SessionStats.cs" />
+    <Compile Include="..\Shared\XpReport.cs" Link="Shared\XpReport.cs" />
     <Compile Include="..\Shared\SessionStatsTracker.cs" Link="Shared\SessionStatsTracker.cs" />
     <!-- ImGui.NET bound to the engine's cimgui (RynthILT links the same file). -->
     <Compile Include="..\Shared\ImGuiNativeBinding.cs" Link="Shared\ImGuiNativeBinding.cs" />
@@ -82,6 +85,8 @@
     <Compile Include="..\Shared\RynthAiHubApi.cs" Link="Shared\RynthAiHubApi.cs" />
     <!-- Save failures said in chat with the reason and the fix (2026-10-13; RynthILT links it too). -->
     <Compile Include="..\Shared\DataWriteGuard.cs" Link="Shared\DataWriteGuard.cs" />
+    <!-- The settings profile marker (active_profile.txt), shared with the Monster Editor. -->
+    <Compile Include="..\Shared\ActiveProfileMarker.cs" Link="Shared\ActiveProfileMarker.cs" />
     <!-- The active server (plugin API v86 GetServerStateJson) and its owner's "RynthServer.Profile"
          JSON: the Mini Remote's Crafting tab shows the server's own salvage from it. -->
     <Compile Include="..\Shared\EngineServerState.cs" Link="Shared\EngineServerState.cs" />
@@ -110,10 +115,6 @@
          C:\Games\RynthSuite\RynthAi\Data wins over the built-in one. -->
     <EmbeddedResource Include="Data\creature_weakness.json" />
     <None Include="Data\creature_weakness.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <!-- The feature catalog (Find a Feature, Features/FeatureCatalog.cs): every Docs\features\*.json, the
-         same files the website's search reads. Logical names "RynthAi.Features.<file>.json", enumerated
-         at run time, so a new area's file is picked up without touching this line. -->
-    <EmbeddedResource Include="..\..\Docs\features\*.json" LogicalName="RynthAi.Features.%(Filename)%(Extension)" Link="Features\Catalog\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -150,8 +151,6 @@
   <ItemGroup>
     <!-- Install-folder resolver (env, HKCU, HKLM, default C:\Games). Read only; same file as RynthCore src\Shared. -->
     <Compile Include="..\Shared\RynthInstallPaths.cs" Link="Shared\RynthInstallPaths.cs" />
-    <!-- Which Monsters rule covers a monster (most specific wins). Same file as RynthCore src\Shared. -->
-    <Compile Include="..\Shared\MonsterRuleMatch.cs" Link="Shared\MonsterRuleMatch.cs" />
   </ItemGroup>
 
 </Project>

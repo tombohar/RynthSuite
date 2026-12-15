@@ -56,7 +56,7 @@ internal static partial class DungeonPathfinder
                 if (!graph.ContainsKey(nb) || !seen.Add(EdgeKey(n.CellId, nb))) continue;
                 if (!geo.TryGetDoorway(n.CellId, nb, out var d)) continue;
                 var (nx, ny) = d.NormalFrom(n.CellId);   // out of n, into nb
-                double? ha = FloorInside(geo, n.CellId, d, -nx, -ny, lowest), hb = FloorInside(geo, nb, d, nx, ny, lowest);
+                double? ha = FloorInside(geo, n.CellId, d, -nx, -ny, lowest, near: nb), hb = FloorInside(geo, nb, d, nx, ny, lowest, near: n.CellId);
                 if (ha is not { } a || hb is not { } b || Math.Abs(a - b) <= LedgeMeters) continue;
                 list.Add(a > b ? new DungeonLedge(n.CellId, nb, a - b, d.X, d.Y, d.Z) : new DungeonLedge(nb, n.CellId, b - a, d.X, d.Y, d.Z));
             }
@@ -70,9 +70,22 @@ internal static partial class DungeonPathfinder
     // The floor just inside the opening on the cell's side, its own or (none) any under it, looked for as
     // deep as `lowest` (NaN: the LedgeDownRefs' 18 m). It went no deeper than 18 m (+1.5) before 2026-11-18:
     // Thread 0x000A's hall has a 30 x 20 m hole in its middle down to a floor 24 m below, no ledge was seen
-    // round it, and its six floorless cells were walked across ("It tries to navigate over an opening
+    // round it, and its six floorless cells were walked across (Tom: "It tries to navigate over an opening
     // in the floor which is impossible").
-    private static double? FloorInside(DungeonGeometry geo, uint cell, DungeonDoorway d, double ux, double uy, double lowest = double.NaN)
+    //
+    // The near side's own floor is no floor of the far side (2026-12-05, Thread 0x0192: "it's missing some
+    // important jumps"). 019201C4 is a bridge at 0 over a 6 m pit; its ledges onto the pit floor (01C6, 01C7)
+    // were closed, but it also opens, from 3 m up, into the pit's two open-air cells (01C3, 01C5), each open
+    // onto the pit floor. The bridge's floor runs 0.7 m past that opening, so the look 0.6 m in found the
+    // bridge's own floor (0 against 0: no ledge), the map walked 01C4 > 01C3 > 01C6 in 4 m, and the hunt ran at
+    // the edge for 45 s (AC slides along it) until Tom stopped it. Every one of 0x0192's ten pits had it. A
+    // floor found past the opening that is the near cell's own (near: the cell on the other side) is followed
+    // out to where it ends (NearFloorRunMax at most), and the far side is judged there: the pit's floor, 6 m
+    // down, past the bridge's lip. Not merely skipped: Tiny Hive's tube cells (0289015x) run their floor 2.8 m
+    // past their openings, where the far cell's floor carries on at the same height (skipped, the look went on
+    // down to the level 24 m below: eight ledges that aren't).
+    private static double? FloorInside(DungeonGeometry geo, uint cell, DungeonDoorway d, double ux, double uy, double lowest = double.NaN,
+                                       uint near = 0)
     {
         foreach (double inset in LedgeInsets)
         {
@@ -92,7 +105,11 @@ internal static partial class DungeonPathfinder
         {
             double x = d.X + ux * inset, y = d.Y + uy * inset;
             foreach (double dz in LedgeDownRefs)
-                if (geo.TryFloorHeight(x, y, d.Z + dz, LedgeDownBand, out double h) && h <= d.Z + 0.6) return h;
+            {
+                if (!geo.TryFloorHeight(x, y, d.Z + dz, LedgeDownBand, out double h) || h > d.Z + 0.6) continue;
+                if (NearSideFloor(geo, near, x, y, h)) return PastNearFloor(geo, near, d, ux, uy, inset, h, lowest);
+                return h;
+            }
         }
         if (double.IsNaN(lowest)) return null;
         // Nothing within 18 m at any inset: deeper (only then, so the floors found before are found as before).
@@ -100,7 +117,37 @@ internal static partial class DungeonPathfinder
         {
             double x = d.X + ux * inset, y = d.Y + uy * inset;
             for (double z = d.Z + LedgeDownRefs[^1] - JumpDownStep; z >= lowest; z -= JumpDownStep)
+            {
+                if (!geo.TryFloorHeight(x, y, z, LedgeDownBand, out double h) || h > d.Z + 0.6) continue;
+                if (NearSideFloor(geo, near, x, y, h)) return PastNearFloor(geo, near, d, ux, uy, inset, h, lowest);
+                return h;
+            }
+        }
+        return null;
+    }
+
+    // (x, y) at height h is on the near cell's own floor.
+    private static bool NearSideFloor(DungeonGeometry geo, uint near, double x, double y, double h)
+        => near != 0 && geo.TryCellFloorHeight(near, x, y, h, out double nh) && Math.Abs(nh - h) < 0.05;
+
+    /// <summary>The near cell's floor past an opening is followed this far (metres from the opening) for its end.</summary>
+    private const double NearFloorRunMax = 5.0;
+    private const double NearFloorRunStep = 0.2;
+
+    // The near cell's floor (at nearH) found `from` metres past the opening: the first floor under the spot just past
+    // where it ends, as deep as `lowest` (NaN: 18 m); null when it runs on past NearFloorRunMax or nothing is under.
+    private static double? PastNearFloor(DungeonGeometry geo, uint near, DungeonDoorway d, double ux, double uy, double from, double nearH, double lowest)
+    {
+        for (double r = from + NearFloorRunStep; r <= NearFloorRunMax + 1e-9; r += NearFloorRunStep)
+        {
+            double x = d.X + ux * r, y = d.Y + uy * r;
+            if (geo.TryCellFloorHeight(near, x, y, nearH, out double nh) && Math.Abs(nh - nearH) < 0.5) continue;   // still on it
+            foreach (double dz in LedgeDownRefs)
+                if (geo.TryFloorHeight(x, y, d.Z + dz, LedgeDownBand, out double h) && h <= d.Z + 0.6) return h;
+            if (double.IsNaN(lowest)) return null;
+            for (double z = d.Z + LedgeDownRefs[^1] - JumpDownStep; z >= lowest; z -= JumpDownStep)
                 if (geo.TryFloorHeight(x, y, z, LedgeDownBand, out double h) && h <= d.Z + 0.6) return h;
+            return null;
         }
         return null;
     }

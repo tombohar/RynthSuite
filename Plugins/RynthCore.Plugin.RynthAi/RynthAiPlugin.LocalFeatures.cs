@@ -291,6 +291,7 @@ public sealed partial class RynthAiPlugin
             RenderTranslateWindow();
             RenderLootWhyWindow();
             RenderHuntPanel();
+            RenderCampWindow();
             RenderDfHeightPanel();
             ReleaseIdleAcMapTextures();
         }
@@ -343,6 +344,7 @@ public sealed partial class RynthAiPlugin
             _spellsUi?.Render();
             RenderLootWhyWindow();
             RenderHuntPanel();
+            RenderCampWindow();
             RenderDfHeightPanel();
         }
         catch (Exception ex)
@@ -447,7 +449,11 @@ public sealed partial class RynthAiPlugin
         if (!_initialized || !_loginComplete || Host.ImGuiContext == IntPtr.Zero) return false;
 
         Func<bool>? draw = null;
-        if (surface == Huds.SectionsManifest.SessionSurface)
+        if (surface == LootWhySurface)
+        {
+            draw = () => { RenderLootWhyHere(); return true; };
+        }
+        else if (surface == Huds.SectionsManifest.SessionSurface)
         {
             // The one session (RynthCore's Session Stats section).
             if (huds == null) return false;
@@ -474,7 +480,7 @@ public sealed partial class RynthAiPlugin
         if (draw == null) return false;
 
         // The engine's Mini Remote window shows this section: it is still the one Mini Remote.
-        huds?.MarkEngineWindow();
+        if (surface != LootWhySurface) huds?.MarkEngineWindow();
         IntPtr previousContext = ImGui.GetCurrentContext();
         ImGui.SetCurrentContext(EmbedContext());
         int pushedColors = LegacyDashboardRenderer.PushDashboardStyle();
@@ -504,9 +510,8 @@ public sealed partial class RynthAiPlugin
         if (!_initialized || !_loginComplete) return null;
         return Huds.SectionsManifest.Build(Huds.SectionsManifest.Views(), Huds.SectionsManifest.OwnSections,
             dashboard: DashboardWindowWanted, monsterStats: MonsterStatsWindowWanted, timedCommands: TimedCommandsWindowWanted,
-            activeGear: ActiveGearWindowWanted, featureSearch: FeatureSearchWindowWanted, acMaps: AcMapsWindowWanted,
-            commandButtons: CommandButtonsWindowWanted, tradeShop: TradeShopWindowWanted, dayNight: DayNightWindowWanted,
-            editors: EditorWindowsWanted);
+            activeGear: ActiveGearWindowWanted, commandButtons: CommandButtonsWindowWanted, acMaps: AcMapsWindowWanted, tradeShop: TradeShopWindowWanted, dayNight: DayNightWindowWanted,
+            autoContent: AutoContentWindowWanted, editors: EditorWindowsWanted);
     }
     /// <summary>Chat Translate window in the dashboard colours (no-op while hidden).</summary>
     private void RenderTranslateWindow()

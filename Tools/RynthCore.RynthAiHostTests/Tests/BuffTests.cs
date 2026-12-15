@@ -57,6 +57,9 @@ internal static class BuffTests
         r.Add("rebuff: CastBuffsOverItemBuffs defaults on, loads, saves, bridges", OverItemBuffsSetting);
         r.Add("buff toggles: by default every prot and bane is cast", TogglesDefaultAllOn);
         r.Add("buff toggles: an unticked prot or bane is never cast and never holds NeedsAnyBuff", UntickedSkipped);
+        r.Add("buff lists: Extra Buff Spells join the list in use, one per family, no heals", ExtraBuffSpells);
+        r.Add("buff lists: a blacklisted family is never cast and never holds NeedsAnyBuff", BlacklistedFamilies);
+        r.Add("buff lists: both lists save, load, copy and bridge; absent = unchanged", BuffListsSetting);
         r.Add("buff toggles: an old profile loads all on; the list saves, copies and bridges", TogglesSetting);
 
         r.Add("buff order: Creature Enchantment, Focus, Willpower, Life Magic come first", PriorityOrder);
@@ -775,6 +778,113 @@ internal static class BuffTests
         Check.True(s.IsBuffDisabled("Frost Bane"), "a save without the list leaves it alone");
         dash.ApplySettingsJson("{\"DisabledBuffs\":[]}");
         Check.Eq(s.DisabledBuffs.Count, 0, "a save with an empty list ticks everything");
+    }
+
+    // ── Extra Buff Spells and Blacklisted Buff Families (the Classic Buffs tab) ──
+
+    private static int CatalogId(string name) => SpellCatalog.GetByName(name)!.Id;
+    private static int CatalogFamily(string name) => SpellCatalog.GetByName(name)!.FamilyId;
+
+    private static void ExtraBuffSpells()
+    {
+        SpellCatalog.EnsureLoaded();
+        // A profile of one prot; the extras add a bane on top of it.
+        var rig = ProtBaneRig();
+        var profile = new BuffProfile { Name = "prot only" };
+        profile.Entries.Add(BuffProfileStore.EntryFor(SpellCatalog.Get(CatalogId("Fire Protection Self VI"))!));
+        rig.B.ApplyBuffProfile(profile);
+        Check.Eq(string.Join(",", rig.B.BuildDynamicBuffList()), "Fire Protection Self", "the profile alone");
+
+        rig.S.ExtraBuffSpellIds = new List<int>
+        {
+            CatalogId("Frost Bane I"),             // a bane the profile doesn't name: added
+            CatalogId("Fire Protection Self III"), // the family the profile already casts: left out
+            CatalogId("Frost Bane IV"),            // the same line twice: once
+            CatalogId("Heal Self I"),              // a heal, not a buff: left out
+        };
+        Check.Eq(string.Join(",", rig.B.BuildDynamicBuffList()), "Fire Protection Self,Frost Bane", "the extra bane joins the end, once");
+        Check.Eq(rig.B.SkillFor("Frost Bane"), AcSkillType.ItemEnchantment, "the extra spell's school picks the casting skill");
+        rig.Live(("Strength Self I", 3000));
+        var cast = CastAll(rig, out bool done);
+        Check.Eq(string.Join(", ", cast), "Fire Protection Self VI, Frost Bane VI", "both cast, at the best level known");
+        Check.True(done, "then nothing is left");
+
+        // The built-in list already holds every prot and bane: an extra of one adds nothing.
+        var built = ProtBaneRig();
+        int before = built.B.BuildDynamicBuffList().Count;
+        built.S.ExtraBuffSpellIds = new List<int> { CatalogId("Flame Bane II") };
+        Check.Eq(built.B.BuildDynamicBuffList().Count, before, "an extra already in the built-in list adds nothing");
+        built.S.ExtraBuffSpellIds = new List<int>();
+        Check.Eq(built.B.ExtraBuffKeys.Count, 0, "an emptied list is noticed");
+    }
+
+    private static void BlacklistedFamilies()
+    {
+        SpellCatalog.EnsureLoaded();
+        var rig = ProtBaneRig();
+        rig.S.BlacklistedBuffFamilies = new List<int> { CatalogFamily("Fire Protection Self I"), CatalogFamily("Flame Bane I") };
+        var list = rig.B.BuildDynamicBuffList();
+        Check.False(list.Contains("Fire Protection Self"), "a blacklisted prot leaves the built-in list");
+        Check.False(list.Contains("Flame Bane"), "a blacklisted bane leaves the built-in list");
+        Check.True(list.Contains("Cold Protection Self") && list.Contains("Frost Bane"), "the others stay");
+        Check.Eq(rig.B.FindBestSpellId("Fire Protection Self", AcSkillType.LifeMagic), 0, "a blacklisted family never resolves to a spell");
+        rig.Live(("Strength Self I", 3000));
+        var cast = CastAll(rig, out bool done);
+        Check.Eq(string.Join(", ", cast), "Cold Protection Self VI, Frost Bane VI", "only the others are cast");
+        Check.True(done, "the batch can finish with the blacklisted ones off");
+
+        var idle = ProtBaneRig();
+        idle.S.BlacklistedBuffFamilies = new List<int> { CatalogFamily("Fire Protection Self I"), CatalogFamily("Flame Bane I") };
+        idle.Live(("Cold Protection Self VI", 3000));
+        idle.B.OnChatWindowText("You cast Frost Bane VI on Rune Robe", 7);
+        Check.False(idle.B.NeedsAnyBuff(), "blacklisted and off doesn't hold Buffing");
+
+        // It wins over a buff profile and over Extra Buff Spells too.
+        var prof = ProtBaneRig();
+        var profile = new BuffProfile { Name = "both" };
+        profile.Entries.Add(BuffProfileStore.EntryFor(SpellCatalog.Get(CatalogId("Cold Protection Self VI"))!));
+        profile.Entries.Add(BuffProfileStore.EntryFor(SpellCatalog.Get(CatalogId("Flame Bane VI"))!));
+        prof.B.ApplyBuffProfile(profile);
+        prof.S.ExtraBuffSpellIds = new List<int> { CatalogId("Frost Bane I") };
+        prof.S.BlacklistedBuffFamilies = new List<int> { CatalogFamily("Flame Bane I"), CatalogFamily("Frost Bane I") };
+        Check.Eq(string.Join(",", prof.B.BuildDynamicBuffList()), "Cold Protection Self", "a profile spell and an extra of a blacklisted family both leave");
+    }
+
+    private static void BuffListsSetting()
+    {
+        var old = JsonSerializer.Deserialize("{\"EnableBuffing\":true}", RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(old != null && old.ExtraBuffSpellIds.Count == 0 && old.BlacklistedBuffFamilies.Count == 0, "a profile saved before the lists: both empty");
+        var nul = JsonSerializer.Deserialize("{\"ExtraBuffSpellIds\":null,\"BlacklistedBuffFamilies\":null}", RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(nul != null && nul.ExtraBuffSpellIds.Count == 0 && nul.BlacklistedBuffFamilies.Count == 0, "null lists: empty");
+        var some = new LegacyUiSettings { ExtraBuffSpellIds = new List<int> { 1523, 20 }, BlacklistedBuffFamilies = new List<int> { 170 } };
+        var back = JsonSerializer.Deserialize(JsonSerializer.Serialize(some, RynthAiJsonContext.Default.LegacyUiSettings),
+            RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(back != null && back.ExtraBuffSpellIds.SequenceEqual(new[] { 1523, 20 }) && back.BlacklistedBuffFamilies.SequenceEqual(new[] { 170 }),
+            "both lists save and load");
+
+        var copy = typeof(LegacyDashboardRenderer).GetMethod("CopySettings", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var dst = new LegacyUiSettings();
+        var dirty = new LegacyUiSettings { ExtraBuffSpellIds = new List<int> { 20, 0, 20, -3, 1523 }, BlacklistedBuffFamilies = new List<int> { 170, 170 } };
+        copy.Invoke(null, new object[] { dirty, dst });
+        Check.True(dst.ExtraBuffSpellIds.SequenceEqual(new[] { 20, 1523 }) && dst.BlacklistedBuffFamilies.SequenceEqual(new[] { 170 }),
+            "a profile load keeps each id once, positive only");
+        copy.Invoke(null, new object[] { old!, dst });
+        Check.True(dst.ExtraBuffSpellIds.Count == 0 && dst.BlacklistedBuffFamilies.Count == 0, "an old profile loads them empty");
+
+        // Engine Settings face: sent out; an engine without the fields leaves them alone.
+        var s = new LegacyUiSettings { ExtraBuffSpellIds = new List<int> { 1523 }, BlacklistedBuffFamilies = new List<int> { 170 } };
+        var dash = (LegacyDashboardRenderer)RuntimeHelpers.GetUninitializedObject(typeof(LegacyDashboardRenderer));
+        typeof(LegacyDashboardRenderer).GetField("_profileLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(dash, true);
+        typeof(LegacyDashboardRenderer).GetField("_settings", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(dash, s);
+        typeof(LegacyDashboardRenderer).GetField("_advancedSettingsUi", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(dash, new LegacyAdvancedSettingsUi(s));
+        var sent = JsonSerializer.Deserialize(dash.BuildSettingsJson(), RynthAiJsonContext.Default.SettingsBridgePayload);
+        Check.True(sent?.ExtraBuffSpellIds != null && sent.ExtraBuffSpellIds.SequenceEqual(new[] { 1523 })
+                   && sent.BlacklistedBuffFamilies != null && sent.BlacklistedBuffFamilies.SequenceEqual(new[] { 170 }), "sent to the engine");
+        dash.ApplySettingsJson("{\"PatrolOnLogin\":false}");
+        Check.True(s.ExtraBuffSpellIds.Count == 1 && s.BlacklistedBuffFamilies.Count == 1, "a save without them leaves them alone");
+        dash.ApplySettingsJson("{\"ExtraBuffSpellIds\":[20,1523],\"BlacklistedBuffFamilies\":[]}");
+        Check.True(s.ExtraBuffSpellIds.SequenceEqual(new[] { 20, 1523 }) && s.BlacklistedBuffFamilies.Count == 0, "a save with them replaces them");
     }
 
     private static BuffRig ArmorRig()

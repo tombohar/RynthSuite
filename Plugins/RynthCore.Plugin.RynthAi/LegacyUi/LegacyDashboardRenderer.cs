@@ -324,9 +324,72 @@ internal sealed partial class LegacyDashboardRenderer
         return wo.ObjectClass == AcObjectClass.MissileWeapon ? "Missile" : "Melee";
     }
 
-    /// <summary>A picker's name for a listed weapon: <see cref="WeaponDisplayName"/> plus " (missing)" when it isn't carried.</summary>
-    private string WeaponPickerName(ItemRule r, HashSet<int> missing) =>
-        WeaponDisplayName(r, withElement: true) + (missing.Contains(r.Id) ? WeaponList.MissingSuffix : "");
+    /// <summary>What a listed item is, for the engine's weapon and off-hand pickers: "weapon" (melee,
+    /// two-handed or thrown), "launcher", "wand" or "shield". "" for ammo and for an item the client
+    /// doesn't know (not carried), unless it is listed as a shield.</summary>
+    private string PickerKind(ItemRule r)
+    {
+        if (WeaponList.IsShieldRule(r)) return "shield";
+        var wo = _weaponCache?[r.Id];
+        if (wo == null) return "";
+        if (CombatManager.IsShieldItem(wo)) return "shield";
+        return CombatManager.MainKindOf(wo) switch
+        {
+            MainHandKind.Caster => "wand",
+            MainHandKind.Launcher => "launcher",
+            MainHandKind.OneHandedMelee or MainHandKind.TwoHanded or MainHandKind.Thrown => "weapon",
+            _ => "",
+        };
+    }
+
+    /// <summary>
+    /// The pickers' names for the listed items, by id: <see cref="WeaponDisplayName"/> with the element,
+    /// " (missing)" at the end for one that isn't carried, and for two or
+    /// more that would read the same (two "Olthoi Voidclaw"), a tag from what tells them apart
+    /// (<see cref="WeaponTwins"/>): "in hand" for the wielded one, then the item-info fields the
+    /// others don't share ("Tinks 4, 152-236"), else the object id's low digits. Fields are read
+    /// only for twins, and through the host, which the panels' threads may call.
+    /// </summary>
+    internal Dictionary<int, string> WeaponPickerNames(IReadOnlyList<ItemRule> items, HashSet<int> missing)
+    {
+        // Twins are found by the name without " (missing)", which goes back on after the tag, so a
+        // carried weapon and the gone one it replaced are told apart too.
+        var plain = new List<(ItemRule Rule, string Name)>(items.Count);
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var it in items)
+        {
+            string n = WeaponDisplayName(it, withElement: true);
+            plain.Add((it, n));
+            counts[n] = counts.TryGetValue(n, out int c) ? c + 1 : 1;
+        }
+        var entries = new List<WeaponTwins.Entry>(plain.Count);
+        foreach (var (rule, name) in plain)
+            entries.Add(new WeaponTwins.Entry(rule.Id, name,
+                counts[name] > 1 && !missing.Contains(rule.Id) ? TwinFacts(rule.Id) : Array.Empty<string>()));
+        var names = WeaponTwins.Names(entries);
+        foreach (int id in missing)
+            if (names.TryGetValue(id, out string? n)) names[id] = n + WeaponList.MissingSuffix;
+        return names;
+    }
+
+    /// <summary>"in hand" when wielded, then the Mag-style item info fields (every field, whatever
+    /// the item info settings hide); none for an object the client doesn't have.</summary>
+    private IReadOnlyList<string> TwinFacts(int id)
+    {
+        try
+        {
+            var wo = _weaponCache?[id];
+            if (wo == null) return Array.Empty<string>();
+            var facts = new List<string>();
+            if (WorldObjectCache.IsWieldedByPlayer(_host, wo)) facts.Add("in hand");
+            var d = global::RynthCore.Plugin.RynthAi.ItemInfo.MagItemDescriber.Build(
+                new global::RynthCore.Plugin.RynthAi.ItemInfo.CacheItemPropertySource(_host, wo),
+                global::RynthCore.Plugin.RynthAi.ItemInfo.MagItemInfoOptions.Default);
+            foreach (var (_, text) in d.Segments) facts.Add(text);
+            return facts;
+        }
+        catch { return Array.Empty<string>(); }
+    }
 
     public void SetMissileCraftingManager(MissileCraftingManager mgr) => _advancedSettingsUi.SetMissileCraftingManager(mgr);
     public void SetAutoVendorStatusProvider(Func<string> status) => _advancedSettingsUi.SetAutoVendorStatusProvider(status);
@@ -383,7 +446,7 @@ internal sealed partial class LegacyDashboardRenderer
         if (string.IsNullOrWhiteSpace(charName)) return;
 
         string safeChar = SanitizeFileName(charName);
-        _serverFolder = ResolveServerFolder();
+        _serverFolder = ResolveServerFolder(safeChar);
         _charFolder = Path.Combine(_settingsRoot, safeChar);
         MigrateToServerFolder(safeChar);
         ReadLayoutName();   // the named layout this character last loaded or saved (the LAYOUT row)
@@ -875,18 +938,36 @@ internal sealed partial class LegacyDashboardRenderer
 
     // ── Per-server profile folders ───────────────────────────────────────────
 
-    private string ResolveServerFolder()
+    private string ResolveServerFolder(string safeChar)
     {
         try
         {
             if (_host.HasGetWorldName && _host.TryGetWorldName(out string world) && !string.IsNullOrWhiteSpace(world))
             {
                 string safe = SanitizeFileName(world.Trim());
-                if (safe.Length > 0) return safe;
+                if (safe.Length > 0) return SiblingServerFolder(safe, safeChar) ?? safe;
             }
         }
         catch { }
         return LegacyServerFolder;
+    }
+
+    /// <summary>
+    /// The same server can reach us under two spellings: the world name the server announced
+    /// ("InfiniteLeaftide") and the launcher's profile name the engine falls back to when it
+    /// missed the announcement ("Infinite Leaftide", folder Infinite_Leaftide). When the folder
+    /// for this spelling has nothing for the character but a folder of another spelling does,
+    /// that folder is used as it is (nothing is copied, merged or renamed), so the settings don't
+    /// look gone. Of several, the one with the character's newest settings file wins.
+    /// </summary>
+    private static string? SiblingServerFolder(string serverFolder, string safeChar)
+    {
+        if (Directory.Exists(Path.Combine(ProfilesBase, serverFolder, safeChar))) return null;
+        return ServerNameKey.FindSibling(ProfilesBase, serverFolder, dir =>
+        {
+            string charDir = Path.Combine(dir, safeChar);
+            return Directory.Exists(charDir) ? ServerNameKey.NewestFile(charDir, "*.json") ?? Directory.GetLastWriteTimeUtc(charDir) : null;
+        }, skip: LegacyServerFolder);
     }
 
     /// <summary>
@@ -976,13 +1057,66 @@ internal sealed partial class LegacyDashboardRenderer
         {
             Directory.CreateDirectory(_monstersFolder);
             string json = JsonSerializer.Serialize(_settings.MonsterRules, RynthAiJsonContext.Default.MonsterRuleList);
-            File.WriteAllText(path, json);
+            WriteMonstersText(path, json);
+        }
+        catch { }
+    }
+
+    /// <summary>Writes the Monsters file beside itself and swaps it in: written in place, a client
+    /// closed or killed mid-save (or in the middle of a one-time upgrade) left it cut off.
+    /// <paramref name="replace"/>: tests, in place of File.Replace.</summary>
+    internal static void WriteMonstersText(string path, string json, Action<string, string>? replace = null)
+    {
+        string tmp = path + "." + Environment.ProcessId + ".tmp";
+        bool written = false, keep = false;
+        try
+        {
+            File.WriteAllText(tmp, json);
+            written = true;
+            if (!File.Exists(path)) File.Move(tmp, path);
+            else if (replace != null) replace(tmp, path);
+            else File.Replace(tmp, path, null, ignoreMetadataErrors: true);
+        }
+        catch when (written && !File.Exists(path) && File.Exists(tmp))
+        {
+            // A swap can fail with the old file already gone (with no backup name, Windows may
+            // delete it and then fail to rename): the new one is then the only copy there is.
+            keep = true;
+            File.Move(tmp, path);
+        }
+        finally
+        {
+            try { if (!keep && File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
+    /// <summary>How old a .tmp beside the Monsters file has to be to count as left by a crash: a
+    /// younger one may be another client's save under way.</summary>
+    private static readonly TimeSpan StaleTmpAge = TimeSpan.FromMinutes(1);
+
+    /// <summary>Deletes what saves that never finished left beside <paramref name="path"/>. Only
+    /// for a file that has just been read: until then a .tmp may be the better copy.</summary>
+    private static void DeleteStaleTmps(string path)
+    {
+        try
+        {
+            string? folder = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(folder)) return;
+            string head = Path.GetFileName(path) + ".";
+            foreach (string tmp in Directory.GetFiles(folder, head + "*.tmp"))
+            {
+                // "<file>.<process id>.tmp", and nothing else of that shape.
+                string name = Path.GetFileName(tmp);
+                if (name.Length <= head.Length + 4 || !int.TryParse(name.AsSpan(head.Length, name.Length - head.Length - 4), out _)) continue;
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(tmp) < StaleTmpAge) continue;
+                try { File.Delete(tmp); } catch { }
+            }
         }
         catch { }
     }
 
     /// <summary>Loads MonsterRules from monsters.json, overriding what came from the profile.</summary>
-    private void LoadMonstersFromFile()
+    private void LoadMonstersFromFile(bool editedOutside = false)
     {
         string path = MonstersFilePath;
         if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
@@ -991,7 +1125,16 @@ internal sealed partial class LegacyDashboardRenderer
             string json  = File.ReadAllText(path);
             var    rules = JsonSerializer.Deserialize(json, RynthAiJsonContext.Default.MonsterRuleList);
             if (rules != null && rules.Count > 0)
+            {
+                if (editedOutside)
+                {
+                    MonsterRuleFields.CarryPickFields(_settings.MonsterRules, rules);
+                    MonsterRuleFields.CarrySet(_settings.MonsterRules, rules, KnowsSet(json));
+                }
+                MonsterRuleFields.Materialize(rules);
                 _settings.MonsterRules = rules;
+                DeleteStaleTmps(path);
+            }
         }
         catch { }
     }
@@ -1024,7 +1167,55 @@ internal sealed partial class LegacyDashboardRenderer
     {
         if (!_monsterFileChanged) return;
         _monsterFileChanged = false;
-        LoadMonstersFromFile();
+        LoadMonstersFromFile(editedOutside: true);
+    }
+
+    private DateTime _monsterUpgradeNext;
+    private bool _monsterBackupFailed;
+
+    /// <summary>
+    /// Plugin tick: a Monsters list from before inheritance (from the file, a profile or an import)
+    /// is slimmed once, after the file it replaces is copied to &lt;file&gt;.bak-&lt;date-time&gt;. A copy
+    /// that can't be made leaves the list as it is.
+    /// </summary>
+    public void TickMonsterUpgrade()
+    {
+        if (!_profileLoaded || RynthClock.Now < _monsterUpgradeNext) return;
+        _monsterUpgradeNext = RynthClock.Now.AddSeconds(1);
+        UpgradeMonsterRules();
+    }
+
+    internal void UpgradeMonsterRules()
+    {
+        var rules = _settings.MonsterRules;
+        if (!MonsterRuleFields.NeedsSlimming(rules) || _monsterBackupFailed) return;
+        string path = MonstersFilePath;
+        string? backup = null;
+        if (path.Length > 0 && File.Exists(path) && (backup = BackUpFile(path)) == null)
+        {
+            _monsterBackupFailed = true;
+            _host.Log($"[RynthAi] Monsters: no backup of {path} could be made, so its rules are left as they are.");
+            return;
+        }
+        int dropped = MonsterRuleFields.Slim(rules);
+        SaveMonstersFile();
+        if (dropped > 0)
+            _host.Log($"[RynthAi] Monsters: rules now set only what differs from what they inherit ({dropped} fields let go)"
+                      + (backup == null ? "." : $"; the file before is {backup}."));
+    }
+
+    /// <summary>Copies a file to &lt;file&gt;.bak-&lt;yyyyMMdd-HHmmss&gt; (numbered when taken); null if it can't.</summary>
+    internal static string? BackUpFile(string path)
+    {
+        try
+        {
+            string stem = path + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            string copy = stem;
+            for (int i = 2; File.Exists(copy); i++) copy = stem + "-" + i;
+            File.Copy(path, copy);
+            return copy;
+        }
+        catch { return null; }
     }
 
     // Which profile the MonsterProfiles file belongs to: "<file>.profile", one line, the profile name.
@@ -1055,6 +1246,16 @@ internal sealed partial class LegacyDashboardRenderer
     /// <summary>Saves the Monsters rules after a change made outside the panel (a chat command).</summary>
     public void SaveMonsterRules() => SaveMonstersFile();
 
+    /// <summary>The character's Monsters file ("" before login).</summary>
+    internal string MonsterRulesFile => MonstersFilePath;
+
+    /// <summary>Puts <paramref name="rules"/> (the list in use, or a changed copy of it) into use and saves it.</summary>
+    internal void UseMonsterRules(List<MonsterRule> rules)
+    {
+        _settings.MonsterRules = rules;
+        SaveMonstersFile();
+    }
+
     /// <summary>Writes the in-memory MonsterRules to monsters.json so the external editor sees them.</summary>
     private void SaveMonstersFile()
     {
@@ -1063,6 +1264,8 @@ internal sealed partial class LegacyDashboardRenderer
 
         try
         {
+            MonsterRuleFields.Materialize(_settings.MonsterRules);
+
             // Suspend the watcher so our own write doesn't cause a redundant reload.
             bool wasEnabled = false;
             if (_monsterWatcher != null)
@@ -1075,7 +1278,7 @@ internal sealed partial class LegacyDashboardRenderer
             DataWriteGuard.TrySave("the monster rules", path, () =>
             {
                 Directory.CreateDirectory(_monstersFolder);
-                File.WriteAllText(path, json);
+                WriteMonstersText(path, json);
             });
             WriteMonstersOwner();
 
@@ -1108,12 +1311,13 @@ internal sealed partial class LegacyDashboardRenderer
         try
         {
             var missing = MissingWeaponIds();
+            var itemRules = _settings.ItemRules ?? new List<ItemRule>();
+            var names = WeaponPickerNames(itemRules, missing);
             var payload = new MonstersBridgePayload
             {
                 Rules = _settings.MonsterRules ?? new List<MonsterRule>(),
-                // Full names with the element ("Silver Wand (Fire)"); saved choices are by id.
-                Items = (_settings.ItemRules ?? new List<ItemRule>())
-                    .Select(r => new MonsterBridgeItem { Id = r.Id, Name = WeaponPickerName(r, missing) }).ToList(),
+                // Full names with the element ("Silver Wand (Fire)"), twins told apart; saved choices are by id.
+                Items = itemRules.Select(r => new MonsterBridgeItem { Id = r.Id, Name = names[r.Id] }).ToList(),
                 CurrentTargetName = _currentTargetId != 0 ? (_targetLabel ?? string.Empty) : string.Empty,
             };
 
@@ -1146,7 +1350,8 @@ internal sealed partial class LegacyDashboardRenderer
     }
 
     /// <summary>Selectable weapons for the Damage-panel weapon/offhand pickers, as a JSON array
-    /// [{"id":..,"name":..}] from _settings.ItemRules — the same configured-weapons source the
+    /// [{"id":..,"name":..,"kind":..}] ("kind" as <see cref="PickerKind"/>, left out when it says "")
+    /// from _settings.ItemRules — the same configured-weapons source the
     /// Monsters tab's picker uses. Manual JSON (NativeAOT-trivial, no extra JsonContext type).</summary>
     public string BuildCombatWeaponsJson()
     {
@@ -1154,6 +1359,7 @@ internal sealed partial class LegacyDashboardRenderer
         {
             var items = _settings.ItemRules ?? new List<ItemRule>();
             var missing = MissingWeaponIds();
+            var names = WeaponPickerNames(items, missing);
             var sb = new System.Text.StringBuilder();
             sb.Append('[');
             bool first = true;
@@ -1161,7 +1367,10 @@ internal sealed partial class LegacyDashboardRenderer
             {
                 if (!first) sb.Append(',');
                 first = false;
-                sb.Append("{\"id\":").Append(it.Id).Append(",\"name\":").Append(JsonString(WeaponPickerName(it, missing))).Append('}');
+                sb.Append("{\"id\":").Append(it.Id).Append(",\"name\":").Append(JsonString(names[it.Id]));
+                string kind = PickerKind(it);
+                if (kind.Length > 0) sb.Append(",\"kind\":").Append(JsonString(kind));
+                sb.Append('}');
             }
             sb.Append(']');
             return sb.ToString();
@@ -1234,12 +1443,23 @@ internal sealed partial class LegacyDashboardRenderer
             // The colon makes it the key: a typed-in debuff "Corrosion" is a value.
             if (json.IndexOf("\"Corrosion\":", StringComparison.OrdinalIgnoreCase) < 0)
                 CarryVoidDebuffs(_settings.MonsterRules, incoming);
+            // And the preferred ammo (a VirindiTank import sets it): an engine without the field
+            // would drop it from every rule on the first save.
+            if (json.IndexOf("\"PreferredAmmoItemId\":", StringComparison.OrdinalIgnoreCase) < 0)
+                CarryPreferredAmmo(_settings.MonsterRules, incoming);
+            // The Damage tab's picks on the rules (2026-12-05): a field left out is unchanged.
+            MonsterRuleFields.CarryPickFields(_settings.MonsterRules, incoming);
+            // An engine that doesn't know the "Set" lists keeps each rule's, plus what it changed.
+            MonsterRuleFields.CarrySet(_settings.MonsterRules, incoming, KnowsSet(json));
+            MonsterRuleFields.Materialize(incoming);
 
             _settings.MonsterRules = incoming;
             SaveMonstersFile();
         }
         catch { }
     }
+
+    private static bool KnowsSet(string json) => json.IndexOf("\"Set\":", StringComparison.OrdinalIgnoreCase) >= 0;
 
     /// <summary>Copies AttackPower from <paramref name="current"/> onto the matching rules of
     /// <paramref name="incoming"/> (same Name and MatchExpression, case-insensitive).</summary>
@@ -1264,6 +1484,19 @@ internal sealed partial class LegacyDashboardRenderer
                 string.Equals(o.Name, r.Name, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(o.MatchExpression ?? "", r.MatchExpression ?? "", StringComparison.OrdinalIgnoreCase));
             if (old != null) r.Kite = old.Kite;
+        }
+    }
+
+    /// <summary>Copies PreferredAmmoItemId from <paramref name="current"/> onto the matching rules of
+    /// <paramref name="incoming"/> (same Name and MatchExpression, case-insensitive).</summary>
+    internal static void CarryPreferredAmmo(List<MonsterRule> current, List<MonsterRule> incoming)
+    {
+        foreach (var r in incoming)
+        {
+            var old = current.FirstOrDefault(o =>
+                string.Equals(o.Name, r.Name, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(o.MatchExpression ?? "", r.MatchExpression ?? "", StringComparison.OrdinalIgnoreCase));
+            if (old != null) r.PreferredAmmoItemId = old.PreferredAmmoItemId;
         }
     }
 
@@ -1356,6 +1589,8 @@ internal sealed partial class LegacyDashboardRenderer
                 KitMinSuccessPct           = s.KitMinSuccessPct,
                 StaminaKitMinSuccessPct    = s.StaminaKitMinSuccessPct,
                 EmergencyHealAt            = s.EmergencyHealAt,
+                EmergencyHealOn            = s.EmergencyHealOn,
+                StaminaToHealthOn          = s.StaminaToHealthOn,
                 StaminaToHealthAt          = s.StaminaToHealthAt,
                 StaminaToHealthMinStamina  = s.StaminaToHealthMinStamina,
                 StopMacroOnDeath           = s.StopMacroOnDeath,
@@ -1379,6 +1614,9 @@ internal sealed partial class LegacyDashboardRenderer
                 HealOthersAt               = s.HealOthersAt,
                 RestamOthersAt             = s.RestamOthersAt,
                 InfuseOthersAt             = s.InfuseOthersAt,
+                HealOthersOn               = s.HealOthersOn,
+                HealOthersRange            = s.HealOthersRange,
+                InfuseOthersMinOwnMana     = s.InfuseOthersMinOwnMana,
                 // Melee Combat
                 UseRecklessness            = s.UseRecklessness,
                 MeleeAttackPower           = s.MeleeAttackPower,
@@ -1405,6 +1643,7 @@ internal sealed partial class LegacyDashboardRenderer
                 WeaponSwapSettleMs         = s.WeaponSwapSettleMs,
                 WeaponSwapMinHealthPct     = s.WeaponSwapMinHealthPct,
                 WeaponSwapMinGainPct       = s.WeaponSwapMinGainPct,
+                TryElementsOnUnknown       = s.TryElementsOnUnknown,
                 SlayerMatchesElement       = s.SlayerMatchesElement,
                 // Spell Combat
                 SpellCastIntervalMs        = s.SpellCastIntervalMs,
@@ -1434,8 +1673,8 @@ internal sealed partial class LegacyDashboardRenderer
                 TargetSelection            = s.TargetSelection,
                 TargetLock                 = s.TargetLock,
                 FightSelectedTarget        = s.FightSelectedTarget,
-                MeleeThroughWalls          = s.MeleeThroughWalls,
                 DebuffAllBeforeAttacking   = s.DebuffAllBeforeAttacking,
+                BuffWandPrefersDefense     = s.BuffWandPrefersDefense,
                 RingRange                  = s.RingRange,
                 ApproachRange              = s.ApproachRange,
                 CorpseApproachRangeMax     = s.CorpseApproachRangeMax,
@@ -1457,7 +1696,11 @@ internal sealed partial class LegacyDashboardRenderer
                 OpenDoors                  = s.OpenDoors,
                 OpenDoorRange              = s.OpenDoorRange,
                 OpenDoorsOnPathOnly        = s.OpenDoorsOnPathOnly,
+                PatrolFollowsMonsters      = s.PatrolFollowsMonsters,
+                AttackThroughDoors         = s.AttackThroughDoors,
                 AutoUnlockDoors            = s.AutoUnlockDoors,
+                NavUseNames                = s.NavUseNames ?? string.Empty,
+                NavUseReachYards           = NavUseWhenPassing.ClampReach(s.NavUseReachYards),
                 MovementMode               = s.MovementMode,
                 NavStopTurnAngle           = s.NavStopTurnAngle,
                 NavResumeTurnAngle         = s.NavResumeTurnAngle,
@@ -1477,6 +1720,7 @@ internal sealed partial class LegacyDashboardRenderer
                 OutdoorHuntRange           = s.OutdoorHuntRange,
                 OutdoorHuntRadius          = s.OutdoorHuntRadius,
                 OutdoorHuntPick            = s.OutdoorHuntPick,
+                TrackMobLocations          = s.TrackMobLocations,
                 T2Speed                    = s.T2Speed,
                 T2WalkWithinYd             = s.T2WalkWithinYd,
                 T2DistanceTo               = s.T2DistanceTo,
@@ -1496,6 +1740,8 @@ internal sealed partial class LegacyDashboardRenderer
                 DisabledBuffs              = new List<string>(s.DisabledBuffs),
                 BlockedBuffItems           = new List<string>(s.BlockedBuffItems),
                 CustomBuffItems            = s.CustomBuffItems.ConvertAll(c => c.Copy()),
+                ExtraBuffSpellIds          = new List<int>(s.ExtraBuffSpellIds),
+                BlacklistedBuffFamilies    = new List<int>(s.BlacklistedBuffFamilies),
                 BuffMinSkillLevelTier1     = s.BuffMinSkillLevelTier1,
                 BuffMinSkillLevelTier2     = s.BuffMinSkillLevelTier2,
                 BuffMinSkillLevelTier3     = s.BuffMinSkillLevelTier3,
@@ -1516,7 +1762,6 @@ internal sealed partial class LegacyDashboardRenderer
                 LootJumpEnabled            = s.LootJumpEnabled,
                 LootChestsMacroOff         = s.LootChestsMacroOff,
                 LootChestsMacroOffLeaveOpen = s.LootChestsMacroOffLeaveOpen,
-                LootNearbyChests           = s.LootNearbyChests,
                 ChestRelockWaitSec         = s.ChestRelockWaitSec,
                 LootJumpHeight             = s.LootJumpHeight,
                 LootOwnership              = s.LootOwnership,
@@ -1533,6 +1778,7 @@ internal sealed partial class LegacyDashboardRenderer
                 EnableCombineSalvage       = s.EnableCombineSalvage,
                 CombineBagsDuringSalvage   = s.CombineBagsDuringSalvage,
                 SalvageWithoutPanel        = s.SalvageWithoutPanel,
+                LootSalvageWithoutUst      = s.LootSalvageWithoutUst,
                 LootInterItemDelayMs       = s.LootInterItemDelayMs,
                 LootContentSettleMs        = s.LootContentSettleMs,
                 LootEmptyCorpseMs          = s.LootEmptyCorpseMs,
@@ -1558,13 +1804,17 @@ internal sealed partial class LegacyDashboardRenderer
                 AutoVendorOnlyFromMainPack = s.AutoVendorOnlyFromMainPack,
                 AutoVendorTries            = s.AutoVendorTries,
                 AutoVendorTriesTime        = s.AutoVendorTriesTime,
+                // Chat messages
+                ChatLootPickups            = s.ChatLootPickups,
+                ChatLootDetails            = s.ChatLootDetails,
+                ChatLootRule               = s.ChatLootRule,
+                ChatCasting                = s.ChatCasting,
+                ChatStatus                 = s.ChatStatus,
                 OffhandDefault             = s.OffhandDefault,
                 PreferDualWield            = s.PreferDualWield,
                 EnableGroundLoot           = s.EnableGroundLoot,
                 LootByNames                = s.LootByNames,
                 LootByNameRadius           = s.LootByNameRadius,
-                ChatLootRule               = s.ChatLootRule,
-                ChatLootPickups            = s.ChatLootPickups,
                 // Diagnostics (per PC, RynthLog)
                 DiagDebugToChat            = RynthLog.DebugToChat,
                 DiagFileLogAll             = RynthLog.FileLogAll,
@@ -1658,6 +1908,8 @@ internal sealed partial class LegacyDashboardRenderer
             s.KitMinSuccessPct           = Math.Clamp(p.KitMinSuccessPct, 0, 100);
             s.StaminaKitMinSuccessPct    = Math.Clamp(p.StaminaKitMinSuccessPct, 0, 100);
             s.EmergencyHealAt            = Math.Clamp(p.EmergencyHealAt, 0, 100);
+            if (p.EmergencyHealOn is bool ehOn)    s.EmergencyHealOn   = ehOn;
+            if (p.StaminaToHealthOn is bool sthOn) s.StaminaToHealthOn = sthOn;
             s.StaminaToHealthAt          = Math.Clamp(p.StaminaToHealthAt, 0, 100);
             s.StaminaToHealthMinStamina  = Math.Clamp(p.StaminaToHealthMinStamina, 0, 100);
             s.StopMacroOnDeath           = p.StopMacroOnDeath;
@@ -1682,6 +1934,10 @@ internal sealed partial class LegacyDashboardRenderer
             s.HealOthersAt               = p.HealOthersAt;
             s.RestamOthersAt             = p.RestamOthersAt;
             s.InfuseOthersAt             = p.InfuseOthersAt;
+            // Heal Others (2026-12-14): absent = an engine without the controls, unchanged.
+            if (p.HealOthersOn is bool hoOn)            s.HealOthersOn = hoOn;
+            if (p.HealOthersRange is int hoRange)       s.HealOthersRange = Math.Clamp(hoRange, 1, 200);
+            if (p.InfuseOthersMinOwnMana is int hoMana) s.InfuseOthersMinOwnMana = Math.Clamp(hoMana, 0, 100);
             // Melee Combat
             s.UseRecklessness            = p.UseRecklessness;
             s.MeleeAttackPower           = p.MeleeAttackPower;
@@ -1709,6 +1965,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.WeaponSwapSettleMs is int wsSettle)         s.WeaponSwapSettleMs = Math.Clamp(wsSettle, 0, 3000);
             if (p.WeaponSwapMinHealthPct is int wsHealth)     s.WeaponSwapMinHealthPct = Math.Clamp(wsHealth, 0, 100);
             if (p.WeaponSwapMinGainPct is int wsGain)         s.WeaponSwapMinGainPct = Math.Clamp(wsGain, 0, 200);
+            if (p.TryElementsOnUnknown is bool tryElements)   s.TryElementsOnUnknown = tryElements;
             if (p.SlayerMatchesElement is bool slayerElem)    s.SlayerMatchesElement = slayerElem;   // absent = unchanged
             // Spell Combat
             s.SpellCastIntervalMs        = p.SpellCastIntervalMs;
@@ -1739,8 +1996,8 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.TargetSelection is int targeting) s.TargetSelection = Math.Clamp(targeting, 0, 3);   // absent = unchanged
             if (p.TargetLock is bool targetLock) s.TargetLock = targetLock;                           // absent = unchanged
             if (p.FightSelectedTarget is bool fightSel) s.FightSelectedTarget = fightSel;             // absent = unchanged
-            if (p.MeleeThroughWalls is bool meleeWalls) s.MeleeThroughWalls = meleeWalls;               // absent = unchanged
             if (p.DebuffAllBeforeAttacking is bool debuffAll) s.DebuffAllBeforeAttacking = debuffAll;  // absent = unchanged
+            if (p.BuffWandPrefersDefense is bool wandDef) s.BuffWandPrefersDefense = wandDef;         // absent = unchanged
             s.RingRange                  = p.RingRange;
             s.ApproachRange              = p.ApproachRange;
             s.CorpseApproachRangeMax     = p.CorpseApproachRangeMax;
@@ -1763,7 +2020,11 @@ internal sealed partial class LegacyDashboardRenderer
             s.OpenDoors                  = p.OpenDoors;
             s.OpenDoorRange              = p.OpenDoorRange;
             if (p.OpenDoorsOnPathOnly is bool doorsOnPath) s.OpenDoorsOnPathOnly = doorsOnPath;   // absent = unchanged
+            if (p.PatrolFollowsMonsters is bool patrolMonsters) s.PatrolFollowsMonsters = patrolMonsters;   // absent = unchanged
+            if (p.AttackThroughDoors is bool throughDoors) s.AttackThroughDoors = throughDoors;             // absent = unchanged
             s.AutoUnlockDoors            = p.AutoUnlockDoors;
+            if (p.NavUseNames is string useNames) s.NavUseNames = useNames.Trim();                  // absent = unchanged
+            if (p.NavUseReachYards is float useReach) s.NavUseReachYards = NavUseWhenPassing.ClampReach(useReach);
             s.MovementMode               = p.MovementMode is 1 or 2 ? 0 : p.MovementMode;   // Tier 1/2 off for now
             s.NavStopTurnAngle           = p.NavStopTurnAngle;
             s.NavResumeTurnAngle         = p.NavResumeTurnAngle;
@@ -1785,6 +2046,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.OutdoorHuntRange is float huntRange)       s.OutdoorHuntRange      = (float)Math.Clamp(huntRange, RynthAiPlugin.OutdoorHuntRangeMin, RynthAiPlugin.OutdoorHuntRangeMax);
             if (p.OutdoorHuntRadius is float huntRadius)     s.OutdoorHuntRadius     = (float)Math.Clamp(huntRadius, 0, RynthAiPlugin.OutdoorHuntRadiusMax);
             if (p.OutdoorHuntPick is int huntPick)           s.OutdoorHuntPick       = Math.Clamp(huntPick, 0, 2);
+            if (p.TrackMobLocations is bool trackMobs)       s.TrackMobLocations     = trackMobs;   // absent = unchanged
             s.T2Speed                    = p.T2Speed;
             s.T2WalkWithinYd             = p.T2WalkWithinYd;
             s.T2DistanceTo               = p.T2DistanceTo;
@@ -1804,6 +2066,8 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.DisabledBuffs is { } disabledBuffs) s.DisabledBuffs = new List<string>(disabledBuffs);  // absent = unchanged
             if (p.BlockedBuffItems is { } blockedItems) s.BlockedBuffItems = new List<string>(blockedItems);   // absent = unchanged
             if (p.CustomBuffItems is { } customItems) s.CustomBuffItems = customItems.FindAll(c => c != null);   // absent = unchanged
+            if (p.ExtraBuffSpellIds is { } extraBuffs) s.ExtraBuffSpellIds = BuffManager.DistinctPositive(extraBuffs);   // absent = unchanged
+            if (p.BlacklistedBuffFamilies is { } blackFamilies) s.BlacklistedBuffFamilies = BuffManager.DistinctPositive(blackFamilies);   // absent = unchanged
             s.BuffMinSkillLevelTier1     = p.BuffMinSkillLevelTier1;
             s.BuffMinSkillLevelTier2     = p.BuffMinSkillLevelTier2;
             s.BuffMinSkillLevelTier3     = p.BuffMinSkillLevelTier3;
@@ -1821,7 +2085,6 @@ internal sealed partial class LegacyDashboardRenderer
             s.LootJumpEnabled            = p.LootJumpEnabled;
             s.LootChestsMacroOff         = p.LootChestsMacroOff;
             s.LootChestsMacroOffLeaveOpen = p.LootChestsMacroOffLeaveOpen;
-            if (p.LootNearbyChests is bool nearbyChests) s.LootNearbyChests = nearbyChests;   // absent = unchanged
             if (p.ChestRelockWaitSec is int relockSec) s.ChestRelockWaitSec = ItemTool.ChestKeyLooter.ClampRelockWaitSec(relockSec);   // absent = unchanged
             s.LootJumpHeight             = p.LootJumpHeight;
             s.LootOwnership              = p.LootOwnership;
@@ -1839,6 +2102,7 @@ internal sealed partial class LegacyDashboardRenderer
             s.EnableCombineSalvage       = p.EnableCombineSalvage;
             s.CombineBagsDuringSalvage   = p.CombineBagsDuringSalvage;
             if (p.SalvageWithoutPanel is bool salvNoPanel) s.SalvageWithoutPanel = salvNoPanel; // absent = unchanged
+            if (p.LootSalvageWithoutUst is bool salvNoUst) s.LootSalvageWithoutUst = salvNoUst;   // absent = unchanged
             s.LootInterItemDelayMs       = p.LootInterItemDelayMs;
             s.LootContentSettleMs        = p.LootContentSettleMs;
             s.LootEmptyCorpseMs          = p.LootEmptyCorpseMs;
@@ -1864,14 +2128,18 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.AutoVendorOnlyFromMainPack is bool avMain)  s.AutoVendorOnlyFromMainPack = avMain;
             if (p.AutoVendorTries            is int avTries)  s.AutoVendorTries            = Math.Clamp(avTries, 1, 20);
             if (p.AutoVendorTriesTime        is int avTime)   s.AutoVendorTriesTime        = Math.Clamp(avTime, 500, 30000);
+            // Chat messages
+            if (p.ChatLootPickups is bool chatPickups) s.ChatLootPickups = chatPickups;
+            if (p.ChatLootDetails is bool chatDetails) s.ChatLootDetails = chatDetails;
+            if (p.ChatLootRule is bool chatRule) s.ChatLootRule = chatRule;
+            if (p.ChatCasting     is bool chatCasting) s.ChatCasting     = chatCasting;
+            if (p.ChatStatus      is bool chatStatus)  s.ChatStatus      = chatStatus;
             // Off hand: only fields the sender actually included (the engine face doesn't draw them yet)
             if (p.OffhandDefault is string od && OffhandRules.TryParse(od, out var odMode)) s.OffhandDefault = OffhandRules.SettingValue(odMode);
             if (p.PreferDualWield            is bool pdw)     s.PreferDualWield            = pdw;
             s.EnableGroundLoot           = p.EnableGroundLoot;
             if (p.LootByNames is string lootNames) s.LootByNames = LootByNameList.Normalize(lootNames);
             if (p.LootByNameRadius is float lootRadius) s.LootByNameRadius = (float)Math.Clamp(lootRadius, LootByNameList.MinRadius, LootByNameList.MaxRadius);
-            if (p.ChatLootRule is bool ruleChat) s.ChatLootRule = ruleChat;   // absent = unchanged
-            if (p.ChatLootPickups is bool lootedChat) s.ChatLootPickups = lootedChat;   // absent = unchanged
             // Diagnostics: each setter rewrites diagnostics.json, so only touch what changed.
             if (p.DiagDebugToChat != RynthLog.DebugToChat) RynthLog.DebugToChat = p.DiagDebugToChat;
             if (p.DiagFileLogAll  != RynthLog.FileLogAll)  RynthLog.FileLogAll  = p.DiagFileLogAll;
@@ -2028,33 +2296,40 @@ internal sealed partial class LegacyDashboardRenderer
     private string GetActiveProfileMarkerPath()
     {
         if (string.IsNullOrEmpty(_charFolder)) return string.Empty;
-        return Path.Combine(_charFolder, "active_profile.txt");
+        return ActiveProfileMarker.PathIn(_charFolder);
     }
 
+    /// <summary>
+    /// The settings profile to load at login (ActiveProfileMarker.Resolve: the marker, its .bak, the
+    /// profile saved last, Default). When the marker didn't give it, that is logged and said once in
+    /// chat, and the marker is written again. Before 2026-11-29 a lost or empty marker silently
+    /// loaded Default, and a character whose Default profile listed no weapon died fighting with a
+    /// caster in hand.
+    /// </summary>
     private string ReadActiveProfile()
     {
-        string markerPath = GetActiveProfileMarkerPath();
-        if (!string.IsNullOrEmpty(markerPath) && File.Exists(markerPath))
+        var found = ActiveProfileMarker.Resolve(_charFolder);
+        if (!found.UsedFallback) return found.Name;
+
+        string how = found.From switch
         {
-            try
-            {
-                string name = File.ReadAllText(markerPath).Trim();
-                if (!string.IsNullOrWhiteSpace(name)) return name;
-            }
-            catch { }
-        }
-        return "Default";
+            ActiveProfileMarker.Source.Backup => $"from its backup copy ({ActiveProfileMarker.FileName}{ActiveProfileMarker.BackupSuffix})",
+            ActiveProfileMarker.Source.NewestProfile => "the profile saved most recently",
+            _ => "no other profile was found",
+        };
+        _host.Log($"[RynthAi] Settings: the profile marker {GetActiveProfileMarkerPath()} was {found.MarkerState}; loading profile '{found.Name}' ({how}) and writing the marker again.");
+        if (found.Announce)
+            _host.WriteToChat($"[RynthAi] Settings profile marker was {found.MarkerState}; loaded profile '{found.Name}' ({how}). If that isn't the profile you use, pick yours in the dashboard's Loaded files (the settings profile picker).", 1);
+        WriteActiveProfile(found.Name);
+        return found.Name;
     }
 
     private void WriteActiveProfile(string profileName)
     {
         string markerPath = GetActiveProfileMarkerPath();
-        if (string.IsNullOrEmpty(markerPath)) return;
-        DataWriteGuard.TrySave("the active-profile marker", markerPath, () =>
-        {
-            Directory.CreateDirectory(_charFolder);
-            File.WriteAllText(markerPath, profileName);
-        });
+        if (string.IsNullOrEmpty(markerPath) || string.IsNullOrWhiteSpace(profileName)) return;
+        string folder = _charFolder;
+        DataWriteGuard.TrySave("the active-profile marker", markerPath, () => ActiveProfileMarker.Write(folder, profileName));
     }
 
     private void SwitchProfile(string newProfile)
@@ -2185,6 +2460,8 @@ internal sealed partial class LegacyDashboardRenderer
         dst.NavResumeNearest         = tmp.NavResumeNearest;
         dst.NavOffTrackYards         = Math.Max(160f, tmp.NavOffTrackYards);
         dst.NavMaxDetourAttempts     = Math.Clamp(tmp.NavMaxDetourAttempts, 1, 10);
+        dst.NavUseNames              = tmp.NavUseNames ?? string.Empty;
+        dst.NavUseReachYards         = NavUseWhenPassing.ClampReach(tmp.NavUseReachYards);
         dst.DunPatrolCoverage        = tmp.DunPatrolCoverage;
         dst.DunPatrolSkipDeadEnds    = tmp.DunPatrolSkipDeadEnds;
         dst.DunPatrolAvoidFloors     = tmp.DunPatrolAvoidFloors;
@@ -2194,6 +2471,11 @@ internal sealed partial class LegacyDashboardRenderer
         dst.OutdoorHuntRange         = tmp.OutdoorHuntRange;
         dst.OutdoorHuntRadius        = tmp.OutdoorHuntRadius;
         dst.OutdoorHuntPick          = Math.Clamp(tmp.OutdoorHuntPick, 0, 2);
+        dst.CampEmptyRadiusYd        = tmp.CampEmptyRadiusYd;
+        dst.CampFightRadiusYd        = tmp.CampFightRadiusYd;
+        dst.CampLootReachYd          = tmp.CampLootReachYd;
+        dst.CampFellowsCount         = tmp.CampFellowsCount;
+        dst.TrackMobLocations        = tmp.TrackMobLocations;
         dst.OutdoorHuntRoam          = tmp.OutdoorHuntRoam;
         dst.T2Speed                  = tmp.T2Speed;
         dst.T2DistanceTo             = tmp.T2DistanceTo;
@@ -2224,6 +2506,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.EnableCombineSalvage     = tmp.EnableCombineSalvage;
         dst.CombineBagsDuringSalvage = tmp.CombineBagsDuringSalvage;
         dst.SalvageWithoutPanel      = tmp.SalvageWithoutPanel;
+        dst.LootSalvageWithoutUst    = tmp.LootSalvageWithoutUst;
         dst.ShowTargetStaminaMana    = tmp.ShowTargetStaminaMana;
         // Item info (/ra iteminfo, "Describe items when selected") and the nav overlay are whole
         // option objects; a hand-edited profile can carry null or out-of-range values.
@@ -2247,7 +2530,6 @@ internal sealed partial class LegacyDashboardRenderer
         dst.LootJumpEnabled          = tmp.LootJumpEnabled;
         dst.LootChestsMacroOff       = tmp.LootChestsMacroOff;
         dst.LootChestsMacroOffLeaveOpen = tmp.LootChestsMacroOffLeaveOpen;
-        dst.LootNearbyChests         = tmp.LootNearbyChests;
         dst.ChestRelockWaitSec       = ItemTool.ChestKeyLooter.ClampRelockWaitSec(tmp.ChestRelockWaitSec);
         dst.LootJumpHeight           = tmp.LootJumpHeight;
         dst.SalvageOpenDelayFirstMs  = tmp.SalvageOpenDelayFirstMs;
@@ -2271,6 +2553,8 @@ internal sealed partial class LegacyDashboardRenderer
         dst.KitMinSuccessPct         = tmp.KitMinSuccessPct;
         dst.StaminaKitMinSuccessPct  = tmp.StaminaKitMinSuccessPct;
         dst.EmergencyHealAt          = tmp.EmergencyHealAt;
+        dst.EmergencyHealOn          = tmp.EmergencyHealOn;
+        dst.StaminaToHealthOn        = tmp.StaminaToHealthOn;
         dst.StaminaToHealthAt        = tmp.StaminaToHealthAt;
         dst.StaminaToHealthMinStamina= tmp.StaminaToHealthMinStamina;
         dst.StopMacroOnDeath         = tmp.StopMacroOnDeath;
@@ -2294,13 +2578,17 @@ internal sealed partial class LegacyDashboardRenderer
         dst.HealOthersAt             = tmp.HealOthersAt;
         dst.RestamOthersAt           = tmp.RestamOthersAt;
         dst.InfuseOthersAt           = tmp.InfuseOthersAt;
+        dst.HealOthersOn             = tmp.HealOthersOn;
+        dst.HealOthersRange          = Math.Clamp(tmp.HealOthersRange, 1, 200);
+        dst.InfuseOthersMinOwnMana   = Math.Clamp(tmp.InfuseOthersMinOwnMana, 0, 100);
         dst.MonsterRange             = tmp.MonsterRange;
         dst.MonsterDisengageRange    = tmp.MonsterDisengageRange;
         dst.TargetSelection          = Math.Clamp(tmp.TargetSelection, 0, 3);
         dst.TargetLock               = tmp.TargetLock;
         dst.FightSelectedTarget      = tmp.FightSelectedTarget;
-        dst.MeleeThroughWalls        = tmp.MeleeThroughWalls;
+        dst.ShootersFirst            = tmp.ShootersFirst;
         dst.DebuffAllBeforeAttacking = tmp.DebuffAllBeforeAttacking;
+        dst.BuffWandPrefersDefense   = tmp.BuffWandPrefersDefense;
         dst.RingRange                = tmp.RingRange;
         dst.HandlerRingEvade         = tmp.HandlerRingEvade;   // obsolete (RynthILT's now): carried so the profile keeps it for RynthILT's one-time import
         dst.ApproachRange            = tmp.ApproachRange;
@@ -2331,6 +2619,8 @@ internal sealed partial class LegacyDashboardRenderer
         dst.OpenDoors                = tmp.OpenDoors;
         dst.OpenDoorRange            = tmp.OpenDoorRange;
         dst.OpenDoorsOnPathOnly      = tmp.OpenDoorsOnPathOnly;
+        dst.PatrolFollowsMonsters    = tmp.PatrolFollowsMonsters;
+        dst.AttackThroughDoors       = tmp.AttackThroughDoors;
         dst.AutoUnlockDoors          = tmp.AutoUnlockDoors;
         dst.LootOwnership            = tmp.LootOwnership;
         dst.LootOwnCorpse            = tmp.LootOwnCorpse;
@@ -2340,8 +2630,6 @@ internal sealed partial class LegacyDashboardRenderer
         dst.LootMode                 = tmp.LootMode;   // read through LootModes (an unknown value = Profile)
         dst.EnableGroundLoot         = tmp.EnableGroundLoot;
         dst.LootByNames              = LootByNameList.Normalize(tmp.LootByNames);
-        dst.ChatLootRule             = tmp.ChatLootRule;
-        dst.ChatLootPickups          = tmp.ChatLootPickups;
         dst.LootByNameRadius         = (float)Math.Clamp(tmp.LootByNameRadius > 0 ? tmp.LootByNameRadius : LootByNameList.DefaultRadius, LootByNameList.MinRadius, LootByNameList.MaxRadius);
         dst.PeaceModeWhenIdle        = tmp.PeaceModeWhenIdle;
         dst.RearmAfterVitals         = tmp.RearmAfterVitals;
@@ -2359,6 +2647,8 @@ internal sealed partial class LegacyDashboardRenderer
         dst.DisabledBuffs            = tmp.DisabledBuffs;
         dst.BlockedBuffItems         = tmp.BlockedBuffItems;
         dst.CustomBuffItems          = tmp.CustomBuffItems.FindAll(c => c != null && !string.IsNullOrWhiteSpace(c.Name));
+        dst.ExtraBuffSpellIds        = BuffManager.DistinctPositive(tmp.ExtraBuffSpellIds);
+        dst.BlacklistedBuffFamilies  = BuffManager.DistinctPositive(tmp.BlacklistedBuffFamilies);
         dst.BuffShield               = tmp.BuffShield;
         dst.BlacklistAttempts           = tmp.BlacklistAttempts;
         dst.BlacklistTimeoutSec           = tmp.BlacklistTimeoutSec;
@@ -2383,6 +2673,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.WeaponSwapSettleMs       = Math.Clamp(tmp.WeaponSwapSettleMs, 0, 3000);
         dst.WeaponSwapMinHealthPct   = Math.Clamp(tmp.WeaponSwapMinHealthPct, 0, 100);
         dst.WeaponSwapMinGainPct     = Math.Clamp(tmp.WeaponSwapMinGainPct, 0, 200);
+        dst.TryElementsOnUnknown     = tmp.TryElementsOnUnknown;
         dst.SlayerMatchesElement     = tmp.SlayerMatchesElement;
         dst.UseNativeAttack          = tmp.UseNativeAttack;
         dst.WieldUnlistedWandWhenNoneListed = tmp.WieldUnlistedWandWhenNoneListed;
@@ -2467,6 +2758,11 @@ internal sealed partial class LegacyDashboardRenderer
         dst.AutoVendorOnlyFromMainPack = tmp.AutoVendorOnlyFromMainPack;
         dst.AutoVendorTries            = tmp.AutoVendorTries;
         dst.AutoVendorTriesTime        = tmp.AutoVendorTriesTime;
+        dst.ChatLootPickups            = tmp.ChatLootPickups;
+        dst.ChatLootDetails            = tmp.ChatLootDetails;
+        dst.ChatLootRule               = tmp.ChatLootRule;
+        dst.ChatCasting                = tmp.ChatCasting;
+        dst.ChatStatus                 = tmp.ChatStatus;
         dst.AutoTradeEnabled           = tmp.AutoTradeEnabled;
         dst.AutoTradeTestMode          = tmp.AutoTradeTestMode;
         dst.AutoTradeThink             = tmp.AutoTradeThink;
@@ -2490,7 +2786,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.ShowTerrainPassability   = tmp.ShowTerrainPassability;
         dst.NavLabelMode             = NavLabelModes.Clamp(tmp.NavLabelMode);
         dst.NavGuideLine             = tmp.NavGuideLine;
-        dst.GiveQueueIntervalMs      = tmp.GiveQueueIntervalMs;
+        dst.GiveQueueIntervalMs      = LegacyUiSettings.MigrateGiveQueueIntervalMs(tmp.GiveQueueIntervalMs);
         dst.T11ItemAugsOverride      = tmp.T11ItemAugsOverride;   // obsolete (RynthILT's now): carried for its one-time import
         dst.SpellCastIntervalMs      = tmp.SpellCastIntervalMs;
         dst.StuckCastBreakMs         = tmp.StuckCastBreakMs;
@@ -3544,20 +3840,8 @@ internal sealed partial class LegacyDashboardRenderer
         _navigationUi.TryAutoSaveNav();
     }
 
-    private int FindNearestWaypoint(NavRouteParser route)
-    {
-        if (route.Points.Count == 0 || !NavCoordinateHelper.TryGetNavCoords(_host, out double ns, out double ew)) return 0;
-        int best = 0;
-        double bestDistance = double.MaxValue;
-        for (int i = 0; i < route.Points.Count; i++)
-        {
-            NavPoint point = route.Points[i];
-            if (!NavRouteParser.IsPlainWaypoint(point.Type)) continue;
-            double distance = Math.Sqrt(Math.Pow(point.NS - ns, 2) + Math.Pow(point.EW - ew, 2));
-            if (distance < bestDistance) { bestDistance = distance; best = i; }
-        }
-        return best;
-    }
+    // Indoors by height too (NavCoordinateHelper.NearestWaypoint: a route's point on the floor below was "nearest").
+    private int FindNearestWaypoint(NavRouteParser route) => NavCoordinateHelper.NearestWaypoint(_host, route);
     private static string TruncateName(string? value, int max) => string.IsNullOrEmpty(value) ? string.Empty : value.Length > max ? value[..(max - 1)] + "..." : value;
 
     // ── Snapshot bridge (read by the engine-side Avalonia RynthAi panel) ────
@@ -4213,6 +4497,25 @@ internal sealed partial class LegacyDashboardRenderer
                         }
                         else   // already first / last in its state: nothing to write
                             _metaSaver.Note("Nothing to move: the rule is already at that end of its state.", _settings.CurrentMetaPath ?? "");
+                    }
+                    break;
+
+                case "move_rule":
+                    // One place in the whole list, across states (2026-12-11, the Classic look's Meta tab and
+                    // Meta Rule window, which list rules in the meta's own order). Value: "up" or "down".
+                    // Only the order within a state changes what runs; the file keeps this order.
+                    {
+                        if (!HasRule(cmd.Index)) { RefuseEdit(op, NoSuchRule(cmd.Index)); break; }
+                        int other = cmd.Index + (string.Equals(cmd.Value, "up", System.StringComparison.OrdinalIgnoreCase) ? -1 : 1);
+                        if (HasRule(other))
+                        {
+                            var tmp = _settings.MetaRules[other];
+                            _settings.MetaRules[other] = _settings.MetaRules[cmd.Index];
+                            _settings.MetaRules[cmd.Index] = tmp;
+                            TryAutoSaveMetaCmd($"{op} {cmd.Index + 1} {cmd.Value}");
+                        }
+                        else
+                            _metaSaver.Note("Nothing to move: the rule is already at that end of the list.", _settings.CurrentMetaPath ?? "");
                     }
                     break;
 

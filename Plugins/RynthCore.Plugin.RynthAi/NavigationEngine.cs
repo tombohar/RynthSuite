@@ -109,6 +109,8 @@ internal sealed partial class NavigationEngine
 
     /// <summary>True when the nav engine is executing a portal/recall action and must keep ticking to detect the teleport.</summary>
     public bool IsInPortalAction => _portalState != PortalState.None;
+    /// <summary>Forward is held: the walk is trying to move (Attack Through Doors reads it).</summary>
+    internal bool HoldingForward => _isMovingForward;
     private double _prePortalNS = double.NaN;
     private double _prePortalEW = double.NaN;
     private uint   _prePortalLb;     // landblock (objCellId>>16) at the cast/use site; 0 = unknown
@@ -331,6 +333,7 @@ internal sealed partial class NavigationEngine
     private bool CornerGated(NavRouteParser route) => NavmeshRaycast != null && (route.OutdoorHuntWalk || route.NavmeshCorners);
     private double TightReachYd => Math.Min(ArrivalYards, DoorwayReachYd);
     private int _cornerHeldIdx = -1;     // the route waypoint whose turn the gate has held (for the arrival line)
+    private int _mapHeldIdx = -1;        // ... the map turn gate has held
 
     /// <summary>
     /// False when the walk may not turn the corner at <paramref name="pt"/> yet: a gated walk, the character inside
@@ -342,6 +345,62 @@ internal sealed partial class NavigationEngine
         if (Tight(pt) || dist < TightReachYd || dist >= Math.Max(ReachFor(pt), blendYd)) return true;
         if (next == null || !IsWalkTarget(next.Type)) return true;   // the walk's end: no corner to turn
         return NavmeshStraightTo(next);
+    }
+
+    // Map turn gate (2026-12-05). Daiklos Dungeon (0x0185) on the Thread route: its spawn spots stand among stacked barrels
+    // (0x020000A5, two high), and the route's legs weave between the stacks with 0.6-0.8 m to spare. A waypoint was taken at
+    // the nav point reach (1.5 yd), by a dense-waypoint skip or by a sweep-pass, most often just after a fight had left the
+    // character a yard or so off the route, and nav steered straight at the next waypoint from there: through the stack the
+    // leg went round. 22:02-22:04, four snags in two minutes ([49]->[50], [65]..[68], [72]->[74], [78]..[81]), all 1-3 m
+    // off the route, all with a barrel stack on the straight line, and the recovery detours ran the same way (#78 took its
+    // first point from 1.1 m off and headed for the second through the stack). Now, on a route or a map detour in a dungeon
+    // (anything the navmesh corner gate doesn't cover), a waypoint is left for the next one at the nav point reach, by a
+    // sweep-pass, a pass-through or a dense skip only while the dungeon map shows a clear walk from the character to the next
+    // one (INavRecoveryPlanner.StraightWalkInSight: a body's width, nothing placed); when it shows none and does show one to
+    // this waypoint, the walk goes on to this waypoint, down to the lowest nav point reach (MapHeldReachYd, half a yard),
+    // and turns there, on the leg the route laid. Measured round the barrel waypoints of 0x0185 (21 of them, a ring of 24
+    // spots each): the walk on wasn't clear from 47 spots at 1.37 m, 27 at 0.82 m (the doorway reach), 2 at 0.46 m. A turn
+    // is held at most MapHoldMaxMs, so a point that can't be got that near is never circled. Outdoors, or where the map
+    // can't say, nothing changes.
+
+    private bool MapGated(NavRouteParser route) => _planner != null && !CornerGated(route) && route.RouteType != NavRouteType.Follow;
+    /// <summary>A held turn is taken this near its waypoint (yd): the lowest nav point reach Settings allows.</summary>
+    internal const double MapHeldReachYd = LegacyUiSettings.FollowNavMinLowest;
+    /// <summary>A turn is held this long at most (ms), then taken where the walk got to.</summary>
+    internal const long MapHoldMaxMs = 4000;
+    private NavPoint? _mapHoldPt;
+    private long _mapHoldSince, _mapHoldLast;   // a hold not asked about for a second (a pause, the next lap) starts again
+
+    /// <summary>Within this of a waypoint (yd, at least its sweep radius) the map turn gate is asked.</summary>
+    private double MapGateZoneYd(NavPoint pt) => Math.Max(SweepFor(pt), LookaheadYards);
+
+    // The answers for the spot the character is on (to a fifth of a yard), the waypoint and the next: asked again only when
+    // one of them changes. Asked only on a tick that would leave the waypoint (its reach, a pass-through, a sweep-pass).
+    private (NavPoint? Pt, NavPoint? Next, long Ns, long Ew, bool Held) _mapGateMemo;
+
+    /// <summary>
+    /// True when the walk must not leave <paramref name="pt"/> for <paramref name="next"/> yet (the map turn gate): farther
+    /// than MapHeldReachYd, held under MapHoldMaxMs, <paramref name="next"/> a walk target, the dungeon map showing no clear walk from the character to it,
+    /// and a clear one to <paramref name="pt"/>. False wherever the map can't say.
+    /// </summary>
+    private bool MapHoldsTurn(NavPoint pt, NavPoint? next, double dist, double ns, double ew)
+    {
+        if (_planner == null || Tight(pt) || dist < MapHeldReachYd) return false;
+        if (next == null || ReferenceEquals(next, pt) || !IsWalkTarget(next.Type)) return false;
+        long qNs = (long)Math.Round(ns * 240.0 * 5.0), qEw = (long)Math.Round(ew * 240.0 * 5.0);
+        var m = _mapGateMemo;
+        bool held;
+        if (ReferenceEquals(m.Pt, pt) && ReferenceEquals(m.Next, next) && m.Ns == qNs && m.Ew == qEw) held = m.Held;
+        else
+        {
+            held = _planner.StraightWalkInSight(next) == false && _planner.StraightWalkInSight(pt) == true;
+            _mapGateMemo = (pt, next, qNs, qEw, held);
+        }
+        if (!held) return false;
+        long now = Now;
+        if (!ReferenceEquals(_mapHoldPt, pt) || now - _mapHoldLast > 1000) { _mapHoldPt = pt; _mapHoldSince = now; }
+        _mapHoldLast = now;
+        return now - _mapHoldSince <= MapHoldMaxMs;
     }
 
     /// <summary>The navmesh raycast from the character to <paramref name="p"/> is clear.</summary>
@@ -553,6 +612,7 @@ internal sealed partial class NavigationEngine
             _inPause        = false;
             _closestDist    = double.MaxValue;
             _cornerHeldIdx  = -1;
+            _mapHeldIdx     = -1;
             _linearDir      = 1;
             if (!sameWalk)
             {
@@ -747,11 +807,21 @@ internal sealed partial class NavigationEngine
             cornerOpen = CornerOpen(pt, ni >= 0 ? route.Points[ni] : null, dist, LookaheadYards);
             if (!cornerOpen) _cornerHeldIdx = idx;
         }
+        // Map turn gate: the same on a route in a dungeon, on the dungeon map.
+        bool mapHeld = false;
+        if (MapGated(route) && dist < MapGateZoneYd(pt) &&
+            (dist < ReachFor(pt) || PassedThrough(pt, ns, ew) || (_closestDist < SweepFor(pt) && dist > _closestDist + 0.3)))
+        {
+            int ni = PeekNext(idx, route);
+            mapHeld = MapHoldsTurn(pt, ni >= 0 ? route.Points[ni] : null, dist, ns, ew);
+            if (mapHeld) { cornerOpen = false; _mapHeldIdx = idx; }
+        }
 
         // Arrival check
-        if (dist < (cornerOpen ? ReachFor(pt) : TightReachYd))
+        if (dist < (mapHeld ? MapHeldReachYd : cornerOpen ? ReachFor(pt) : TightReachYd))
         {
-            string held = _cornerHeldIdx == idx ? $" (corner held to {TightReachYd:F1}yd: no straight walk to the next on the navmesh)" : "";
+            string held = _mapHeldIdx == idx ? $" (held to {MapHeldReachYd:F1}yd: no clear walk to the next on the dungeon map from where the walk got to)"
+                        : _cornerHeldIdx == idx ? $" (corner held to {TightReachYd:F1}yd: no straight walk to the next on the navmesh)" : "";
             _host.Log($"Nav: arrived at [{idx}] dist={dist:F1}yd → advancing{held}");
             _closestDist = double.MaxValue;
             UpdateStatusLine(idx, dist, route, 0.0);
@@ -770,7 +840,7 @@ internal sealed partial class NavigationEngine
 
         // Went past it: the point is behind, close enough to the side. Counts as reached
         // instead of turning round to walk back to it.
-        if (PassedThrough(pt, ns, ew))
+        if (!mapHeld && PassedThrough(pt, ns, ew))
         {
             _host.Log($"Nav: passed [{idx}] dist={dist:F1}yd → advancing");
             _closestDist = double.MaxValue;
@@ -784,7 +854,7 @@ internal sealed partial class NavigationEngine
 
         // Closest-approach detection — prevents circling: within the sweep radius, then
         // 0.3 yd farther out than the closest it came.
-        if (_closestDist < SweepFor(pt) && dist > _closestDist + 0.3)
+        if (!mapHeld && _closestDist < SweepFor(pt) && dist > _closestDist + 0.3)
         {
             _host.Log($"Nav: sweep-pass [{idx}] closest={_closestDist:F1} now={dist:F1}yd → advancing");
             _closestDist = double.MaxValue;
@@ -1334,23 +1404,8 @@ internal sealed partial class NavigationEngine
         public string StatusLine;
     }
 
-    public int FindNearestWaypoint(NavRouteParser route)
-    {
-        if (route?.Points == null || route.Points.Count == 0) return 0;
-        if (!TryGetPos(out double ns, out double ew)) return 0;
-
-        int best = 0;
-        double bestDist = double.MaxValue;
-        for (int i = 0; i < route.Points.Count; i++)
-        {
-            var pt = route.Points[i];
-            if (!NavRouteParser.IsPlainWaypoint(pt.Type)) continue;
-            double dNS = pt.NS - ns, dEW = pt.EW - ew;
-            double d = Math.Sqrt(dNS * dNS + dEW * dEW);
-            if (d < bestDist) { bestDist = d; best = i; }
-        }
-        return best;
-    }
+    // Indoors by height too (NavCoordinateHelper.NearestWaypoint: a route's point on the floor below was "nearest").
+    public int FindNearestWaypoint(NavRouteParser route) => NavCoordinateHelper.NearestWaypoint(_host, route);
 
     // ══════════════════════════════════════════════════════════════════════════
     //  STEERING (Tier 0/1)
@@ -1660,6 +1715,7 @@ internal sealed partial class NavigationEngine
         int oldIdx = _settings.ActiveNavIndex;
         _closestDist = double.MaxValue;
         _cornerHeldIdx = -1;
+        _mapHeldIdx = -1;
         _portalState = PortalState.None;
         // Reaching a waypoint is progress: the next snag gets a fresh detour budget.
         _detourAttempts       = 0;
@@ -1720,6 +1776,13 @@ internal sealed partial class NavigationEngine
                 double cDist = Math.Sqrt(cNS * cNS + cEW * cEW) * 240.0;
                 if (cDist >= ReachFor(candidate))
                     break; // far enough that SteerToWaypoint has something to do
+                // The map turn gate: not skipped when the walk past it to the one after isn't clear on the dungeon map.
+                if (MapGated(route))
+                {
+                    int after = PeekNext(_settings.ActiveNavIndex, route);
+                    if (MapHoldsTurn(candidate, after >= 0 ? route.Points[after] : null, cDist, curNs, curEw))
+                        break;
+                }
 
                 int beforeSkip = _settings.ActiveNavIndex;
                 AdvanceOneIndex(route);
@@ -2579,9 +2642,25 @@ internal sealed partial class NavigationEngine
     /// <summary>Performs a Jump waypoint: face heading, jump with power ms (set by the plugin).</summary>
     public Action<float, bool, int>? Jump;
 
+    /// <summary>Every Jump waypoint fired, counted, and where the character stood when it fired: nav NS/EW and its z
+    /// (NaN: not known). The dungeon hunt looks whether a jump down took it down (RynthAiPlugin.DunHunt.cs).</summary>
+    internal int JumpSeq { get; private set; }
+    internal (double Ns, double Ew, double Z) LastJumpFrom { get; private set; }
+
+    /// <summary>A jump fired from where the character is now (FireJump; tests).</summary>
+    internal void NoteJumpFired()
+    {
+        if (!TryGetPos(out double ns, out double ew)) return;
+        double z = double.NaN;
+        if (_host.HasGetPlayerPose && _host.TryGetPlayerPose(out _, out _, out _, out float pz, out _, out _, out _, out _)) z = pz;
+        LastJumpFrom = (ns, ew, z);
+        JumpSeq++;
+    }
+
     private void FireJump(NavPoint pt, int idx)
     {
         StopMovement();
+        NoteJumpFired();
         float heading = (float)(((pt.JumpHeading % 360.0) + 360.0) % 360.0);
         int ms = (int)Math.Clamp(Math.Round(pt.JumpMs), 0, 1000);
         _host.Log($"Nav: jump at [{idx}] heading={heading:F0} hold={ms}ms shift={pt.JumpShift}");
@@ -3564,7 +3643,12 @@ internal sealed partial class NavigationEngine
         var next = d.Index + 1 < d.Points.Count ? d.Points[d.Index + 1] : route.Points[d.RejoinIdx];
         // A navmesh detour is RynthNav's path too: its corners wait for a clear raycast (the corner gate).
         bool cornerOpen = !d.Navmesh || NavmeshRaycast == null || CornerOpen(p, next, dist, look);
-        if (dist < (cornerOpen ? ReachFor(p) : TightReachYd) || (d.ClosestDist < SweepFor(p) && dist > d.ClosestDist + 0.3))
+        // A map detour: the map turn gate (a point taken from a yard off headed for the next through a barrel stack, #78).
+        bool mapHeld = !d.Navmesh && _planner != null && dist < MapGateZoneYd(p) &&
+                       (dist < ReachFor(p) || (d.ClosestDist < SweepFor(p) && dist > d.ClosestDist + 0.3)) &&
+                       MapHoldsTurn(p, next, dist, ns, ew);
+        if (mapHeld) cornerOpen = false;
+        if (dist < (mapHeld ? MapHeldReachYd : cornerOpen ? ReachFor(p) : TightReachYd) || (!mapHeld && d.ClosestDist < SweepFor(p) && dist > d.ClosestDist + 0.3))
         {
             d.Index++;
             d.ClosestDist = double.MaxValue;

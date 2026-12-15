@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace RynthCore.MonsterEditor;
@@ -22,11 +23,44 @@ public static class MonsterRulesFile
     /// <summary>The rules in <paramref name="path"/>; empty when the file doesn't exist.
     /// Throws on a file that isn't a JSON array of rules (the caller shows the error and
     /// doesn't save over it).</summary>
-    public static List<MonsterRule> Load(string path)
+    public static List<MonsterRule> Load(string path) => Load(path, out _);
+
+    /// <summary><see cref="Load(string)"/>, with <paramref name="stamp"/> saying what was read
+    /// (for <see cref="TrySave"/>).</summary>
+    public static List<MonsterRule> Load(string path, out string stamp)
     {
+        stamp = "";
         if (!File.Exists(path)) return new List<MonsterRule>();
-        string json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize(json, EditorJsonContext.Default.ListMonsterRule) ?? new List<MonsterRule>();
+        byte[] bytes = File.ReadAllBytes(path);
+        stamp = StampOf(bytes);
+        string json = Text(bytes);
+        var rules = JsonSerializer.Deserialize(json, EditorJsonContext.Default.ListMonsterRule) ?? new List<MonsterRule>();
+        foreach (var rule in rules) rule.NoteLoaded();
+        return rules;
+    }
+
+    /// <summary>Saves unless the file holds something other than it did at <paramref name="stamp"/>
+    /// (RynthAi saves it too: a pick in the Damage tab, a change on the Monsters tab): then nothing
+    /// is written and the answer is false, as a save would put the older rules back. A save moves
+    /// the stamp on.</summary>
+    public static bool TrySave(string path, IEnumerable<MonsterRule> rules, ref string stamp)
+    {
+        if (StampNow(path) != stamp) return false;
+        Save(path, rules);
+        stamp = StampNow(path);
+        return true;
+    }
+
+    /// <summary>What the file holds now ("" = there is none).</summary>
+    private static string StampNow(string path) => File.Exists(path) ? StampOf(File.ReadAllBytes(path)) : "";
+
+    private static string StampOf(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+    /// <summary>The bytes as text, a byte order mark left off (as File.ReadAllText reads them).</summary>
+    private static string Text(byte[] bytes)
+    {
+        using var reader = new StreamReader(new MemoryStream(bytes));
+        return reader.ReadToEnd();
     }
 
     /// <summary>Writes <paramref name="rules"/> in place (File.WriteAllText, as before: the
@@ -35,7 +69,9 @@ public static class MonsterRulesFile
     {
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(new List<MonsterRule>(rules), EditorJsonContext.Default.ListMonsterRule));
+        var list = new List<MonsterRule>(rules);
+        foreach (var rule in list) rule.NameEditedFields();
+        File.WriteAllText(path, JsonSerializer.Serialize(list, EditorJsonContext.Default.ListMonsterRule));
     }
 
     /// <summary>

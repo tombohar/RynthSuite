@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
@@ -62,10 +63,48 @@ public class MonsterRule : INotifyPropertyChanged
     /// <summary>Pull-away kite: Default (follow DEFAULT row), Off, or PullAway. RynthAi KiteModes.</summary>
     public string Kite        { get => _kite;        set { _kite        = value ?? "Default"; OnPropertyChanged(); } }
 
-    /// <summary>Every field in the file this class doesn't know (e.g. the plugin's CustomDebuffs,
-    /// or one added later), written back unchanged.</summary>
+    /// <summary>Every field in the file this class doesn't know (e.g. the plugin's CustomDebuffs
+    /// and Damage tab picks, or one added later), written back unchanged.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; set; }
+
+    // A rule that inherits names the fields it sets in "Set" (in ExtraFields). The plugin rewrites the
+    // others with what they inherit, so a field edited here has to join the list or the edit is lost.
+    private static readonly (string Name, Func<MonsterRule, object> Value)[] Inheritable =
+    {
+        ("Priority", r => r._priority), ("DamageType", r => r._damageType), ("WeaponId", r => r._weaponId),
+        ("Fester", r => r._fester), ("Broadside", r => r._broadside), ("GravityWell", r => r._gravityWell),
+        ("Imperil", r => r._imperil), ("Yield", r => r._yield), ("Vuln", r => r._vuln),
+        ("UseArc", r => r._useArc), ("UseBolt", r => r._useBolt), ("UseRing", r => r._useRing),
+        ("UseStreak", r => r._useStreak), ("UseBlast", r => r._useBlast), ("UseWall", r => r._useWall),
+        ("ExVuln", r => r._exVuln), ("OffhandId", r => r._offhandId), ("PreferredAmmoItemId", r => r._preferredAmmoItemId),
+        ("PetDamage", r => r._petDamage), ("Kite", r => r._kite),
+    };
+
+    private object[]? _asLoaded;
+
+    /// <summary>Notes the values as they came from the file.</summary>
+    internal void NoteLoaded() => _asLoaded = Array.ConvertAll(Inheritable, f => f.Value(this));
+
+    /// <summary>Adds every field changed since <see cref="NoteLoaded"/> to the rule's "Set" list, when
+    /// it has one.</summary>
+    internal void NameEditedFields()
+    {
+        if (_asLoaded == null || ExtraFields == null) return;
+        string? key = null;
+        foreach (string k in ExtraFields.Keys)
+            if (k.Equals("Set", StringComparison.OrdinalIgnoreCase)) key = k;
+        if (key == null || ExtraFields[key].ValueKind != JsonValueKind.Array) return;
+        var set = new List<string>();
+        foreach (JsonElement e in ExtraFields[key].EnumerateArray())
+            if (e.ValueKind == JsonValueKind.String) set.Add(e.GetString()!);
+        int had = set.Count;
+        for (int i = 0; i < Inheritable.Length; i++)
+            if (!object.Equals(Inheritable[i].Value(this), _asLoaded[i])   // a field may be null in the file
+                && !set.Exists(n => n.Equals(Inheritable[i].Name, StringComparison.OrdinalIgnoreCase)))
+                set.Add(Inheritable[i].Name);
+        if (set.Count != had) ExtraFields[key] = JsonSerializer.SerializeToElement(set, EditorJsonContext.Default.ListString);
+    }
 
     [JsonIgnore]
     /// <summary>True for the special row named "Default" — the catch-all when no other rule matches.</summary>
@@ -98,6 +137,8 @@ public class MonsterRule : INotifyPropertyChanged
             PreferredAmmoItemId = _preferredAmmoItemId,
             PetDamage           = _petDamage,
             Kite                = _kite,
+            UseWall             = _useWall,
+            ExtraFields         = ExtraFields == null ? null : new Dictionary<string, JsonElement>(ExtraFields),
         };
     }
 

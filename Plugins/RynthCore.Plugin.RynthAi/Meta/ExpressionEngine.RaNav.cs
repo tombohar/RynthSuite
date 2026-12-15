@@ -1,5 +1,5 @@
 // ExpressionEngine.RaNav.cs - ranav[]: the nav route RynthAi has loaded, as one JSON line, for a script that
-// runs routes of its own (2026-11-18: a route for a Thread where the explore can't go,
+// runs routes of its own (threads.lua's Places, 2026-11-18: a route for a Thread where the explore can't go,
 // then a second one looped from where the first ends):
 //   {"name":"Pit00C1In","points":24,"index":3,"type":"Once","finished":false,"nav":true,"macro":true}
 // name is the file's name without .nav ("" for a route made on the fly: /ra dunnav-to, a GoTo, a meta's nav);

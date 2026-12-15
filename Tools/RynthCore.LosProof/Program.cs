@@ -94,8 +94,8 @@ internal static class Program
         MagicArcLongLines(polys);
         MagicArcOutdoors();
         OutdoorWallPieces();
-        TumerokHills();
         NeftetRocks();
+        TumerokHills();
 
         var ex = pairs.Where(p => p.Kind == 'W' && cells.TryGetValue(p.Cell, out var ca) && ca.Struct != 0)
                       .OrderBy(p => (p.B - p.A).Length()).FirstOrDefault();
@@ -295,42 +295,6 @@ internal static class Program
     }
 
     /// <summary>
-    /// R-20261122-203611-ff3d (2026-11-22): on the Withered Tumerok hills (landblock 0x1C13) a caster in
-    /// cell 0x3F cast Blade Arc after Blade Arc at Tumeroks 56-68 m off and 11 m up the hill (cells
-    /// 0x2E/0x2F), each "stopped short of the target": the verdict didn't test the ground. Lines the
-    /// landscape cuts are now blocked; ones over it stay clear.
-    /// </summary>
-    private static void TumerokHills()
-    {
-        const uint lb = 0x1C13;
-        uint cell = (lb << 16) | 0x003F;
-        float bx = (lb >> 8) * 192f, by = (lb & 0xFF) * 192f;
-        Console.WriteLine($"\n=== Hills, landblock 0x{lb:X4} cell 0x003F -> cells 0x2E/0x2F ===");
-        Vector3 At(float x, float y) => new Vector3(bx + x, by + y, _geo.GetTerrainZWorld(bx + x, by + y));
-        var rnd = new Random(4);
-        int n = 0, cut = 0, plugin = 0, pluginArc = 0, agree = 0;
-        for (int i = 0; i < 3000 && n < 400; i++)
-        {
-            var a = At(168 + (float)rnd.NextDouble() * 24, 144 + (float)rnd.NextDouble() * 24);
-            var b = At(120 + (float)rnd.NextDouble() * 24, 120 + (float)rnd.NextDouble() * 48);
-            float d = (b - a).Length();
-            if (d < 50 || d > 70) continue;
-            n++;
-            bool ground = TerrainBetween(a + Chest, b + Chest);   // this tool's own 0.25 m samples
-            bool line = _fsm.IsPathBlocked(cell, a, b, TargetingFSM.AttackType.Linear, out _);
-            bool arc = _fsm.IsMagicArcPathBlocked(cell, a, b, out _);
-            if (ground) cut++;
-            if (line) plugin++;
-            if (arc) pluginArc++;
-            if (!ground || line) agree++;
-        }
-        Console.WriteLine($"  {n} lines 50-70 m: the ground cuts {cut}; the plugin blocks {plugin} straight, {pluginArc} as arcs; every ground-cut line blocked: {(agree == n ? "yes" : $"no ({n - agree} missed)")}");
-        Expect(n > 100, "found lines to test");
-        Expect(cut > 0 && n - agree <= cut / 20, "a line the ground cuts is blocked (at most 5% missed: 1.5 m samples vs 0.25 m)");
-        Expect(pluginArc <= plugin, "an arc, flying higher, is never blocked where the straight line is clear");
-    }
-
-    /// <summary>
     /// R-20261120-203229-771e (2026-11-20): Neftet's rock spires and mesas (landblocks 0x8764/0x8864) are
     /// GfxObjs placed on their own, and each got its sorting sphere, 9-75 m round. A character and
     /// monsters 50 m off behind a spire stood inside the same spheres, so the line read as clear and every
@@ -370,6 +334,42 @@ internal static class Program
         Expect(bigSpheres == 0, "no render sphere stands in for a rock");
         Expect(n > 100 && blocked * 100 >= n * 80, "the spires between the two cells block the lines through them (at least 80%; it was 10%)");
         Expect(shortBlocked * 100 <= m * 5, "short lines on the open ground around the player stay clear (at most 5%; it was 8.2%)");
+    }
+
+    /// <summary>
+    /// R-20261122-203611-ff3d (2026-11-22): on the Withered Tumerok hills (landblock 0x1C13) a caster in
+    /// cell 0x3F cast Blade Arc after Blade Arc at Tumeroks 56-68 m off and 11 m up the hill (cells
+    /// 0x2E/0x2F), each "stopped short of the target": the verdict didn't test the ground. Lines the
+    /// landscape cuts are now blocked; ones over it stay clear.
+    /// </summary>
+    private static void TumerokHills()
+    {
+        const uint lb = 0x1C13;
+        uint cell = (lb << 16) | 0x003F;
+        float bx = (lb >> 8) * 192f, by = (lb & 0xFF) * 192f;
+        Console.WriteLine($"\n=== Hills, landblock 0x{lb:X4} cell 0x003F -> cells 0x2E/0x2F ===");
+        Vector3 At(float x, float y) => new Vector3(bx + x, by + y, _geo.GetTerrainZWorld(bx + x, by + y));
+        var rnd = new Random(4);
+        int n = 0, cut = 0, plugin = 0, pluginArc = 0, agree = 0;
+        for (int i = 0; i < 3000 && n < 400; i++)
+        {
+            var a = At(168 + (float)rnd.NextDouble() * 24, 144 + (float)rnd.NextDouble() * 24);
+            var b = At(120 + (float)rnd.NextDouble() * 24, 120 + (float)rnd.NextDouble() * 48);
+            float d = (b - a).Length();
+            if (d < 50 || d > 70) continue;
+            n++;
+            bool ground = TerrainBetween(a + Chest, b + Chest);   // this tool's own 0.25 m samples
+            bool line = _fsm.IsPathBlocked(cell, a, b, TargetingFSM.AttackType.Linear, out _);
+            bool arc = _fsm.IsMagicArcPathBlocked(cell, a, b, out _);
+            if (ground) cut++;
+            if (line) plugin++;
+            if (arc) pluginArc++;
+            if (!ground || line) agree++;
+        }
+        Console.WriteLine($"  {n} lines 50-70 m: the ground cuts {cut}; the plugin blocks {plugin} straight, {pluginArc} as arcs; every ground-cut line blocked: {(agree == n ? "yes" : $"no ({n - agree} missed)")}");
+        Expect(n > 100, "found lines to test");
+        Expect(cut > 0 && n - agree <= cut / 20, "a line the ground cuts is blocked (at most 5% missed: 1.5 m samples vs 0.25 m)");
+        Expect(pluginArc <= plugin, "an arc, flying higher, is never blocked where the straight line is clear");
     }
 
     private static bool TerrainBetween(Vector3 a, Vector3 b)

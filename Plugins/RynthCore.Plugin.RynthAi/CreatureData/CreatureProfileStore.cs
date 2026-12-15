@@ -42,6 +42,12 @@ internal sealed class CreatureProfileStore
 
     private string FilePath => FileFor(_serverKey);
 
+    private int _namesRevision;
+    private Dictionary<uint, CreatureProfile>? _byWcid;   // built when first asked by wcid
+
+    /// <summary>Goes up when a lookup by wcid may answer differently: a creature added, or the file loaded.</summary>
+    public int NamesRevision => System.Threading.Volatile.Read(ref _namesRevision);
+
     private static string FileFor(string serverKey) =>
         string.IsNullOrEmpty(serverKey) ? Path.Combine(Folder, FileName) : Path.Combine(Folder, serverKey, FileName);
 
@@ -108,7 +114,9 @@ internal sealed class CreatureProfileStore
     {
         lock (_lock)
         {
+            _namesRevision++;
             _byKey.Clear();
+            _byWcid = null;
             _lastSavedJson = string.Empty;
             _dirty = false;
             string path = FilePath;
@@ -211,12 +219,14 @@ internal sealed class CreatureProfileStore
         if (wcid == 0) return false;
         lock (_lock)
         {
-            foreach (var kv in _byKey)
+            if (_byWcid == null)
             {
-                if (kv.Value.Wcid == wcid) { profile = kv.Value; return true; }
+                _byWcid = new Dictionary<uint, CreatureProfile>(_byKey.Count);
+                foreach (var kv in _byKey)
+                    if (kv.Value.Wcid != 0) _byWcid.TryAdd(kv.Value.Wcid, kv.Value);
             }
+            return _byWcid.TryGetValue(wcid, out profile);
         }
-        return false;
     }
 
     /// <summary>
@@ -253,6 +263,8 @@ internal sealed class CreatureProfileStore
                     Wcid = sample.Wcid,
                 };
                 _byKey[key] = existing;
+                if (sample.Wcid != 0) _byWcid?.TryAdd(sample.Wcid, existing);
+                _namesRevision++;
             }
 
             if (sample.CreatureType != 0) existing.CreatureType = sample.CreatureType;

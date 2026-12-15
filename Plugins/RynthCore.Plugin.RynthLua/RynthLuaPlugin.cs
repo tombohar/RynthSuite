@@ -149,6 +149,8 @@ public sealed partial class RynthLuaPlugin : RynthPluginBase
         TickScripts();
         try { TickHuds(); }        // render passes that are due, then submit what changed
         catch (Exception ex) { LogHudFault("passes", ex); }
+        try { TickWorld(); }       // views.World: the scripts' kept markers into this tick's 3D buffers
+        catch (Exception ex) { LogHudFault("world markers", ex); }
         TickHudMemory();   // the player's hud show/hide choices, written ~2 s after the last one
     }
 

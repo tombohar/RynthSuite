@@ -222,7 +222,7 @@ public sealed partial class RynthAiPlugin
     }
 
     /// <summary>
-    /// A script's ai.GoTo(ns, ew): a Once route to the point, the macro on. A script roaming a Thread in 80 m legs
+    /// A script's ai.GoTo(ns, ew): a Once route to the point, the macro on. threads.lua roams a Thread in 80 m legs
     /// and edges back 40 m with it, and a one-point straight route walked into every tree, rock and wall on the way
     /// (2026-11-18). So the walk is planned as /ra navheading and /ra dunnav-to plan theirs: outdoors along RynthNav's
     /// path with the Outdoor Hunt's flags, in a dungeon by the dungeon map; when neither answers, the straight route

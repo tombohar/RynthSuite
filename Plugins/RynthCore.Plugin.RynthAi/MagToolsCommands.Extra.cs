@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using RynthCore.PluginSdk;
+using RynthCore.Plugin.RynthAi.LegacyUi;
 using RynthCore.Plugin.Shared;
 
 namespace RynthCore.Plugin.RynthAi;
@@ -405,7 +406,8 @@ public sealed partial class RynthAiPlugin
                 foreach (var r in s.ItemRules.ToList()) if (r.Id == wo.Id) return "on RynthAi's Weapons list";
                 foreach (var c in s.ConsumableRules.ToList()) if (c.Id == wo.Id) return "on RynthAi's Consumables list";
                 foreach (var m in s.MonsterRules.ToList())
-                    if (m.WeaponId == wo.Id || m.OffhandId == wo.Id) return "a monster rule's weapon";
+                    if (m.WeaponId == wo.Id || m.OffhandId == wo.Id || m.WeaponPick == wo.Id || m.OffhandPick == wo.Id
+                        || (_objectCache != null && RuleWeaponNames.MayStandFor(Host, _objectCache, m, wo))) return "a monster rule's weapon";
             }
             catch { return "RynthAi's item lists could not be read"; }
         }
@@ -452,28 +454,48 @@ public sealed partial class RynthAiPlugin
     // ── /ra equipfor (VTank /vt equipitemsfor) ───────────────────────────────────
 
     /// <summary>
-    /// /ra equipfor &lt;monster&gt; (VTank's /vt equipitemsfor): wield the weapon and off hand set on that
-    /// monster's rule (the rule named exactly, else one whose name the monster's contains, else
-    /// Default). Items already wielded are left; a rule with no set weapon says so (combat picks
-    /// one itself when it fights).
+    /// /ra equipfor &lt;monster&gt; (VTank's /vt equipitemsfor): wield the weapon and off hand named for
+    /// that monster, in the order combat takes them: its pick, the weapon of the rule combat would
+    /// apply to it (<see cref="MonsterRuleMatch"/>'s order, else Default), the default pick, the
+    /// Default row's weapon. One combat couldn't use (a pick that isn't in the Items list, an item not
+    /// carried or not wieldable) is passed over for the next, and chat says why.
+    /// A rule with a match expression is judged against the nearest monster of exactly that name; with
+    /// none around, it is passed over. Items already wielded are left; with no set weapon the command
+    /// says so (combat picks one itself when it fights).
     /// </summary>
     private void HandleEquipForCommand(string[] parts)
     {
         if (parts.Length < 3) { ReplyFail("[RynthAi] Usage: /ra equipfor <monster name>"); return; }
         var rules = _dashboard?.Settings?.MonsterRules;
-        if (rules == null || rules.Count == 0) { ReplyFail("[RynthAi] No monster rules loaded."); return; }
+        if (rules == null || rules.Count == 0 || _combatManager == null) { ReplyFail("[RynthAi] No monster rules loaded."); return; }
         string monster = string.Join(" ", parts, 2, parts.Length - 2).Trim();
 
-        // The rule combat would use for that name (MonsterRuleMatch: exact, then the longest name it contains).
-        var rule = CombatManager.RuleForName(rules, monster);
+        int me = unchecked((int)Host.GetPlayerId());
+        WorldObject? seen = _objectCache?.GetLandscape()
+            .Where(o => o.ObjectClass == AcObjectClass.Monster && o.Name.Equals(monster, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(o => _objectCache.Distance(o.Id, me) is var d && d >= 0 ? d : double.MaxValue)
+            .FirstOrDefault();
+        uint wcid = 0;
+        if (seen != null && Host.HasGetObjectWcid && !Host.TryGetObjectWcid(unchecked((uint)seen.Id), out wcid)) wcid = 0;
+        MonsterRule? own = _combatManager.OwnRuleFor(seen, monster);
+        var rule = own ?? rules.FirstOrDefault(r => string.Equals(r.Name, "Default", StringComparison.OrdinalIgnoreCase));
         if (rule == null) { ReplyFail($"[RynthAi] No monster rule for '{monster}'."); return; }
 
+        var passed = new List<SkippedWeapon>();
         var ids = new List<int>();
-        if (rule.WeaponId != 0) ids.Add(rule.WeaponId);
-        if (rule.OffhandId != 0) ids.Add(rule.OffhandId);
+        int weapon = _combatManager.NamedWeaponNow(own, monster, wcid, out _, passed);
+        if (weapon != 0) ids.Add(weapon);
+        int off = _combatManager.NamedOffhandNow(rule, monster, wcid, passed);
+        if (off != 0) ids.Add(off);
+        foreach (var p in passed)
+        {
+            string item = p.Name.Length > 0 ? p.Name : $"item 0x{(uint)p.Id:X8}";
+            ReplyFail($"[RynthAi] equipfor '{monster}': {item} ({p.From}) passed over: {p.Why}.");
+        }
         if (ids.Count == 0)
         {
-            ReplyOk($"[RynthAi] '{rule.Name}' has no set weapon (combat picks one when it fights '{monster}').");
+            string none = passed.Count == 0 ? $"'{rule.Name}' has no set weapon" : "nothing else is set that can be used";
+            ReplyOk($"[RynthAi] equipfor '{monster}': {none} (combat picks one when it fights).");
             return;
         }
         if (!Host.HasUseObject) { ReplyFail("[RynthAi] UseObject not available."); return; }
@@ -482,7 +504,7 @@ public sealed partial class RynthAiPlugin
         foreach (int id in ids)
         {
             var wo = _objectCache?[id];
-            if (wo == null) { ReplyFail($"[RynthAi] '{rule.Name}': item 0x{(uint)id:X8} isn't carried."); continue; }
+            if (wo == null) continue;
             if (wo.Values(LongValueKey.CurrentWieldedLocation, 0) > 0) continue;   // already wielded
             Host.UseFor(unchecked((uint)id), "Command", "/ra equipfor", UseKind.Asked);
             sent++;

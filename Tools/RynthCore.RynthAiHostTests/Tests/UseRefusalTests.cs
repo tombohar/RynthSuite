@@ -347,38 +347,6 @@ internal static class UseRefusalTests
         });
     }
 
-    // 2026-11-22: rare farming on Conquest; Rares mode opened every corpse. ACE adds "This corpse generated a
-    // rare item!" to the description of a corpse that holds a rare (Corpse.TryGenerateRare).
-    private static void RareCorpsesOnly()
-    {
-        Check.True(RynthAiPlugin.IsRareCorpse("Killed by Bob. This corpse generated a rare item!"), "the rare sentence");
-        Check.False(RynthAiPlugin.IsRareCorpse("Killed by Bob."), "an ordinary corpse");
-        Check.True(RynthAiPlugin.RareCorpseRefusal("")?.Contains("waiting for its description") == true, "no description yet: waits");
-        Check.Eq(RynthAiPlugin.ExtractCorpseKillerName("Killed by Bob. This corpse generated a rare item!"), "Bob", "the killer of a rare corpse is Bob, not \"Bob. This corpse...\" (My Kills Only left every rare corpse closed)");
-
-        foreach (bool on in new[] { true, false })
-        {
-            World();
-            FakeHost.Strings[(CorpseA, LongDescKey)] = $"Killed by {Me}. This corpse generated a rare item!";
-            var host = FakeHost.Create(Player);
-            var bot = new Bot(host);
-            bot.S.LootOnlyRareCorpses = on;
-            WithClock((now, advance) =>
-            {
-                for (int i = 0; i < 60; i++)
-                {
-                    int uses = FakeHost.Uses.Count;
-                    bot.Tick(BotActivity.Looting);
-                    advance(100);
-                    if (FakeHost.Uses.Count > uses) { FakeHost.UseDone(0); bot.P.OnViewObjectContents(FakeHost.Uses.Last()); }
-                }
-            });
-            Check.True(FakeHost.Uses.Contains(CorpseA), $"{(on ? "on" : "off")}: the rare corpse is opened");
-            if (on) Check.False(FakeHost.Uses.Contains(CorpseB), "on: the ordinary corpse is left closed");
-            else Check.True(FakeHost.Uses.Contains(CorpseB), "off: the ordinary corpse is opened too");
-        }
-    }
-
     // 2026.11.19.1, Shadowfang Keep: corpses 3.4-3.7 m off behind a wall. Each open was answered and nothing
     // opened; the corpse took four opens, a clean stop, a jump and a pause, then came back twice more.
     private static void CorpseBehindWallSetAside()
@@ -415,6 +383,38 @@ internal static class UseRefusalTests
             Check.True(FakeHost.Uses.Count(u => u == CorpseA) > before, "the line clear: opened again");
             Check.True(FakeHost.Logs.Any(l => l.Contains("is clear now")), "and said so");
         });
+    }
+
+    // 2026-11-22: rare farming on Conquest; Rares mode opened every corpse. ACE adds "This corpse generated a
+    // rare item!" to the description of a corpse that holds a rare (Corpse.TryGenerateRare).
+    private static void RareCorpsesOnly()
+    {
+        Check.True(RynthAiPlugin.IsRareCorpse("Killed by Bob. This corpse generated a rare item!"), "the rare sentence");
+        Check.False(RynthAiPlugin.IsRareCorpse("Killed by Bob."), "an ordinary corpse");
+        Check.True(RynthAiPlugin.RareCorpseRefusal("")?.Contains("waiting for its description") == true, "no description yet: waits");
+        Check.Eq(RynthAiPlugin.ExtractCorpseKillerName("Killed by Bob. This corpse generated a rare item!"), "Bob", "the killer of a rare corpse is Bob, not \"Bob. This corpse...\" (My Kills Only left every rare corpse closed)");
+
+        foreach (bool on in new[] { true, false })
+        {
+            World();
+            FakeHost.Strings[(CorpseA, LongDescKey)] = $"Killed by {Me}. This corpse generated a rare item!";
+            var host = FakeHost.Create(Player);
+            var bot = new Bot(host);
+            bot.S.LootOnlyRareCorpses = on;
+            WithClock((now, advance) =>
+            {
+                for (int i = 0; i < 60; i++)
+                {
+                    int uses = FakeHost.Uses.Count;
+                    bot.Tick(BotActivity.Looting);
+                    advance(100);
+                    if (FakeHost.Uses.Count > uses) { FakeHost.UseDone(0); bot.P.OnViewObjectContents(FakeHost.Uses.Last()); }
+                }
+            });
+            Check.True(FakeHost.Uses.Contains(CorpseA), $"{(on ? "on" : "off")}: the rare corpse is opened");
+            if (on) Check.False(FakeHost.Uses.Contains(CorpseB), "on: the ordinary corpse is left closed");
+            else Check.True(FakeHost.Uses.Contains(CorpseB), "off: the ordinary corpse is opened too");
+        }
     }
 
     private static void CorpseBehindWallTryAnyway()

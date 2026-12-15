@@ -467,14 +467,17 @@ internal static class PatrolPortalTests
             var p = new PatrolPortal { Id = 0x7028905D, Name = "Surface Portal", Cell = nook, X = 2 * 192 + 110, Y = 0x89 * 192 - 3.77927, Z = -23.995 };
 
             var before = DungeonPathfinder.BuildPatrolRoute(graph, start, null, geo, opt);
-            Check.Eq(before.Points.Count, 355, "the 355-point patrol of the report");
+            // 355 points in the report. 252 since 2026-12-12: the top 0.7 m of each corridor's vault at a ramp's foot was a
+            // doorway of its own into the cell over the ramp (37 of them here), each a loop the lap walked round; the
+            // lap is a quarter shorter (2,691 m to 2,023 m); the cell farthest from it is 23 m off, as before.
+            Check.Eq(before.Points.Count, 252, "the patrol of the report (355 points then, 252 without the 37 slivers over its ramps' feet)");
             Check.True(Nearest(before.Points, p.X, p.Y).Point < 0.1, $"its waypoint 1 sat on the portal ({Nearest(before.Points, p.X, p.Y).Point:F2} m)");
 
             var route = DungeonPathfinder.BuildPatrolRoute(graph, start, null, geo, opt, new[] { p });
             KeptOut(route, p, "Tiny Hive");
             var r = DungeonPathfinder.LastPortalAvoidance![0];
             Check.True(r.Closed.Contains((nook, ramp)) || r.Closed.Contains((ramp, nook)), "the nook's doorway closed: " + r.Describe());
-            Check.True(route.Points.Count > 300, $"the rest of the dungeon still patrolled ({route.Points.Count} points)");
+            Check.True(route.Points.Count > 220, $"the rest of the dungeon still patrolled ({route.Points.Count} points)");
             Console.WriteLine("    " + r.Describe());
         }
         finally { DungeonPathfinder.InvalidateCache(); }

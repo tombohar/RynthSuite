@@ -29,6 +29,8 @@ namespace RynthCore.Plugin.RynthSort;
 public sealed partial class RynthSortPlugin
 {
     internal const string WindowSurface = "window:rynthsort";
+    /// <summary>The same screen inside the engine's Loot &amp; Items window.</summary>
+    internal const string SectionSurface = "section:rynthsort";
     private const long ScreenBuildMs = 500, ScreenShownMs = 2000, OpenWhenHostedMs = 8000, WindowSyncMs = 1000;
 
     /// <summary>
@@ -61,7 +63,7 @@ public sealed partial class RynthSortPlugin
     internal string SectionsJson() => _direct ? Manifest : "{\"version\":1}";
 
     /// <summary>RynthPluginRenderEmbed "window:rynthsort". 1 drawn, 0 not ready, -2 failed (three in a row). Render thread.</summary>
-    internal int RenderWindow(bool popped, out float wantHeight)
+    internal int RenderWindow(bool popped, out float wantHeight, bool hosted = false)
     {
         wantHeight = 0;
         if (!_direct) return 0;
@@ -69,7 +71,7 @@ public sealed partial class RynthSortPlugin
         try
         {
             _sortWindow ??= new SortWindow(Host, new WindowActions(this));
-            wantHeight = _sortWindow.Draw(_screen, popped);
+            wantHeight = _sortWindow.Draw(_screen, popped, hosted);
             _drawFailures = 0;
             return 1;
         }

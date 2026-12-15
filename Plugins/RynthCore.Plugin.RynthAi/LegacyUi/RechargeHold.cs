@@ -4,8 +4,8 @@
 //
 //  R-20261124-121710-7876 (DreamWeave, Threads): "When running Threads ... you generally don't want
 //  your character to pull out a wand to recharge vitals while fighting"; a quick way to turn the
-//  Recharge lines off and "restore the previous settings with a single click".
-//  Tried as a button players can turn on and off.
+//  Recharge lines off and "restore the previous settings with a single click". Tom: "I don't hate
+//  the no recharge button".
 //
 //  A hold sets a vital's recharge lines to 0 (the settings' own "off") and keeps the real values:
 //    Health   Heal At, Top Off HP, Stamina To Health At (Emergency Heal At stays: the safety floor)

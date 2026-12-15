@@ -46,6 +46,7 @@ internal static class ChestLootTests
         r.Add("chest loot (R-20261120-173459-ea5d): Pickup with macro off taking nothing leaves the chest open, Leave the chest open or not", PickupTakingNothingLeavesOpen);
         r.Add("chest loot: reopening the chest loots it again (never marked done)", ReopenLootsAgain);
         r.Add("chest loot: a salvage-only item is left when no UST is carried, as on corpses", SalvageWithoutUstLeft);
+        r.Add("loot (R-20261210-161434-5396): Loot Salvage Without A UST takes a salvage-only item with no UST and keeps it, off by default", SalvageWithoutUstTaken);
         r.Add("chest loot: opened mid-fight it waits for combat, then is looted if still open", ChestWaitsForCombat);
         r.Add("chest loot: an open chest is looted before a fight further than 5 yd off (a chest closes when you walk away)", OpenChestBeforeDistantFight);
         r.Add("chest loot: closed mid-loot -> the looter opens it again and takes the rest", ClosedMidLootReopened);
@@ -62,6 +63,37 @@ internal static class ChestLootTests
         r.Add("chest loot (2026-11-28): a matched item the client no longer has (the cache still lists it in the chest) is skipped, not sent, not counted as wanted; the rest still goes", GoneFromClientSkipped);
         r.Add("chest loot (2026-11-28): a non-stack item that vanishes from the client after its send without showing in a pack is 'not looted', never 'merged into a stack'", VanishedNonStackNotLooted);
         r.Add("loot burden: ACE's carrying capacity and 300% limit", OverBurdenMath);
+        r.Add("ground loot: an object fixed in place (Stuck, a Thread's Wayfarer's Shrine) isn't picked up; a loose match is", GroundSkipsStuck);
+    }
+
+    // 2026-11-25: a DreamWeave Thread's Wayfarer's Shrine (Misc, kept by a "Custom Weenies" rule) lay nearer than the loose
+    // item; RynthAi claimed it and asked to pick it up three times. Its Stuck flag says it can't be: left for its use.
+    private static void GroundSkipsStuck()
+    {
+        const uint Shrine = 0x80263301, Loose = 0x80263302;
+        FakeHost.Reset();
+        FakeHost.SalvageCalls = true;
+        FakeHost.WeaponCalls = true;
+        FakeHost.Names[Player] = "Dargoth Hera";
+        FakeHost.Positions[Player] = Me0;
+        FakeHost.PlayerPose = Me0;
+        foreach (var (id, name, dx) in new[] { (Shrine, "Wayfarer's Shrine Opal", 1.0f), (Loose, "Black Opal", 2.0f) })
+        {
+            FakeHost.Names[id] = name;
+            FakeHost.ItemTypes[id] = ItemTypeGem;
+            FakeHost.Positions[id] = (Me0.Cell, Me0.X + dx, Me0.Y, Me0.Z);
+            FakeHost.Containers[id] = 0;    // on the ground
+            FakeHost.Appraised.Add(id);
+        }
+        FakeHost.Bitfields[Shrine] = 0x4;   // Stuck
+        FakeHost.Bitfields[Loose] = 0x0;
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host);
+        bot.S.EnableGroundLoot = true;
+        bot.Create(Shrine, Loose);
+        bot.Tick();
+        Check.Eq(bot.Get<int>("_groundTargetId"), unchecked((int)Loose), "the loose gem is claimed, not the nearer one fixed in place");
+        Check.False(FakeHost.Moves.Any(m => m.Id == Shrine) || FakeHost.ExternalMoves.Any(m => m.Id == Shrine), "nothing asked to move the fixed one");
     }
 
     // ── World set-up ──────────────────────────────────────────────────────────
@@ -585,7 +617,27 @@ internal static class ChestLootTests
         LootGemAndFinish(bot, Gem);
         Check.False(bot.Moved(Cap), "the salvage-only cap stays in the chest: no UST to salvage it with");
         Check.True(FakeHost.Logs.Any(l => l.Contains("Leather Cap") && l.Contains("no UST carried")), "logged as for corpses");
-        Check.True(FakeHost.Chat.Any(c => c.Contains("No UST in your pack")), "and said once in chat");
+        Check.True(FakeHost.Chat.Any(c => c.Contains("No UST in your pack") && c.Contains("Loot Salvage Without A UST")), "and said once in chat, naming the setting");
+        Check.False(new RynthCore.Plugin.RynthAi.LegacyUi.LegacyUiSettings().LootSalvageWithoutUst, "the setting is off by default");
+    }
+
+    private static void SalvageWithoutUstTaken()
+    {
+        BaseWorld();
+        AddItem(Cap, "Leather Cap", ItemTypeArmor, Chest);
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host, salvageRule: true);
+        bot.S.LootSalvageWithoutUst = true;
+        var salvage = new SalvageManager(host, bot.S, bot.Cache);
+        bot.Set("_salvageManager", salvage);
+        bot.Create(Chest, Gem, Spoon, Cap);
+
+        bot.ServerOpens(Chest);
+        LootGemAndFinish(bot, Gem);
+        Check.True(bot.Moved(Cap), "the salvage-only cap is taken though no UST is carried");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Leather Cap") && l.Contains("KEEP") && l.Contains("no UST carried: kept in the pack")), "the LootEval verdict says so");
+        Check.False(FakeHost.Chat.Any(c => c.Contains("No UST in your pack")), "no 'leaving salvage items' line");
+        Check.False(salvage.IsBusy, "and it is not queued for salvage on this character");
     }
 
     private static void ChestWaitsForCombat()

@@ -15,21 +15,30 @@ namespace RynthCore.RynthAiHostTests.Tests;
 // were in a cave 9-12 m under the top floor; the one way down is a 20 m shaft in a hall (four open-air
 // cells, a floor portal at 0 to the cave). The map read the floor portals as floor (an open-air cell has
 // no physics polygons, so its render ones were used, portals and all), saw no drop, and had no walk to
-// the cave; the character was left there: "It required a jump".
+// the cave; the Threads script left them and stopped. Tom: "It required a jump".
 //   - a high room, an open-air cell beyond an opening and a low room under it: the opening is a ledge into
 //     air (closed even though it is the only way: nothing beyond it to walk), a jump-down from the high room
 //     onto the low one, and the path and walk with jumps take it (a Jump point at the edge, facing over it);
 //   - /ra dunnav-to <id> jump walks there with the jump; without "jump" it says there's no walk;
 //   - 0x0169 on the real dats: the shaft's cells have no floor, its eight openings are ledges, the top
 //     floor's 96 cells are walked, and the way from 016A (where it stopped) to 0103 (the monsters) is one jump.
+// Shortcuts (2026-12-05, Thread 0x0192, Tom: "patrol struggles in this dungeon too, it's missing some important jumps"):
+//   - a jump whose landing walks back up (a long stair round) is a shortcut; with no way back it is not; the walk with
+//     shortcuts takes it, the walk distances count it, and nothing jumps up;
+//   - the dungeon hunt walks to a monster in the low room by the jump, and back up to one in the high room on foot;
+//   - 0x0192 on the real dats: all its jumps are shortcuts; 01C4 into the pit (01C6) is one jump, 01C6 back up on foot.
 internal static class JumpDownTests
 {
     public static void Register(Runner r)
     {
         r.Add("jump-downs: an opening onto air over a low room is a ledge (closed: only air beyond), a jump onto the room, and the walk with jumps takes it", Synthetic);
-        r.Add("jump-downs: no depth limit: a 40 m drop under the opening is a jump too (2026-11-18: \"No limit on jump down\")", Deep);
+        r.Add("jump-downs: no depth limit: a 40 m drop under the opening is a jump too (Tom 2026-11-18: \"No limit on jump down\")", Deep);
         r.Add("jump-downs: /ra dunnav-to <id> jump jumps down to a monster with no walk; without jump, no walk", DunNavToJump);
         r.Add("jump-downs: Thread 0x0169 on the real dats: the shaft is air, its eight openings ledges, 016A to 0103 one jump (if the dats are here)", Real0169);
+        r.Add("jump-downs: shortcuts (12-05): a jump whose landing walks back up is one, with no way back it isn't; the walk and the walk distances take it", Shortcuts);
+        r.Add("jump-downs: shortcuts (12-05): the dungeon hunt jumps down to a monster in the low room, and walks back up to one in the high room", HuntShortcut);
+        r.Add("jump-downs: a jump that leaves the character where it was is a miss; at the second the hunt leaves it out for the run and walks round by the stairs (0x5745, 12-13)", HuntJumpMissed);
+        r.Add("jump-downs: shortcuts (12-05): Thread 0x0192 on the real dats: every jump a shortcut, 01C4 into the pit one jump, back up on foot (if the dats are here)", Real0192Shortcuts);
     }
 
     private sealed class Dungeon
@@ -62,6 +71,16 @@ internal static class JumpDownTests
             Portals.Add((b, quad.Reverse().ToArray()));
         }
 
+        // An upright opening at y from x0 to x1, from z up 3 m.
+        public void OpenY(uint a, uint b, double y, double x0, double x1, double z)
+        {
+            var quad = new[] { P(x0, y, z), P(x1, y, z), P(x1, y, z + 3), P(x0, y, z + 3) };
+            Graph[a].Neighbors.Add(b);
+            Graph[b].Neighbors.Add(a);
+            Portals.Add((a, quad));
+            Portals.Add((b, quad.Reverse().ToArray()));
+        }
+
         // A floor portal (cells stacked): a graph link only, a drop edge.
         public void Stack(uint upper, uint lower)
         {
@@ -82,6 +101,197 @@ internal static class JumpDownTests
         d.OpenX(high, air, 10, 3, 7, 0);
         d.Stack(air, low);
         return (d, high, air, low);
+    }
+
+    // Build's rooms, and a way back up from the low room: ten 1 m steps south (x 10..20, down to y -100), west at the bottom,
+    // and a corridor north (x 0..10) into the high room: about 200 m round. The map is made before the ledge is closed (as
+    // GetGeometry: its openings come from the graph's links).
+    private static (Dungeon D, DungeonGeometry Geo, uint High, uint Low) BuildWithStairs(uint first = 0x7E7E0100, double ox = 0, double oy = 0)
+    {
+        var (d, high, _, low) = Build(first, ox, oy);
+        uint prev = low;
+        for (int k = 1; k <= 10; k++)
+        {
+            uint s = d.Cell(10, -10 * k, 20, -10 * k + 10, -10 + k);
+            d.OpenY(prev, s, -10 * k + 10, 13, 17, -10 + k - 1);
+            prev = s;
+        }
+        uint w = d.Cell(0, -100, 10, -90, 0);
+        d.OpenX(w, prev, 10, -97, -93, 0);
+        prev = w;
+        for (int k = 1; k <= 9; k++)
+        {
+            uint n = d.Cell(0, -100 + 10 * k, 10, -90 + 10 * k, 0);
+            d.OpenY(prev, n, -100 + 10 * k, 3, 7, 0);
+            prev = n;
+        }
+        d.OpenY(prev, high, 0, 3, 7, 0);
+        var geo = d.Geo();
+        DungeonPathfinder.CloseLedges(d.Graph, DungeonPathfinder.FindLedges(d.Graph, geo), out _, geo.HasFloor);   // as GetGeometry
+        foreach (var n0 in d.Graph.Values) n0.Visible = d.Graph.Keys.ToArray();   // the hunt sees everything
+        return (d, geo, high, low);
+    }
+
+    private static void Shortcuts()
+    {
+        var (d, geo, high, low) = BuildWithStairs();
+        var jumps = DungeonPathfinder.FindJumps(d.Graph, geo);
+        Check.True(jumps.Count == 1 && jumps[0].From == high && jumps[0].Land == low, "one jump, high onto low");
+        Check.True(DungeonPathfinder.FindPath(low, high, d.Graph).Count > 10, "the low room walks back up by the stairs");
+        var sc = DungeonPathfinder.ShortcutJumps(d.Graph, jumps, null);
+        Check.Eq(sc.Count, 1, "a shortcut: its landing walks back up");
+        Check.Eq(DungeonPathfinder.ShortcutJumps(d.Graph, jumps, new HashSet<uint> { low }).Count, 0, "not onto a hazard cell");
+        var (plain, _, _, _) = Build();
+        var pgeo = plain.Geo();
+        var pj = DungeonPathfinder.FindJumps(plain.Graph, pgeo);
+        DungeonPathfinder.CloseLedges(plain.Graph, DungeonPathfinder.FindLedges(plain.Graph, pgeo), out _, pgeo.HasFloor);
+        Check.True(pj.Count == 1 && DungeonPathfinder.ShortcutJumps(plain.Graph, pj, null).Count == 0, "with no way back up: no shortcut");
+
+        var path = DungeonPathfinder.FindPathWithJumps(high, low, d.Graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+        Check.True(path.Count == 2 && path[1].Jump != null, $"high to low: the jump ({path.Count} cells)");
+        var back = DungeonPathfinder.FindPathWithJumps(low, high, d.Graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+        Check.True(back.Count > 10 && back.All(p => p.Jump == null), "low to high: on foot, no jump up");
+        var foot = DungeonRouteMaker.WalkDistances(d.Graph, high, null);
+        var withJ = DungeonRouteMaker.WalkDistances(d.Graph, high, null, sc, DungeonPathfinder.ShortcutJumpCostMeters);
+        Check.True(foot[low] > 150 && withJ[low] < 40, $"the walk distance to the low room: {foot[low]:F0} on foot, {withJ[low]:F0} with the jump");
+        Check.Eq(withJ.Count, foot.Count, "the same cells reached");
+    }
+
+    private static void HuntShortcut()
+    {
+        var rig = new DunRouteTests.Rig("NavProfiles-hunt-shortcut", beforeCreate: () => FakeHost.WeaponCalls = true);
+        const double up = 110, east = 100;   // the stairs run 100 m south of the rooms (all in the landblock), clear of the rig's portals
+        var (d, geo, high, low) = BuildWithStairs((DunRouteTests.Lb << 16) | 0x0300, DunRouteTests.Ox + east, DunRouteTests.Oy + up);
+        rig.P.DungeonMapOverride = lb => lb == DunRouteTests.Lb ? (d.Graph, geo) : null;
+        rig.At(east + 5, 5 + up, high);
+        FakeHost.Names[Rat] = "Threadbound Rat";
+        FakeHost.Positions[Rat] = (low, (float)(east + 16), (float)(5 + up), -10f);
+        rig.P.DunHuntMonstersProbe = () => new List<OutdoorHunt.Candidate>
+            { new(unchecked((int)Rat), "Threadbound Rat", new OutdoorHunt.Vec(DunRouteTests.Ox + east + 16, DunRouteTests.Oy + 5 + up, -10), 10, 1, low) };
+        rig.Typed("/ra dunhunt");
+        rig.Set("_dunHuntDecideAt", 0L);
+        rig.Call("TickDunHunt");
+        var pts = rig.S.CurrentRoute.Points;
+        Check.True(rig.S.EnableNavigation && pts.Count > 0, $"a walk installed ({pts.Count} points)");
+        Check.Eq(pts.Count(p => p.Type == NavPointType.Jump), 1, "a Jump point: down off the edge, not 200 m round");
+        Check.True(pts.All(p => DungeonGeometry.NavToWorld(p.NS) > DunRouteTests.Oy + up - 1), "nothing laid down the stairs");
+        var last = pts[^1];
+        Check.True(Math.Abs(DungeonGeometry.NavToWorld(last.EW) - DunRouteTests.Ox - east - 16) < 0.5 && Math.Abs(DungeonGeometry.NavToWorld(last.NS) - DunRouteTests.Oy - up - 5) < 0.5,
+                   "it ends at the rat");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Dungeon hunt: to") && l.Contains("by a jump down")), "the jump logged");
+
+        // The rat up in the high room, the character in the low one: up the stairs, no jump.
+        rig.Typed("/ra dunhunt stop");
+        FakeHost.Positions[Rat] = (high, (float)(east + 5), (float)(5 + up), 0f);
+        rig.P.DunHuntMonstersProbe = () => new List<OutdoorHunt.Candidate>
+            { new(unchecked((int)Rat), "Threadbound Rat", new OutdoorHunt.Vec(DunRouteTests.Ox + east + 5, DunRouteTests.Oy + 5 + up, 0), 10, 1, high) };
+        FakeHost.PlayerPose = (low, (float)(east + 16), (float)(5 + up), -10f);
+        rig.S.IsMacroRunning = false;
+        rig.Typed("/ra dunhunt");
+        rig.Set("_dunHuntDecideAt", 0L);
+        rig.Call("TickDunHunt");
+        pts = rig.S.CurrentRoute.Points;
+        Check.True(pts.Count > 0 && pts.All(p => p.Type != NavPointType.Jump), $"back up on foot ({pts.Count} points, no Jump)");
+        Check.True(pts.Any(p => DungeonGeometry.NavToWorld(p.NS) < DunRouteTests.Oy + up - 50), "by the stairs");
+    }
+
+    // 0x5745 (2026-12-13): the hunt's jump down went through a window the character couldn't get through; it hopped at the
+    // wall under it about fifteen times in a minute, each walk laid again taking the same jump.
+    private static void HuntJumpMissed()
+    {
+        var rig = new DunRouteTests.Rig("NavProfiles-hunt-jump-missed", beforeCreate: () => FakeHost.WeaponCalls = true);
+        const double up = 110, east = 100;
+        var (d, geo, high, low) = BuildWithStairs((DunRouteTests.Lb << 16) | 0x0300, DunRouteTests.Ox + east, DunRouteTests.Oy + up);
+        rig.P.DungeonMapOverride = lb => lb == DunRouteTests.Lb ? (d.Graph, geo) : null;
+        rig.At(east + 5, 5 + up, high);
+        FakeHost.Names[Rat] = "Threadbound Rat";
+        FakeHost.Positions[Rat] = (low, (float)(east + 16), (float)(5 + up), -10f);
+        rig.P.DunHuntMonstersProbe = () => new List<OutdoorHunt.Candidate>
+            { new(unchecked((int)Rat), "Threadbound Rat", new OutdoorHunt.Vec(DunRouteTests.Ox + east + 16, DunRouteTests.Oy + 5 + up, -10), 10, 1, low) };
+        rig.Typed("/ra dunhunt");
+        rig.Set("_dunHuntDecideAt", 0L);
+        rig.Call("TickDunHunt");
+        var pts = rig.S.CurrentRoute.Points;
+        var jump = pts.FirstOrDefault(p => p.Type == NavPointType.Jump);
+        Check.NotNull(jump, "the walk jumps down");
+        if (jump == null) return;
+        // The rig runs no nav engine: one on the plugin's host and settings, for the jumps it fires.
+        var host = (RynthCore.PluginSdk.RynthCoreHost)typeof(RynthCore.PluginCore.RynthPluginBase)
+            .GetProperty("Host", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!.GetValue(rig.P)!;
+        var nav = new NavigationEngine(host, rig.S);
+        rig.Set("_navigationEngine", nav);
+        // At the Jump point, jumping, and still there (on the high floor) once it has settled.
+        double jx = DungeonGeometry.NavToWorld(jump.EW) - DunRouteTests.Ox, jy = DungeonGeometry.NavToWorld(jump.NS) - DunRouteTests.Oy;
+        void JumpAndStay()
+        {
+            rig.At(jx, jy, high);
+            nav.NoteJumpFired();
+            rig.Set("_dunHuntDecideAt", 0L);
+            rig.Call("TickDunHunt");                  // the jump seen
+            rig.Set("_dunHuntJumpCheckAt", 1L);       // ... settled
+            rig.Set("_dunHuntDecideAt", 0L);
+            rig.Call("TickDunHunt");                  // ... and looked at
+        }
+        JumpAndStay();
+        Check.True(FakeHost.Logs.Any(l => l.Contains("left it where it was") && l.Contains("a miss")), "the first: a miss, logged");
+        Check.Eq(rig.S.CurrentRoute.Points.Count(p => p.Type == NavPointType.Jump), 1, "the walk still jumps there");
+        int chat = FakeHost.Chat.Count;
+        JumpAndStay();
+        Check.True(FakeHost.Logs.Any(l => l.Contains("left out of its map for this run")), "the second: left out for the run, logged");
+        Check.True(FakeHost.Chat.Skip(chat).Any(l => l.Contains("didn't take it down")), "and said");
+        pts = rig.S.CurrentRoute.Points;
+        Check.True(pts.Count > 0 && pts.All(p => p.Type != NavPointType.Jump), $"the walk laid again without it ({pts.Count} points, no Jump)");
+        Check.True(pts.Any(p => DungeonGeometry.NavToWorld(p.NS) < DunRouteTests.Oy + up - 50), "round by the stairs");
+
+        // Down after a jump: no miss.
+        int misses = FakeHost.Logs.Count(l => l.Contains("left it where it was"));
+        rig.Typed("/ra dunhunt stop");
+        rig.S.IsMacroRunning = false;
+        rig.At(east + 5, 5 + up, high);
+        rig.Typed("/ra dunhunt");
+        rig.Set("_dunHuntDecideAt", 0L);
+        rig.Call("TickDunHunt");
+        Check.Eq(rig.S.CurrentRoute.Points.Count(p => p.Type == NavPointType.Jump), 1, "a new run: the jump is back");
+        rig.At(jx, jy, high);
+        nav.NoteJumpFired();
+        rig.Set("_dunHuntDecideAt", 0L);
+        rig.Call("TickDunHunt");
+        FakeHost.PlayerPose = (low, (float)(jx + 2), (float)jy, -10f);
+        rig.Set("_dunHuntJumpCheckAt", 1L);
+        rig.Set("_dunHuntDecideAt", 0L);
+        rig.Call("TickDunHunt");
+        Check.Eq(FakeHost.Logs.Count(l => l.Contains("left it where it was")), misses, "landed below: no miss");
+    }
+
+    private static void Real0192Shortcuts()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        try
+        {
+            const uint lb = 0x0192, bridge = 0x019201C4, pit = 0x019201C6;
+            DungeonPathfinder.InvalidateCache();
+            var graph = DungeonPathfinder.GetGraph(lb, loader.CellDat);
+            var geo = DungeonPathfinder.GetGeometry(lb, loader.CellDat, loader.DungeonLOS)!;
+            var jumps = DungeonPathfinder.FindJumps(graph, geo);
+            var sc = DungeonPathfinder.ShortcutJumps(graph, jumps, null);
+            Console.WriteLine($"    {jumps.Count} jumps, {sc.Count} shortcuts");
+            Check.True(jumps.Count >= 12 && sc.Count == jumps.Count, $"every jump a shortcut ({sc.Count} of {jumps.Count})");
+            var path = DungeonPathfinder.FindPathWithJumps(bridge, pit, graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+            Check.True(path.Count == 2 && path[1].Jump is { From: bridge } j && j.Drop > 5.5 && j.Drop < 6.5, $"01C4 into the pit: one 6 m jump ({path.Count} cells)");
+            var back = DungeonPathfinder.FindPathWithJumps(pit, bridge, graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+            Check.True(back.Count > 6 && back.All(p => p.Jump == null), $"01C6 back up to 01C4: on foot ({back.Count} cells)");
+            var foot = DungeonRouteMaker.WalkDistances(graph, 0x019201B1, null);
+            var withJ = DungeonRouteMaker.WalkDistances(graph, 0x019201B1, null, sc, DungeonPathfinder.ShortcutJumpCostMeters);
+            Check.True(withJ[0x01920177] < foot[0x01920177] - 40, $"01B1 to 0177 (the report's walk): {foot[0x01920177]:F0} on foot, {withJ[0x01920177]:F0} with the jumps");
+        }
+        finally
+        {
+            loader.Dispose();
+            DungeonPathfinder.InvalidateCache();
+        }
     }
 
     private static void Synthetic()
@@ -124,7 +334,7 @@ internal static class JumpDownTests
         double X(NavPoint p) => DungeonGeometry.NavToWorld(p.EW);
         double Y(NavPoint p) => DungeonGeometry.NavToWorld(p.NS);
         Check.True(Math.Abs(X(jp) - 9.9) < 0.05 && Math.Abs(Y(jp) - 5) < 0.05, $"at the edge ({X(jp):F2}, {Y(jp):F2})");
-        Check.True(jp.Doorway && jp.JumpMs == DungeonPathfinder.JumpHoldMs && !jp.JumpShift && Math.Abs(jp.JumpHeading - 90) < 0.5, "a short hop east, the tight reach");
+        Check.True(jp.Doorway && jp.JumpMs == DungeonPathfinder.JumpHoldMs && jp.JumpShift && Math.Abs(jp.JumpHeading - 90) < 0.5, "a short walking hop east, the tight reach");
         Check.True(Math.Abs(X(pts[at - 1]) - 8.5) < 0.05 && Math.Abs(Y(pts[at - 1]) - 5) < 0.05, "lined up 1.5 m back, square to the edge");
         Check.True(pts.Skip(at + 1).All(p => p.Z * 240 < -9), "after it, the low room's floor");
     }

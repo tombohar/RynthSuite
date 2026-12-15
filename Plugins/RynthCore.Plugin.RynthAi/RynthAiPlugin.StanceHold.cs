@@ -3,7 +3,7 @@ using RynthCore.Plugin.Shared;
 namespace RynthCore.Plugin.RynthAi;
 
 /// <summary>
-/// The manual stance hold (2026-12-09, see StanceHold): Peace Mode When Idle doesn't send
+/// The manual stance hold (Tom's request 12-09, see StanceHold): Peace Mode When Idle doesn't send
 /// the character to peace after the player put it into a combat stance themselves, until the looter
 /// next goes to open a corpse.
 ///
@@ -67,7 +67,7 @@ public sealed partial class RynthAiPlugin
         }
     }
 
-    /// <summary>The looter goes to open a corpse: the hold's end point; peace before the open may follow.</summary>
+    /// <summary>The looter goes to open a corpse: Tom's end point, peace before the open may follow.</summary>
     private void EndStanceHoldForOpen() => EndStanceHold("the looter goes to open a corpse");
 
     private void EndStanceHold(string why)

@@ -561,6 +561,8 @@ internal static class VitalsTests
 
         // Stamina To Health At is its own line.
         Check.False(CastsStamToHealth(10, 80, s => s.StaminaToHealthAt = 0), "Stamina To Health At 0: never cast");
+        Check.False(CastsStamToHealth(10, 80, s => s.StaminaToHealthOn = false), "Stamina To Health switched off: never cast, % kept");
+        Check.True(CastsStamToHealth(10, 80, s => { s.StaminaToHealthOn = false; s.StaminaToHealthOn = true; }), "switched back on: casts again");
         Check.True(CastsStamToHealth(45, 80, s => { s.StaminaToHealthAt = 50; s.EmergencyHealAt = 0; }),
             "Stamina To Health At 50 casts at 45% even with Emergency Heal At off");
         Check.False(CastsStamToHealth(45, 80, s => { s.StaminaToHealthAt = 30; s.EmergencyHealAt = 60; }),
@@ -658,9 +660,17 @@ internal static class VitalsTests
         Check.Eq(old!.EmergencyHealAt, 25, "Emergency Heal At kept");
         Check.Eq(old.StaminaToHealthAt, 30, "Stamina To Health At defaults to 30");
         Check.Eq(old.StaminaToHealthMinStamina, 20, "Stamina To Health Min Stamina defaults to 20");
+        Check.True(old.EmergencyHealOn && old.StaminaToHealthOn, "an old profile has Emergency Heal and Stamina to Health on");
+        old.EmergencyHealOn = false;
+        Check.Eq(old.EmergencyHealLine, 0, "Emergency Heal off: its line is 0");
+        old.EmergencyHealOn = true;
+        Check.Eq(old.EmergencyHealLine, 25, "Emergency Heal on again: the kept 25% line");
+        var off = JsonSerializer.Deserialize("{\"StaminaToHealthOn\":false}", RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(off != null && !off.StaminaToHealthOn && off.StaminaToHealthLine == 0 && off.StaminaToHealthAt == 30, "StaminaToHealthOn false loads, the 30% kept, line 0");
 
         var bridge = JsonSerializer.Deserialize("{\"EmergencyHealAt\":25}", RynthAiJsonContext.Default.SettingsBridgePayload);
         Check.Eq(bridge!.StaminaToHealthAt, 30, "settings bridge: Stamina To Health At defaults to 30");
+        Check.True(bridge.EmergencyHealOn == null && bridge.StaminaToHealthOn == null, "settings bridge: the switches are absent (unchanged) by default");
         Check.Eq(bridge.StaminaToHealthMinStamina, 20, "settings bridge: Stamina To Health Min Stamina defaults to 20");
     }
 }

@@ -32,10 +32,9 @@
 //               state changes. The auto-sort key's is the Grid (SortGrid.cs): a
 //               pack's slots, an item arcing to its place while RynthSort moves items.
 //    launchers  a tray of window buttons (lit while open), labels when wide. Left-click
-//               does what the icon shows, right-click opens the deeper view (Settings:
-//               Find a feature; Map: ACMAPS; Camp: its window; Patrol, Hunt: their
-//               settings; Char: the character windows); those carry a small dot in the
-//               corner.
+//               does what the icon shows, right-click opens the deeper view (Map:
+//               ACMAPS; Camp: its window; Patrol, Hunt: their settings; Char: the
+//               character windows); those carry a small dot in the corner.
 //    footer     FPS (coloured by rate), the session's XP/h and Lum/h, bot and client
 //               uptime. RynthAi's version is in the Mini Remote (2026-12-04, report
 //               R-20261201-172835-d875).
@@ -110,12 +109,20 @@ internal interface IDashboardHost
     void SetRechargeHold(RechargeVital vitals, bool on);
     /// <summary>RynthSort's own window, shown or hidden.</summary>
     void ToggleSortWindow();
+    /// <summary>Camp on or off (on the plugin tick), and whether it is on; its window open or closed.</summary>
+    void ToggleCamp();
+    bool CampActive { get; }
+    void ToggleCampPanel();
     void StartPatrol();
     /// <summary>Outdoor hunting on or off (on the plugin tick), and whether it is on.</summary>
     void ToggleHunt();
     bool HuntActive { get; }
     /// <summary>The small Outdoor Hunt window (its two distances) open or closed.</summary>
     void ToggleHuntPanel();
+    /// <summary>Auto Content on its Patrol tab (open, switch to it or close); false with no such window.</summary>
+    bool TogglePatrolPanel();
+    /// <summary>Auto Content is open on its Patrol tab.</summary>
+    bool PatrolPanelShowing { get; }
     /// <summary>The Dirty Fighting window (the rotation's settings) open or closed, and whether the rotation is on.</summary>
     void ToggleDfHeightPanel();
     bool DfHeightRotation { get; }
@@ -126,8 +133,6 @@ internal interface IDashboardHost
     void ToggleTimedCommands();
     /// <summary>The Command Buttons window (buttons that each send one chat line) open or closed.</summary>
     void ToggleCommandButtons();
-    /// <summary>The Find a Feature window (search every feature: where it is, its command) open, its box ready.</summary>
-    void OpenFeatureSearch();
     /// <summary>The ACMAPS Maps window (the player's own ACMAPS map of this dungeon) open or closed.</summary>
     void ToggleAcMaps();
     /// <summary>The Classic (retail) look: RynthCore's own face comes back for it.</summary>
@@ -297,7 +302,7 @@ internal sealed unsafe class InstrumentDashboard
         dl.AddRect(min, max, _line, r);
     }
 
-    // ── Header: RYNTH, the run state, five buttons ──────────────────────
+    // ── Header: RYNTH, the run state, Classic, five buttons ─────────────
 
     private const string DragTip = "Drag to move the dashboard.\nRight-click: options. Ctrl+wheel here: bigger or smaller.";
 
@@ -308,16 +313,27 @@ internal sealed unsafe class InstrumentDashboard
         const int chips = 5;
         float chipsW = chips * chip + (chips - 1) * chipGap;
 
+        // The Classic look switch, left of the target button (2026-12-11: the options menu entry was
+        // hard to find): the scroll and CLASSIC in an outlined button, or the scroll alone when the
+        // row is too narrow for the word, or nothing when even that would run into the run state.
+        ImFontPtr wm = Font(RynthUiFont.NarrowBold13);
+        ImFontPtr sf = Font(RynthUiFont.Narrow10);
+        float track = 0.22f * wm.FontSize, sTrack = 0.14f * sf.FontSize;
+        float stateEnd = x0 + TrackedWidth(wm, wm.FontSize, "R", track) + track + TrackedWidth(wm, wm.FontSize, "YNTH", track)
+            + Px(10) + Px(11) + Math.Max(TrackedWidth(sf, sf.FontSize, "RUNNING", sTrack), TrackedWidth(sf, sf.FontSize, "STOPPED", sTrack));
+        float classicLabelW = Px(5) + Px(12) + Px(4) + TrackedWidth(sf, sf.FontSize, "CLASSIC", sTrack) + Px(7);
+        float room = x0 + w - chipsW - Px(4) - stateEnd - Px(8);
+        float classicW = room >= classicLabelW ? classicLabelW : room >= chip ? chip : 0;
+        float classicSlot = classicW > 0 ? classicW + Px(4) : 0;
+
         // The drag surface: the row left of the buttons.
         ImGui.SetCursorScreenPos(new Vector2(x0, y));
-        ImGui.InvisibleButton("##dash_drag", new Vector2(Math.Max(1, w - chipsW - Px(4)), rowH));
+        ImGui.InvisibleButton("##dash_drag", new Vector2(Math.Max(1, w - chipsW - classicSlot - Px(4)), rowH));
         if (!_r.Locked) _d.Host.PanelDragWithLastItem();
         if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) OpenOptions(ImGui.GetMousePos(), anchorRight: false);
         SafeImGui.SetItemTooltip(_r.Locked ? "Locked in place (the lock button unlocks it).\nRight-click: options. Ctrl+wheel here: bigger or smaller." : DragTip);
 
         // RYNTH: the R in the accent, the rest in the text colour, spaced out.
-        ImFontPtr wm = Font(RynthUiFont.NarrowBold13);
-        float track = 0.22f * wm.FontSize;
         float ty = MathF.Round(y + (rowH - wm.FontSize) * 0.5f);
         float x = Tracked(dl, wm, wm.FontSize, new Vector2(x0, ty), _accent, "R", track) + track;
         x = Tracked(dl, wm, wm.FontSize, new Vector2(x, ty), _text, "YNTH", track);
@@ -337,12 +353,13 @@ internal sealed unsafe class InstrumentDashboard
             dl.AddCircleFilled(led, Px(3), _inset, 16);
             dl.AddCircle(led, Px(3), _line, 16, 1f);
         }
-        ImFontPtr sf = Font(RynthUiFont.Narrow10);
         Tracked(dl, sf, sf.FontSize, new Vector2(x + Px(11), MathF.Round(y + (rowH - sf.FontSize) * 0.5f)),
-            run ? _accent : _faint, run ? "RUNNING" : "STOPPED", 0.14f * sf.FontSize);
+            run ? _accent : _faint, run ? "RUNNING" : "STOPPED", sTrack);
 
         // The buttons.
         float cx = x0 + w - chipsW, cy = y + (rowH - chip) * 0.5f;
+        if (classicW > 0 && ClassicButton(dl, new Vector2(cx - classicSlot, cy), new Vector2(classicW, chip), sf, sTrack))
+            _d.UseClassicLook();
         if (ChipButton("##c_target", RynthIcons.Crosshair, new Vector2(cx, cy), prefs.ShowTarget ? _text : _faint,
                 prefs.ShowTarget ? "Target bar on: the target's name and health at the bottom. Click to hide it."
                                  : "Target bar off. Click to show the target's name and health at the bottom."))
@@ -368,6 +385,32 @@ internal sealed unsafe class InstrumentDashboard
 
         // Ctrl+wheel over the dashboard: RynthCore steps its size (the same over any panel).
         return y + rowH;
+    }
+
+    /// <summary>
+    /// The header's Classic look switch: an outlined button with the scroll and CLASSIC in the accent
+    /// (the scroll alone when <paramref name="size"/> is a chip). True when clicked.
+    /// </summary>
+    private bool ClassicButton(ImDrawListPtr dl, Vector2 pos, Vector2 size, ImFontPtr font, float track)
+    {
+        ImGui.SetCursorScreenPos(pos);
+        bool clicked = ImGui.InvisibleButton("##c_classic", size);
+        bool hot = ImGui.IsItemHovered();
+        SafeImGui.SetItemTooltip("Switch to the Classic look: the classic tabbed window (Options, Profiles, Vitals, Monsters,\n" +
+            "Items, Consumables, Buffs, Route, Meta). Its title bar has the button that comes back here.");
+        uint color = hot ? _text : _accent;
+        dl.AddRectFilled(pos, pos + size, hot ? _key : A(_accent, 0.10f), Px(3));
+        dl.AddRect(pos, pos + size, hot ? _accent : A(_accent, 0.55f), Px(3));
+        bool label = size.X > Px(Chip) + 0.5f;
+        if (!label)
+        {
+            DrawIcon(dl, RynthIcons.Scroll, pos, size, Px(12), color);
+            return clicked;
+        }
+        DrawIcon(dl, RynthIcons.Scroll, pos + new Vector2(Px(5), 0), new Vector2(Px(12), size.Y), Px(12), color);
+        Tracked(dl, font, font.FontSize, new Vector2(pos.X + Px(5) + Px(12) + Px(4), MathF.Round(pos.Y + (size.Y - font.FontSize) * 0.5f)),
+            color, "CLASSIC", track);
+        return clicked;
     }
 
     /// <summary>A quiet header button: an icon that lights on hover. True when clicked.</summary>
@@ -507,7 +550,7 @@ internal sealed unsafe class InstrumentDashboard
         (RynthIcons.Sword, "Combat", "the Monsters panel (weapons, spells and rules per monster)"),
         (RynthIcons.Sparkle, "Buffing", "the buffing settings"),
         (RynthIcons.SneakerMove, "Navigation", "the Nav panel (routes)"),
-        (RynthIcons.Bag, "Looting", "the Loot Editor on the loot profile in use"),
+        (RynthIcons.Bag, "Looting", "Loot & Items, starting at the loot rules"),
         (RynthIcons.Code, "Meta (the macro rules)", "the Meta panel"),
     };
 
@@ -702,8 +745,23 @@ internal sealed unsafe class InstrumentDashboard
             case 0: host.SetPanelOpen("Monsters", RynthPanelOpen.Toggle); break;
             case 1: _d.Command("/rc settings Buffing"); break;
             case 2: host.SetPanelOpen("Nav", RynthPanelOpen.Toggle); break;
-            case 3: host.SetPanelOpen("Loot Editor", RynthPanelOpen.Toggle); break;
+            case 3: ToggleLootItems(host); break;
             case 4: host.SetPanelOpen("Meta", RynthPanelOpen.Toggle); break;
+        }
+    }
+
+    /// <summary>
+    /// The Looting key's right-click: the engine's Loot &amp; Items window, opened on its loot rules (where
+    /// this right-click went before it); again closes it. The Loot Editor on an engine without the window.
+    /// </summary>
+    private void ToggleLootItems(RynthCoreHost host)
+    {
+        const string window = "Loot & Items";
+        switch (host.SetPanelOpen(window, RynthPanelOpen.Ask))
+        {
+            case 1: host.SetPanelOpen(window, RynthPanelOpen.Close); break;
+            case 0: _d.Command("/rc lootitems rules"); break;
+            default: host.SetPanelOpen("Loot Editor", RynthPanelOpen.Toggle); break;
         }
     }
 
@@ -713,12 +771,13 @@ internal sealed unsafe class InstrumentDashboard
     {
         (RynthIcons.FileCode, "Lua", "Lua", "Lua scripts"),
         (RynthIcons.Skull, "Monsters", "Monsters", "Monsters: weapons, spells and rules per monster"),
-        (RynthIcons.Gear, "Settings", "Settings", "Settings.\nRight-click: Find a feature, search every RynthSuite feature by a word (/ra find)."),
+        (RynthIcons.Gear, "Settings", "Settings", "Settings (click or right-click)"),
         (RynthIcons.MapPin, "Map", "Dungeon Map", "Dungeon Map (shows while you're in a dungeon).\nRight-click: ACMAPS Maps, your own ACMAPS map of this dungeon."),
         (RynthIcons.GlobeHemisphereWest, "World", "World Map", "World Map: Dereth, with your position, the route and places"),
         (RynthIcons.Backpack, "Items", "Items", "Items"),
-        (RynthIcons.Footprints, "Patrol", "", "Patrol. Click: start dungeon patrol. Right-click: the Patrol drawer (hazards and routes)."),
-        (RynthIcons.Crosshair, "Hunt", "", "Hunt. Click: start or stop hunting outdoors from here: walk from monster to monster round obstacles.\nRight-click: the Outdoor Hunt window (how far it looks for monsters, and how far it may roam)."),
+        (RynthIcons.PushPin, "Camp", "", "Camp. Click: start or stop camping here: take a free spot in this dungeon, walk there once and hold it.\nRight-click: the Camp window (its spots, Mark this spot, and how far it fights and loots)."),
+        (RynthIcons.Footprints, "Patrol", "", "Patrol. Click: start dungeon patrol. Right-click: Auto Content (the patrol settings, hazards and routes)."),
+        (RynthIcons.Crosshair, "Hunt", "", "Hunt. Click: start or stop hunting outdoors from here: walk from monster to monster round obstacles.\nRight-click: Auto Content (how far it looks for monsters, how far it may roam, what it goes for)."),
         (RynthIcons.User, "Char", "", "Character. Click: RynthOracle's Character tab. Right-click: the character windows."),
     };
 
@@ -742,7 +801,8 @@ internal sealed unsafe class InstrumentDashboard
             Vector2 p = new(bx, y), s = new(ex - bx, h);
             bool lit = l.Label switch
             {
-                "Patrol" => prefs.IsOpen(DashboardPrefs.PatrolDrawer),
+                "Camp" => _d.CampActive,
+                "Patrol" => _d.PatrolPanelShowing || prefs.IsOpen(DashboardPrefs.PatrolDrawer),
                 "Hunt" => _d.HuntActive,
                 "Char" => host.SetPanelOpen(OracleKey, RynthPanelOpen.Ask) == 1 || host.SetPanelOpen("Mini Remote", RynthPanelOpen.Ask) == 1,
                 _ => host.SetPanelOpen(l.Key, RynthPanelOpen.Ask) == 1,
@@ -787,6 +847,7 @@ internal sealed unsafe class InstrumentDashboard
         RynthCoreHost host = _d.Host;
         switch (label)
         {
+            case "Camp": _d.ToggleCamp(); break;
             case "Patrol": _d.StartPatrol(); break;
             case "Hunt": _d.ToggleHunt(); break;
             case "Char":
@@ -798,18 +859,16 @@ internal sealed unsafe class InstrumentDashboard
     }
 
     /// <summary>The launcher has a right-click (LaunchRight): the deeper view of what its left-click opens.</summary>
-    // Camp (its window on right-click) is on the PC line only so far; it is listed here so its key keeps the
-    // dot when it goes live.
-    private static bool HasRightClick(string label) => label is "Settings" or "Map" or "Camp" or "Patrol" or "Hunt" or "Char";
+    // The PC line has no Find a Feature window (rc only): Settings' right-click opens Settings, like its click.
+    private static bool HasRightClick(string label) => label is "Map" or "Camp" or "Patrol" or "Hunt" or "Char";
 
     private void LaunchRight(string label, DashboardPrefs prefs)
     {
         if (label == "Settings")
         {
-            // Find a feature (RynthAiPlugin.FeatureSearch.cs): its home since 2026-12-04, when it left the
-            // options menu (report R-20261201-172835-d875: left-click does what the icon shows,
-            // right-click goes deeper).
-            _d.OpenFeatureSearch();
+            // 2026-12-11: Settings opens on a right-click too, like the rest of the dashboard's buttons
+            // (no deeper view here, so no corner dot).
+            Launch(label, "Settings");
             return;
         }
         if (label == "Map")
@@ -818,9 +877,14 @@ internal sealed unsafe class InstrumentDashboard
             _d.ToggleAcMaps();
             return;
         }
-        if (label == "Patrol")
+        if (label == "Camp")
         {
-            prefs.ToggleDrawer(DashboardPrefs.PatrolDrawer);
+            _d.ToggleCampPanel();
+        }
+        else if (label == "Patrol")
+        {
+            // Auto Content; the drawer on an engine without plugin windows.
+            if (!_d.TogglePatrolPanel()) prefs.ToggleDrawer(DashboardPrefs.PatrolDrawer);
         }
         else if (label == "Hunt")
         {
@@ -1163,7 +1227,7 @@ internal sealed unsafe class InstrumentDashboard
                 "##sz_dn", "Smaller (Ctrl+wheel on the header)", () => _d.Host.PanelTextSize(Title, -1),
                 "##sz_up", "Bigger (Ctrl+wheel on the header)", () => _d.Host.PanelTextSize(Title, 1));
             // The menu's groups (2026-12-04, report R-20261201-172835-d875): one flat list was hard to scan.
-            // Find a feature is on Settings' right-click and Report is a tab on the dashboard's edge now.
+            // Report is a tab on the dashboard's edge now.
             MenuGroup(dl, ref p, w, "LOOK");
             if (MenuItem(dl, ref p, w, "##m_classic", RynthIcons.Scroll, "Classic look", "/rc dashboard classic",
                     "The retail-style window with tabs (Main, Monsters, Gear, Buffs, Route, Loot, Meta, Tuning)."))

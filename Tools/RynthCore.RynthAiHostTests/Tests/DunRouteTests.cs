@@ -906,6 +906,7 @@ internal static class DunRouteTests
         Check.True(rig.S.CurrentRoute.Points.Count == 0 && !rig.S.EnableNavigation && !rig.S.IsMacroRunning, "nothing loaded or started");
 
         // The same lap /ra dunnav-patrol installs (in its order, from where it starts; its lead-in aside).
+        rig.S.PatrolFollowsMonsters = false;   // the fixed lap is what this checks
         rig.P.HandleDungeonNavPatrol();
         var installed = rig.S.CurrentRoute;
         Check.Eq(installed.RouteType, NavRouteType.Circular, "dunnav-patrol installed a patrol");
@@ -1234,6 +1235,7 @@ internal static class DunRouteTests
         var entry = DunRouteSidecar.Read(DungeonRouteMaker.Folder, out _).Single(x => x.File == "Hive patrol.nav");
         Check.True(entry.Doorways.Count > 0 && DoorIdx(rig.S.CurrentRoute).Count == entry.Doorways.Count,
                    $"the saved patrol walks its doorways as dunnav-patrol does ({entry.Doorways.Count} points)");
+        rig.S.PatrolFollowsMonsters = false;   // the fixed lap is what this checks
         rig.P.HandleDungeonNavPatrol();
         Check.True(rig.S.CurrentRoute.Points.Count(p => p.Doorway) >= entry.Doorways.Count, "as many as dunnav-patrol's own lap has");
 

@@ -326,10 +326,7 @@ internal sealed class VTankUsdImporter
         if (plan == null || s == null) { _status = "Nothing to apply."; return; }
 
         foreach (var m in plan.Monsters)
-        {
-            s.MonsterRules.RemoveAll(r => r.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase));
-            s.MonsterRules.Add(m);
-        }
+            MonsterPicks.Replace(s.MonsterRules, m);
         foreach (var w in plan.Weapons)
             ReplaceItemRule(s.ItemRules, w);
         foreach (var c in plan.Consumables)

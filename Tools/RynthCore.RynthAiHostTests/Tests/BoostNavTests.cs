@@ -35,6 +35,8 @@ internal static class BoostNavTests
         r.Add("boost nav: a route loaded mid-fight: the target is dropped, the server attack cancelled, the stance back to Peace", RouteMidFightDisengages);
         r.Add("boost nav: the route unloaded: hunting resumes (target locked, attack sent)", UnloadResumesHunting);
         r.Add("boost nav: a Once route navigates only until its last point, then it fights; Circular and Linear keep running", OnceRouteEndFights);
+        r.Add("boost nav: a camp spot (a Circular or Linear route that is one spot): the spot, on it and off it (reach to step on, + 2 yd to stay)", CampSpotRule);
+        r.Add("boost nav: on a camp spot it fights; stepped off it stops and navigates back; back on it fights again", CampSpotFightsOnItWalksBackOffIt);
         r.Add("boost nav: turned off on a route: hunting resumes", OffResumesHunting);
         r.Add("boost nav: the skipped fight is said in chat and the log once per session, only while a route runs", NoticeOncePerSession);
     }
@@ -346,6 +348,89 @@ internal static class BoostNavTests
             Check.True(r2.Decisions.All(a => a == BotActivity.Navigating), $"{type} route at its last point: still Navigating only");
             Check.Eq(FakeHost.AttackCalls.Count, 0, $"{type}: no attack");
         }
+    }
+
+    // ── 7b. A camp spot: a looping route that is one spot ─────────────────────
+    // Owner (2026-11-02): "If a circular nav is loaded with one point and the character is standing
+    // on it, it should fight. The idea is that if the character steps off that point it stops
+    // fighting and goes back."
+
+    private const double Yd = 1.0 / 240.0;   // one yard in nav (NS/EW) units
+
+    private static NavRouteParser Spot(NavRouteType type = NavRouteType.Circular, params (double Ns, double Ew)[] pts)
+    {
+        var r = new NavRouteParser { RouteType = type };
+        if (pts.Length == 0) pts = new[] { (10.5, -3.25) };
+        foreach (var (ns, ew) in pts) r.Points.Add(new NavPoint { Type = NavPointType.Point, NS = ns, EW = ew });
+        return r;
+    }
+
+    private static void CampSpotRule()
+    {
+        Check.True(BoostNavRule.IsCampSpotRoute(Spot(), 1.5f), "Circular, one point: a camp spot");
+        Check.True(BoostNavRule.IsCampSpotRoute(Spot(NavRouteType.Linear), 1.5f), "Linear, one point: a camp spot");
+        Check.True(BoostNavRule.IsCampSpotRoute(Spot(NavRouteType.Circular, (10.5, -3.25), (10.5 + 0.8 * Yd, -3.25)), 1.5f),
+            "two points 0.8 yd apart: one spot");
+        Check.False(BoostNavRule.IsCampSpotRoute(Spot(NavRouteType.Circular, (10.5, -3.25), (10.5 + 5 * Yd, -3.25)), 1.5f),
+            "two points 5 yd apart: a route, not a spot");
+        Check.False(BoostNavRule.IsCampSpotRoute(Spot(NavRouteType.Once), 1.5f), "Once, one point: not a camp spot (it ends and hunts)");
+        Check.False(BoostNavRule.IsCampSpotRoute(Spot(NavRouteType.Follow), 1.5f), "Follow: not a camp spot");
+        Check.False(BoostNavRule.IsCampSpotRoute(new NavRouteParser { RouteType = NavRouteType.Circular }, 1.5f), "no points: not a camp spot");
+        Check.False(BoostNavRule.IsCampSpotRoute(null, 1.5f), "no route: not a camp spot");
+        var pause = Spot();
+        pause.Points[0].Type = NavPointType.Pause;
+        Check.False(BoostNavRule.IsCampSpotRoute(pause, 1.5f), "a pause (not a plain waypoint): not a camp spot");
+        var hunt = Spot();
+        hunt.OutdoorHuntWalk = true;
+        Check.False(BoostNavRule.IsCampSpotRoute(hunt, 1.5f), "an Outdoor Hunt walk: not a camp spot");
+
+        var spot = Spot();
+        Check.True(BoostNavRule.OnCampSpot(spot, 1.5f, 10.5, -3.25, wasOn: false), "on the point: on the spot");
+        Check.True(BoostNavRule.OnCampSpot(spot, 1.5f, 10.5 + 1.0 * Yd, -3.25, wasOn: false), "1 yd off (reach 1.5): on it");
+        Check.False(BoostNavRule.OnCampSpot(spot, 1.5f, 10.5 + 2.0 * Yd, -3.25, wasOn: false), "2 yd off, coming in: not yet on it");
+        Check.True(BoostNavRule.OnCampSpot(spot, 1.5f, 10.5 + 3.0 * Yd, -3.25, wasOn: true),
+            "3 yd off, already on it: still on (reach + the 2 yd grace)");
+        Check.False(BoostNavRule.OnCampSpot(spot, 1.5f, 10.5 + 4.0 * Yd, -3.25, wasOn: true), "4 yd off: stepped off");
+        Check.False(BoostNavRule.OnCampSpot(spot, 0.1f, 10.5 + 0.7 * Yd, -3.25, wasOn: false), "the reach is floored at 0.5 yd");
+
+        var s = new LegacyUiSettings { IsMacroRunning = true, BoostNavPriority = true };
+        Load(s, Spot());
+        Check.True(BoostNavRule.Active(s), "a camp-spot route, off the spot: Boost Nav applies (walk back, no fighting)");
+        s.BoostNavAtCampSpot = true;
+        Check.False(BoostNavRule.Active(s), "on the spot: no route runs, so it fights");
+        var holdsLoot = typeof(RynthAiPlugin).GetMethod("BoostNavHoldsLoot", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Check.True((bool)holdsLoot.Invoke(null, new object[] { s })!, "on the spot: still no looting (a corpse would walk it off the spot)");
+        s.BoostNavPriority = false;
+        Check.False((bool)holdsLoot.Invoke(null, new object[] { s })!, "flag off: looting as usual");
+    }
+
+    private static void CampSpotFightsOnItWalksBackOffIt()
+    {
+        var rig = new Rig(mobY: 97.5f);   // on top of us
+        rig.S.BoostNavPriority = true;
+        var spot = Spot();
+        Load(rig.S, spot);
+
+        // On the spot (what UpdateBoostNavCampSpot works out each tick from the player's coords): it fights.
+        rig.S.BoostNavAtCampSpot = BoostNavRule.OnCampSpot(spot, rig.S.FollowNavMin, 10.5, -3.25, rig.S.BoostNavAtCampSpot);
+        Check.True(rig.TickToAttack(), "on the spot: an attack goes out");
+        Check.Eq((uint)rig.C.activeTargetId, Mob, "the Drudge is locked");
+        Check.True(rig.Decisions.Contains(BotActivity.Combat), "Combat gets the tick");
+        Check.False(rig.C.BoostNavStoodDown, "combat does not stand down");
+
+        // Stepped off (5 yd): it stops fighting and Navigating walks it back.
+        rig.S.BoostNavAtCampSpot = BoostNavRule.OnCampSpot(spot, rig.S.FollowNavMin, 10.5 + 5 * Yd, -3.25, rig.S.BoostNavAtCampSpot);
+        Check.False(rig.S.BoostNavAtCampSpot, "5 yd off: off the spot");
+        int attacks = FakeHost.AttackCalls.Count;
+        Check.Eq(rig.Tick(), BotActivity.Navigating, "off the spot: Navigating (back to the point)");
+        Check.Eq(rig.C.activeTargetId, 0, "the target is dropped");
+        rig.Ticks(20);
+        Check.Eq(FakeHost.AttackCalls.Count, attacks, "no attack while off the spot");
+        Check.True(rig.Decisions.Skip(rig.Decisions.Count - 20).All(a => a == BotActivity.Navigating), "Navigating every tick off the spot");
+
+        // Back on it: fighting again.
+        rig.S.BoostNavAtCampSpot = BoostNavRule.OnCampSpot(spot, rig.S.FollowNavMin, 10.5 + 0.5 * Yd, -3.25, rig.S.BoostNavAtCampSpot);
+        Check.True(rig.TickToAttack(), "back on the spot: an attack goes out again");
     }
 
     // ── 8. The flag off on a route ────────────────────────────────────────────

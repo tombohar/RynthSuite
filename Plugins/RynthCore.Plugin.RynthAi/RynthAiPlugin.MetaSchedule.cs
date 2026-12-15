@@ -129,7 +129,7 @@ public sealed partial class RynthAiPlugin
             case ScheduleActionKind.LoadMeta:
                 string? error = dash.LoadMetaForSchedule(act.Meta);
                 if (error == null)
-                    ChatLine($"[RynthAi] Meta Manager: loading {act.Meta} ({act.Reason})");
+                    StatusLine($"[RynthAi] Meta Manager: loading {act.Meta} ({act.Reason})");
                 else
                 {
                     _metaScheduler.ReportLoadFailed(act.RuleIndex, error);

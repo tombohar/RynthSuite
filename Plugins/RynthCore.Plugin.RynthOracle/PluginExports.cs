@@ -63,4 +63,20 @@ public static unsafe class PluginExports
 
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginOnChatBarEnter", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void OnChatBarEnter(IntPtr textUtf16, IntPtr eatFlag) => Runtime.OnChatBarEnter(textUtf16, eatFlag);
+
+    /// <summary>
+    /// The engine's plugin-command broker (Host.SendPluginCommand): RynthQuest's "questrun" and "guide"
+    /// (Plugins/Shared/QuestRunMessages.cs). Runs on the sender's thread: copied and queued for the tick.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "RynthPluginApplyRemoteCommand", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void ApplyRemoteCommand(IntPtr actionAnsi, IntPtr valueAnsi)
+    {
+        try
+        {
+            string action = actionAnsi != IntPtr.Zero ? Marshal.PtrToStringAnsi(actionAnsi) ?? "" : "";
+            string value = valueAnsi != IntPtr.Zero ? Marshal.PtrToStringAnsi(valueAnsi) ?? "" : "";
+            Runtime.Plugin?.EnqueueRemote(action, value);
+        }
+        catch { }
+    }
 }

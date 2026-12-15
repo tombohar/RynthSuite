@@ -30,12 +30,12 @@ public sealed partial class RynthLuaPlugin
 
     private static readonly string[] IconKindNames = { "icon", "object", "spell" };
 
-    /// <summary>A function that records an op-level-2 op refuses on an engine that would skip it.</summary>
-    private void RequireOpLevel(string fn)
+    /// <summary>A function that records an op of a newer level refuses on an engine that would skip it.</summary>
+    private void RequireOpLevel(string fn, int level = 2)
     {
-        if (_uiOpLevel >= HudFormat.OpLevel) return;
+        if (_uiOpLevel >= level) return;
         throw new ScriptRuntimeException(
-            $"ImGui.{fn} needs a newer RynthCore engine (script windows op level {HudFormat.OpLevel}; this engine has {_uiOpLevel})");
+            $"ImGui.{fn} needs a newer RynthCore engine (script windows op level {level}; this engine has {_uiOpLevel})");
     }
 
     /// <summary>views.Huds.GetIconTexture / GetObjectIconTexture / GetSpellIconTexture and the UB-only CreateTexture.</summary>

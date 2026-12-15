@@ -89,7 +89,7 @@ internal static class TargetingTests
         FakeHost.CombatModeValue = CombatMode.Melee;
         Check.Eq(unblocked.Tick(), A, "in the building's doorway with a clear line: the target as before");
 
-        // 2026-11-17 ("it tries to run through windows as if they are openings"): 8 yd into the building,
+        // 2026-11-17 (Tom: "it tries to run through windows as if they are openings"): 8 yd into the building,
         // seen through a window (the line clear): melee leaves it to the hunt; magic still casts through it.
         var window = new ScanPick(20);
         window.Place(A, "Mob A", north: 8);
@@ -113,120 +113,28 @@ internal static class TargetingTests
         Check.False(CombatManager.InsideVersusOutside(0xE74E0023, 0xE74E001B), "both outside");
     }
 
-    // 2026-11-15: Melee through walls is a setting (MeleeThroughWalls, on by default; the meta option meleethroughwalls).
-    // On is the rule above, the building's wall included; off, a blocked monster is out of sight however close.
-    private static void MeleeThroughWallsSetting()
+    // 2026-11-28 (Tom: "we want to attack if the monster is right up against it, otherwise we need to open the door and go
+    // in"): the line of sight runs through a closed door (an object, not a wall of the map), so melee ran into the door.
+    private static void MeleeBehindClosedDoor()
     {
-        Check.True(new LegacyUiSettings().MeleeThroughWalls, "on by default");
-        var old = System.Text.Json.JsonSerializer.Deserialize("{\"MonsterRange\":7}", RynthAiJsonContext.Default.LegacyUiSettings);
-        Check.True(old != null && old.MeleeThroughWalls, "a profile saved before the setting loads it as on");
-        Check.True(RynthCore.Plugin.RynthAi.Meta.MetaManager.TryMapVtOption("meleethroughwalls", out string ra) && ra == "MeleeThroughWalls", "the meta option meleethroughwalls is the setting");
-        Check.True(RynthCore.Plugin.RynthAi.Meta.MetaManager.TryMapVtOption("MeleeThroughWalls", out _), "any case");
-
-        // On: today's behaviour.
-        var on = new ScanPick(20);
-        on.Place(A, "Mob A", north: 3);
-        on.Blocked.Add(A);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(on.Tick(), A, "on: melee, 3 yd, a wall between: the target");
-
-        var onBuilding = new ScanPick(20);
-        onBuilding.Place(A, "Mob A", north: 3);
-        onBuilding.Blocked.Add(A);
-        FakeHost.Positions[A] = (Lb | 0x01C9, FakeHost.Positions[A].Item2, FakeHost.Positions[A].Item3, FakeHost.Positions[A].Item4);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(onBuilding.Tick(), 0u, "on: not through a building's wall");
-        Check.False(onBuilding.C.HasNearbyMonsters, "on: and not counted as out of sight (the hunt's walk to the door isn't held)");
-
-        // Off: a blocked monster within 4 m is like one farther off.
-        var off = new ScanPick(20);
-        off.S.MeleeThroughWalls = false;
-        off.Place(A, "Mob A", north: 3);
-        off.Blocked.Add(A);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(off.Tick(), 0u, "off: melee, 3 yd, a wall between: not the target");
-        Check.True(off.C.HasNearbyMonsters, "off: counted as a monster nearby out of sight, like one 6 yd off");
-        Check.Eq(off.C.LastScanLosBlocked, 1, "off: the scan counts it as LOS-blocked");
-        Check.Eq(off.C.LastScanPossible, 0, "off: and not as a possible target");
-
-        var offClose = new ScanPick(20);
-        offClose.S.MeleeThroughWalls = false;
-        offClose.Place(A, "Mob A", north: 1);
-        offClose.Blocked.Add(A);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(offClose.Tick(), 0u, "off: 1 yd, a wall between: still not the target");
-
-        var offBuilding = new ScanPick(20);
-        offBuilding.S.MeleeThroughWalls = false;
-        offBuilding.Place(A, "Mob A", north: 3);
-        offBuilding.Blocked.Add(A);
-        FakeHost.Positions[A] = (Lb | 0x01C9, FakeHost.Positions[A].Item2, FakeHost.Positions[A].Item3, FakeHost.Positions[A].Item4);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(offBuilding.Tick(), 0u, "off: the monster in a building behind its wall: not the target");
-        Check.True(offBuilding.C.HasNearbyMonsters, "off: counted out of sight like any blocked monster");
-
-        var offDungeon = new ScanPick(20);
-        offDungeon.S.MeleeThroughWalls = false;
-        offDungeon.Place(A, "Mob A", north: 3);
-        offDungeon.Blocked.Add(A);
-        FakeHost.Positions[Player] = (Lb | 0x0105, 96f, 96f, 0f);
-        FakeHost.PlayerPose = (Lb | 0x0105, 96f, 96f, 0f);
-        FakeHost.Positions[A] = (Lb | 0x0107, FakeHost.Positions[A].Item2, FakeHost.Positions[A].Item3, FakeHost.Positions[A].Item4);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(offDungeon.Tick(), 0u, "off: a dungeon wall between two rooms: not the target either");
-
-        var offClear = new ScanPick(20);
-        offClear.S.MeleeThroughWalls = false;
-        offClear.Place(A, "Mob A", north: 3);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(offClear.Tick(), A, "off: a clear line: the target as always");
-
-        var offOther = new ScanPick(20);
-        offOther.S.MeleeThroughWalls = false;
-        offOther.Place(A, "Mob A", north: 2);
-        offOther.Place(B, "Mob B", north: -5);
-        offOther.Blocked.Add(A);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(offOther.Tick(), B, "off: the one in sight 5 yd off, not the one behind a wall 2 yd off");
-
-        var offTurnOn = new ScanPick(20);
-        offTurnOn.S.MeleeThroughWalls = false;
-        offTurnOn.Place(A, "Mob A", north: 3);
-        offTurnOn.Blocked.Add(A);
-        FakeHost.WeaponCalls = true;
-        FakeHost.CombatModeValue = CombatMode.Melee;
-        Check.Eq(offTurnOn.Tick(), 0u, "off: not the target");
-        offTurnOn.S.MeleeThroughWalls = true;
-        Check.Eq(offTurnOn.Tick(), A, "turned on: the next scan takes it");
-
-        // Profile copy and the engine's Settings row.
-        var copy = typeof(LegacyDashboardRenderer).GetMethod("CopySettings", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var dst = new LegacyUiSettings();
-        copy.Invoke(null, new object[] { new LegacyUiSettings { MeleeThroughWalls = false }, dst });
-        Check.False(dst.MeleeThroughWalls, "a profile's off is copied");
-        copy.Invoke(null, new object[] { old!, dst });
-        Check.True(dst.MeleeThroughWalls, "an old profile loads it on");
-
-        var s = new LegacyUiSettings { MeleeThroughWalls = false };
-        var dash = (LegacyDashboardRenderer)RuntimeHelpers.GetUninitializedObject(typeof(LegacyDashboardRenderer));
-        typeof(LegacyDashboardRenderer).GetField("_profileLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(dash, true);
-        typeof(LegacyDashboardRenderer).GetField("_settings", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(dash, s);
-        typeof(LegacyDashboardRenderer).GetField("_advancedSettingsUi", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(dash, new LegacyAdvancedSettingsUi(s));
-        var sent = System.Text.Json.JsonSerializer.Deserialize(dash.BuildSettingsJson(), RynthAiJsonContext.Default.SettingsBridgePayload);
-        Check.True(sent != null && sent.MeleeThroughWalls == false, "sent to the engine's Settings window");
-        dash.ApplySettingsJson("{\"PatrolOnLogin\":false}");
-        Check.False(s.MeleeThroughWalls, "an engine without the row leaves it alone");
-        dash.ApplySettingsJson("{\"MeleeThroughWalls\":true}");
-        Check.True(s.MeleeThroughWalls, "the row's tick sets it");
+        ScanPick Rig(double north, bool behind, int mode)
+        {
+            var p = new ScanPick(20);
+            p.Place(A, "Mob A", north: north);
+            FakeHost.Positions[Player] = (Lb | 0x0105, 96f, 96f, 0f);
+            FakeHost.PlayerPose = (Lb | 0x0105, 96f, 96f, 0f);
+            FakeHost.Positions[A] = (Lb | 0x0107, FakeHost.Positions[A].Item2, FakeHost.Positions[A].Item3, FakeHost.Positions[A].Item4);
+            p.Door = id => behind && id == unchecked((int)A);
+            FakeHost.WeaponCalls = true;
+            FakeHost.CombatModeValue = mode;
+            return p;
+        }
+        var melee = Rig(8, behind: true, CombatMode.Melee);
+        Check.Eq(melee.Tick(), 0u, "melee, 8 yd, behind a closed door and not at it: not the target");
+        Check.False(melee.C.HasNearbyMonsters, "and it doesn't hold navigation (the walk goes to open the door)");
+        Check.Eq(Rig(8, behind: false, CombatMode.Melee).Tick(), A, "melee, 8 yd, at the door (the gate says not behind): the target, struck through it");
+        Check.Eq(Rig(3, behind: true, CombatMode.Melee).Tick(), A, "melee, 3 yd (within reach across a doorway): the target");
+        Check.Eq(Rig(8, behind: true, CombatMode.Magic).Tick(), A, "magic: the target (the rule is melee's)");
     }
 
     // 11-12: a test character locked golems on the floor above (d 9.0, h 6.7, dz +6.0; d 7.4, h 3.3, dz +6.6) and
@@ -311,7 +219,7 @@ internal static class TargetingTests
     public static void Register(Runner r)
     {
         r.Add("targeting: melee within 4 yd ignores the raycast; beyond it, or with magic or missile, it counts", MeleeThroughWalls);
-        r.Add("targeting (11-15): Melee through walls: on keeps the 4 yd rule and the building's wall; off, a blocked monster is never the target", MeleeThroughWallsSetting);
+        r.Add("targeting (2026-11-28): in a dungeon melee leaves a monster behind a closed door to the walk that opens it, unless it is at the door or within reach; magic still takes it", MeleeBehindClosedDoor);
         r.Add("targeting (11-12): melee leaves out a monster on the floor above or below; magic doesn't", MeleeOtherFloor);
         r.Add("targeting: each scheme picks its monster", SchemesPick);
         r.Add("targeting: unknown health counts as full; ties go to the closest, then the lower id", UnknownHealthAndTies);
@@ -321,6 +229,11 @@ internal static class TargetingTests
         r.Add("targeting (11-22): Target Lock on Closest gives a far target up for a monster on you; other schemes keep it", LockGivesWayToMonsterOnYou);
         r.Add("targeting: lock off, a higher-priority monster in range takes over", HigherPriorityWins);
         r.Add("targeting: Target Lock holds over a higher priority until the target dies or leaves Monster Range", LockHoldsOverPriority);
+        r.Add("targeting (12-05): Shooters first picks a monster holding a missile weapon before the rest of its Priority", ShootersFirstPicks);
+        r.Add("targeting (12-05): Shooters first: a higher Priority still first, Monster Range still counts", ShootersFirstKeepsPriorityAndRange);
+        r.Add("targeting (12-05): Shooters first with Target Lock: the lock holds, a shooter is next; lock off: a shooter takes over", ShootersFirstAndLock);
+        r.Add("targeting (12-05): Shooters first: a monster that puts its missile weapon away is no longer a shooter", ShootersFirstWeaponPutAway);
+        r.Add("targeting (12-05): Shooters first: a bow the server creates in a monster's hand is seen through the create queue", ShootersFirstFromCreate);
         r.Add("targeting: lock off switches only past each scheme's margin", LockOffMargins);
         r.Add("targeting: lock off never switches with an attack at the target in flight", NoSwitchInFlight);
         r.Add("targeting: settings default to lowest health with the lock on", Defaults);
@@ -850,6 +763,100 @@ internal static class TargetingTests
         Check.Eq(t.Tick(), Boss, "inside Monster Range, lock off: the Boss takes over at once");
     }
 
+    // Shooters first (2026-12-05, CombatManager.Shooters.cs). Bows held by B and C (the client sees a creature's
+    // wielded weapon with its wielder).
+    private const uint BowB = 0x80000501, BowC = 0x80000502;
+
+    private static void ShootersFirstPicks()
+    {
+        var t = new Rig(Closest, true, monsterRange: 10, shooters: new[] { (BowB, B) });
+        Check.Eq(t.Pick((A, 2, 0), (B, 5, 0)), A, "Shooters first off: the closest, A");
+        Check.True(t.Cache.HoldsMissileWeapon(unchecked((int)B)), "the cache knows B holds a missile weapon");
+        Check.False(t.Cache.HoldsMissileWeapon(unchecked((int)A)), "and A doesn't");
+
+        t = new Rig(Closest, true, monsterRange: 10, shooters: new[] { (BowB, B) });
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 2, 0), (B, 5, 0)), B, "Shooters first on: B, farther, holds a bow");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("holds a missile weapon (Shooters first)")), "the lock line says why");
+
+        t = new Rig(Closest, true, monsterRange: 10, shooters: new[] { (BowB, B), (BowC, C) });
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 1, 0), (B, 6, 0), (C, 4, 0)), C, "two shooters: the Targeting rule ranks them (closest, C)");
+
+        t = new Rig(Closest, true, monsterRange: 10);
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 2, 0), (B, 5, 0)), A, "no shooter in sight: as before");
+        Check.False(FakeHost.Logs.Any(l => l.Contains("Shooters first")), "and nothing said about shooters");
+    }
+
+    private static void ShootersFirstKeepsPriorityAndRange()
+    {
+        var t = new Rig(Closest, true, monsterRange: 10, shooters: new[] { (BowB, B) });
+        t.S.ShootersFirst = true;
+        t.S.MonsterRules.Add(new MonsterRule { Name = "Boss", Priority = 2 });
+        Check.Eq(t.Pick((A, 2, 0), (B, 5, 0), (Boss, 8, 0)), Boss, "a higher Priority beats a shooter");
+
+        t = new Rig(Closest, true, monsterRange: 10, shooters: new[] { (BowB, B) });
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 2, 0), (B, 12, 0)), A, "a shooter past Monster Range doesn't count while one is inside it");
+
+        t = new Rig(Closest, true, monsterRange: 10, shooters: new[] { (BowB, B) });
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 14, 0), (B, 12, 0)), B, "none inside Monster Range: the shooter still first");
+    }
+
+    private static void ShootersFirstAndLock()
+    {
+        var t = new Rig(Closest, true, monsterRange: 10, shooters: new[] { (BowB, B) });
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 2, 0)), A, "lock on: A is locked");
+        Check.Eq(t.Pick((A, 2, 0), (B, 6, 0)), A, "a shooter shows up: the lock keeps A");
+        Check.True(FakeHost.Logs.Count(l => l.Contains("[CombatTarget] Target Lock keeps 0x80000401") && l.Contains("which holds a missile weapon")) == 1,
+            "the hold is logged once");
+        t.Pick((A, 2, 0), (B, 6, 0));
+        Check.True(FakeHost.Logs.Count(l => l.Contains("which holds a missile weapon")) == 1, "and not again");
+        t.Advance(5000);
+        Check.Eq(t.Pick((B, 6, 0), (C, 3, 0)), B, "A gone: the shooter next, over a closer C");
+        Check.Eq(t.Pick((A, 1, 0), (B, 8, 0), (C, 1, 0)), B, "on Closest, monsters walking up don't take the lock from the shooter");
+
+        t = new Rig(Closest, false, monsterRange: 10, shooters: new[] { (BowB, B) });
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 2, 0)), A, "lock off: A is the target");
+        Check.Eq(t.Pick((A, 2, 0), (B, 6, 0)), B, "a shooter shows up: it takes over at once");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("[CombatTarget] switch 0x80000401") && l.Contains("missile weapon goes first")),
+            "the switch says why");
+    }
+
+    private static void ShootersFirstFromCreate()
+    {
+        var t = new Rig(Closest, true, monsterRange: 10);
+        t.S.ShootersFirst = true;
+        // The monster's bow arrives after the rig is built, the way the client gets it: CreateObject, then the cache's tick.
+        var at = FakeHost.Positions[C];
+        FakeHost.Names[BowC] = "Bow";
+        FakeHost.Positions[BowC] = at;
+        FakeHost.ItemTypes[BowC] = 0x100;
+        FakeHost.Wielders[BowC] = C;
+        FakeHost.Containers[0x80000599] = 0x80000598;   // installs GetObjectOwnershipInfo on a host made after this
+        var host = FakeHost.Create();
+        var cache = FakeHost.MakeCache(host, Player, new[] { A, B, C, Boss });
+        cache.OnCreateObject(BowC);
+        cache.Tick();
+        Check.True(cache.HoldsMissileWeapon(unchecked((int)C)), "created in C's hand, filed by the tick: C holds a missile weapon");
+        Check.False(cache.GetInventory().Any(o => o.Id == unchecked((int)BowC)), "and the bow isn't filed as ours");
+    }
+
+    private static void ShootersFirstWeaponPutAway()
+    {
+        var t = new Rig(Closest, false, monsterRange: 10, shooters: new[] { (BowB, B) });
+        t.S.ShootersFirst = true;
+        Check.Eq(t.Pick((A, 2, 0), (B, 5, 0)), B, "B holds a bow: B");
+        FakeHost.Wielders.Remove(BowB);   // switched to melee (ACE TrySwitchToMeleeAttack): the bow back in its pack
+        FakeHost.Containers[BowB] = B;
+        Check.False(t.Cache.HoldsMissileWeapon(unchecked((int)B)), "the bow put away: not a shooter");
+        Check.Eq(t.Pick((A, 2, 0), (B, 5, 0)), A, "lock off, nothing to put first: the closest takes over again");
+    }
+
     private static int PassedLines() => FakeHost.Logs.Count(l => l.Contains("[CombatTarget] passed over"));
 
     /// <summary>The real scan (ScanNearbyTargets) over placed monsters, then the pick.</summary>
@@ -857,6 +864,8 @@ internal static class TargetingTests
     {
         public readonly LegacyUiSettings S;
         public readonly HashSet<uint> Blocked = new();
+        /// <summary>The door gate's verdict per monster (CombatManager.BehindClosedDoor), when set before the first Tick.</summary>
+        public Func<int, bool>? Door;
         private readonly List<uint> _ids = new();
         private CombatManager? _c;
         public CombatManager C => _c!;
@@ -889,6 +898,7 @@ internal static class TargetingTests
                 _c.SetPlayerId(Player);
                 _c.SetDamageStores(null, new RynthCore.Plugin.RynthAi.CreatureData.MonsterDamageStore());
                 _c.LosBlockedOverride = id => Blocked.Contains(unchecked((uint)id));
+                _c.BehindClosedDoor = Door;
             }
             LastScan.SetValue(_c, DateTime.MinValue);
             _c.ScanNearbyTargets();
@@ -909,8 +919,10 @@ internal static class TargetingTests
 
         /// <param name="plates">The engine plates' readings (API v93 GetMonsterHealth: id -> ratio, age ms);
         /// null = an engine without the call. <paramref name="plateVersion"/> non-zero: the table's Version.</param>
+        /// <param name="shooters">Missile weapons held: (item, the monster holding it), as the client sees them.</param>
         public Rig(int scheme, bool targetLock, Dictionary<uint, float>? health = null, int monsterRange = 20,
-                   Dictionary<uint, (float Ratio, uint AgeMs)>? plates = null, uint plateVersion = 0)
+                   Dictionary<uint, (float Ratio, uint AgeMs)>? plates = null, uint plateVersion = 0,
+                   (uint Item, uint Wielder)[]? shooters = null)
         {
             FakeHost.Reset();
             if (plates != null)
@@ -925,10 +937,19 @@ internal static class TargetingTests
             Place(B, "Mob B", 96, 99);
             Place(C, "Mob C", 96, 100);
             Place(Boss, "Boss", 96, 101);
+            var ids = new List<uint> { A, B, C, Boss };
+            foreach (var (item, wielder) in shooters ?? Array.Empty<(uint, uint)>())
+            {
+                var at = FakeHost.Positions[wielder];
+                Place(item, "Bow", at.Item2, at.Item3, creature: false);
+                FakeHost.ItemTypes[item] = 0x100;   // ItemType MissileWeapon
+                FakeHost.Wielders[item] = wielder;
+                ids.Add(item);
+            }
             S = new LegacyUiSettings { MonsterRange = monsterRange, TargetSelection = scheme, TargetLock = targetLock };
             var host = FakeHost.Create();
             Host = host;
-            _cache = FakeHost.MakeCache(host, Player, new[] { A, B, C, Boss }, health);
+            _cache = FakeHost.MakeCache(host, Player, ids, health);
             _cache.Clock = () => _now;   // health from here on is stamped on the rig's clock
             Combat = new CombatManager(host, S, _cache);
             Combat.SetPlayerId(Player);

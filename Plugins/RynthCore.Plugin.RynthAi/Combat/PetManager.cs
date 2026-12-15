@@ -1121,7 +1121,26 @@ internal sealed class PetManager
         uint wcid = 0;
         if (_host.HasGetObjectWcid) _host.TryGetObjectWcid(unchecked((uint)target), out wcid);
         string tname = _objectCache[target]?.Name ?? "";
-        string choice = wcid != 0 ? _combat.DamageStore?.GetManualPet(wcid) ?? "" : "";
+        var (ordered, why, _, _) = ChoosePet(raw, _objectCache[target], target, tname, wcid);
+        if (target != _lastChoiceTarget || why != _lastChoiceReason)
+        {
+            _lastChoiceTarget = target;
+            _lastChoiceReason = why;
+            _host.Log($"[RynthAi] Pet: for {tname}: {why} -> {(ordered.Count > 0 ? ordered[0].Name : "none")}");
+        }
+        return ordered.ConvertAll(d => d.Id);
+    }
+
+    /// <summary>The essences in summoning order for one monster, why, which level decided, and the
+    /// Monsters rule that did when it was one. <paramref name="monster"/> null / <paramref name="objectId"/>
+    /// 0: by name and wcid, no rule expression judged.</summary>
+    private (List<(int Id, string Name, string Element)> Ordered, string Why, PetBasis Basis, MonsterRule? From) ChoosePet(
+        List<(int Id, string Name)> raw, WorldObject? monster, int objectId, string tname, uint wcid)
+    {
+        // The Monsters rule that applies to this monster (name and match expression), and the pet
+        // picked for exactly this monster in the Damage tab, which goes before it.
+        var rule = _combat!.OwnRuleFor(monster, tname);
+        string choice = _combat.MonsterPetPick(wcid, tname, out MonsterRule? choiceFrom);
         // A Damage-panel pick ("I:<id>") is the Items entry's id. When that essence is gone and its
         // same-named successor stands in (EnumeratePetDevices), the pick follows it by the entry's
         // name; it read "picked essence not in pack, using Auto" and Auto could summon an essence the
@@ -1136,28 +1155,73 @@ internal sealed class PetManager
         }
 
         // Monsters-tab rule for this monster: its pet damage (PetDamage) wins over its
-        // weapon damage type. Same name match combat uses (the most specific name wins, MonsterRuleMatch).
-        var rule = MonsterRuleMatch.Find(_settings.MonsterRules, tname, r => r.Name);
+        // weapon damage type.
+        // A damage type that is only the DEFAULT row's says nothing about this monster's pet.
         string ruleElem = rule == null ? "" :
-            (PetChoice.NormalizeElement(rule.PetDamage).Length > 0 ? rule.PetDamage : rule.DamageType);
+            PetChoice.NormalizeElement(rule.PetDamage).Length > 0 ? rule.PetDamage :
+            MonsterRuleFields.FromOwnRule(rule, "DamageType") ? rule.DamageType : "";
         // No rule of its own, or one left on Auto: the Summons settings' Pet element, then the Default
         // row's pet damage, when it names one (PetChoice.Order).
         string defaultElem = "";
+        MonsterRule? defaultRow = null;
         if (PetChoice.NormalizeElement(ruleElem).Length == 0)
         {
             ruleElem = "";
-            var defaultRow = _settings.MonsterRules.Find(r => r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase));
+            defaultRow = _settings.MonsterRules.Find(r => r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase));
             if (defaultRow != null) defaultElem = defaultRow.PetDamage;
         }
-        var weak = _combat.WeaknessFor(wcid, tname, target);
-        var ordered = PetChoice.Order(_host, raw, choice, weak, out string why, ruleElem, _settings.PetElement, defaultElem);
-        if (target != _lastChoiceTarget || why != _lastChoiceReason)
+        var weak = _combat.WeaknessFor(wcid, tname, objectId);
+        var described = raw.ConvertAll(d => (d.Id, d.Name, PetElements.Describe(_host, unchecked((uint)d.Id), d.Name)));
+        var ordered = PetChoice.Order(described, choice, weak, out string why, out PetBasis basis, ruleElem, _settings.PetElement, defaultElem);
+        MonsterRule? from = basis switch
         {
-            _lastChoiceTarget = target;
-            _lastChoiceReason = why;
-            _host.Log($"[RynthAi] Pet: for {tname}: {why} -> {(ordered.Count > 0 ? ordered[0].Name : "none")}");
-        }
-        return ordered.ConvertAll(d => d.Id);
+            PetBasis.Rule => rule,
+            PetBasis.DefaultRule => defaultRow,
+            PetBasis.PickedEssence or PetBasis.PickedElement => choiceFrom,
+            _ => null,
+        };
+        return (ordered, why, basis, from);
+    }
+
+    /// <summary>The pet entry of a monster decision (CombatManager.Resolver.cs): the essence the
+    /// summoner would try first. It asks for no appraisal and logs nothing.</summary>
+    internal DecisionEntry DescribeFor(WorldObject? monster, string name, uint wcid)
+    {
+        DecisionEntry Entry(string value, string source, string why) => new(DecisionKey.Pet, value, source,
+            _settings.SummonPets ? why : why + "; Summon Pets is off, so none is summoned");
+        if (_combat == null) return Entry("none", DecisionSource.None, "combat isn't ready");
+        var raw = new List<(int Id, string Name)>();
+        var seen = new HashSet<int>();
+        foreach (int id in EnumeratePetDevices())
+            if (seen.Add(id) && CouldSummon(id)) raw.Add((id, _objectCache[id]?.Name ?? ""));
+        if (raw.Count == 0) return Entry("none", DecisionSource.None, "no combat pet essence listed in Items is in the packs");
+        if (raw.Count == 1) return Entry(raw[0].Name, DecisionSource.Auto, "the only usable essence");
+
+        var (ordered, why, basis, from) = ChoosePet(raw, monster, monster?.Id ?? 0, name, wcid);
+        string source = basis switch
+        {
+            PetBasis.PickedEssence or PetBasis.PickedElement => DecisionSource.Pick,
+            PetBasis.Rule or PetBasis.DefaultRule => DecisionSource.OfRule(from, name),
+            PetBasis.Setting => DecisionSource.Setting,
+            PetBasis.Weakness => why.Contains("(learned", StringComparison.Ordinal) ? DecisionSource.Learned : DecisionSource.Weakness,
+            _ => DecisionSource.Auto,
+        };
+        if (from != null && basis == PetBasis.Rule)
+            from = MonsterRuleFields.Origin(from, PetChoice.NormalizeElement(from.PetDamage).Length > 0 ? "PetDamage" : "DamageType");
+        if (from == null) return Entry(ordered[0].Name, source, why);
+        if (basis == PetBasis.Rule) source = DecisionSource.OfRule(from, name);
+        return Entry(ordered[0].Name, source, why) with { From = MonsterRuleLabels.Label(from) };
+    }
+
+    /// <summary><see cref="CombatDevices"/>' test without its side effects: not refused, a holder
+    /// that is full, and not known to be no combat pet device.</summary>
+    private bool CouldSummon(int id)
+    {
+        uint uid = unchecked((uint)id);
+        string? name = _objectCache[id]?.Name;
+        if (_unusableNames.Count > 0 && name != null && _unusableNames.Contains(name)) return false;
+        if (PetElements.IsHolder(_host, uid, name) && !PetElements.Describe(_host, uid, name).Ready) return false;
+        return !PetDeviceKind.IsLearned(id) && PetDeviceKind.Judge(_host, uid) != PetDeviceKind.Verdict.NotCombat;
     }
 
     private int FindEncapsulatedSpirit()

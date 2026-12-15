@@ -139,6 +139,17 @@ internal static class MetaSaveTests
         var moved = SaveResult(dash);
         Check.True(moved.Seq == s0 + 3 && moved.Ok && moved.Text.Contains("Nothing to move"), "no-op move answered: " + moved.Text);
         Check.Eq(LogCount("Meta saved"), saves, "and wrote nothing");
+
+        // move_rule: one place in the whole list, across states (the Classic look's Meta tab, 12-11).
+        var before = dash.Settings.MetaRules.ConvertAll(x => x.ActionData);
+        Send(dash, Cmd("move_rule", 2).Replace("\"Value\":\"\"", "\"Value\":\"up\""));
+        Check.Eq(dash.Settings.MetaRules[1].ActionData, before[2], "move_rule up: the third rule is second");
+        Check.Eq(dash.Settings.MetaRules[2].ActionData, before[1], "...and the second third");
+        Check.True(SaveResult(dash).Seq == s0 + 4 && SaveResult(dash).Ok, "move_rule saved and answered");
+        Send(dash, Cmd("move_rule", 0).Replace("\"Value\":\"\"", "\"Value\":\"up\""));
+        Check.True(SaveResult(dash).Text.Contains("Nothing to move"), "the first rule can't go up: " + SaveResult(dash).Text);
+        Send(dash, Cmd("move_rule", 1).Replace("\"Value\":\"\"", "\"Value\":\"down\""));
+        Check.Eq(dash.Settings.MetaRules[1].ActionData, before[1], "move_rule down puts it back");
     }
 
     private static void FailedWriteSays()

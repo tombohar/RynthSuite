@@ -26,7 +26,7 @@
 //      on a later cycle means the timer has not run yet (nothing is spent): it waits ProbeEveryMs
 //      (the wait, 5..30 s) and asks again, for at most MaxProbes * ProbeMs (4 min) of asking. So
 //      a wait shorter than the chest's own timer costs one unspent key use per probe, never a key.
-//    * The re-lock seen (2026-11-28: the 5 s between chests was far too long; a
+//    * The re-lock seen (2026-11-28, Tom: "the 5s to loot between chests is way too long"; a
 //      DreamWeave Legendary Chest re-locked and refilled as it closed, and every cycle sat out the
 //      5 s floor): the server says Locked=false when the key unlocks the chest (LockHelper.Unlock)
 //      and Locked=true when it resets (Chest.Reset, which a ChestRegenOnClose chest runs inside its
@@ -185,7 +185,8 @@ internal sealed class ChestKeyLooter
     /// <summary>
     /// This run saw the chest re-lock (unlocked after the key, locked again once closed), so the
     /// re-lock wait isn't what times it: the panel hides the wait's control and the status shows no
-    /// countdown (2026-11-28: the wait's timer bar showed although the looter no longer went by it).
+    /// countdown (2026-11-28, Tom: "the chest re-lock wait timer bar is still there but we obviously
+    /// aren't going by it").
     /// </summary>
     public bool RelockSeen { get; private set; }
 

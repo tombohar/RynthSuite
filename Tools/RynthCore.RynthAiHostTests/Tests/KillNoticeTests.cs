@@ -27,6 +27,7 @@ internal static class KillNoticeTests
     private const uint Lb = 0xA9B40000;
     private const uint SentryWcid = 2001, LesserWcid = 2002;
     private const string Sentry = "Drumtaken Sentry";
+    private const string Lesser = "Drumtaken Page";
     private const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
     public static void Register(Runner r)
@@ -40,6 +41,10 @@ internal static class KillNoticeTests
         r.Add("targeting (melee): after a kill and its echo the same-named top priority is next, not a lesser one", EchoKeepsTopPriorityNext);
         r.Add("kill notice (melee, cleave): a same-named neighbour's death keeps the target the server says is alive", CleaveKillKeepsLiveTarget);
         r.Add("kill notice (melee): the fight target's own death (the server's 0, or no fresh health) still drops it", MeleeOwnDeathStillDrops);
+        r.Add("kill notice (casts to kill): a kill with no cast count is a kill, not a one-cast sample", UncountedKillLeavesAverage);
+        r.Add("kill notice (casts to kill): the same monster targeted again carries its fight on to the kill", SameTargetCarriesOn);
+        r.Add("kill notice (casts to kill): a kept fight never reaches another monster", KeptFightNeverLeaks);
+        r.Add("kill notice (crit window): a monster's critical on us doesn't make our next hit a critical", IncomingCritIsNotOurs);
     }
 
     // ── The rig ──────────────────────────────────────────────────────────────
@@ -106,6 +111,157 @@ internal static class KillNoticeTests
     }
 
     private static int Id(uint id) => unchecked((int)id);
+
+    // ── Casts to kill: only counted casts ────────────────────────────────────
+
+    private static void UncountedKillLeavesAverage()
+    {
+        const uint Wand = 0x80000401;
+        // An area kill: a monster the scan has seen, never fought itself. It used to be "1 cast".
+        var rig = new Rig(CombatMode.Magic);
+        rig.Mob(Lesser, LesserWcid, 2);
+        rig.Build();
+        rig.Rescan();
+        for (int i = 0; i < 2; i++) rig.Store.RecordKill(0, LesserWcid, Lesser, "Fire", 0, 6, 600);   // the cast context a fresh combat credits
+        rig.C.OnKillNotification($"You killed {Lesser}!");
+        var row = rig.Store.Snapshot().Single(r => r.Wcid == LesserWcid);
+        Check.Eq(row.Kills, 3, "the area kill is counted");
+        Check.Eq(row.KillSamples, 2, "it adds no casts-to-kill sample");
+        Check.Near(row.AvgCastsToKill, 6, 1e-9, "the average stays at the counted fights'");
+        Check.Near(rig.Store.GetAvgCastsToKill(0, LesserWcid, "Fire", 0, out int samples), 6, 1e-9, "as combat reads it");
+        Check.Eq(samples, 2, "on two samples");
+
+        // Uncounted kills alone never make a weapon the best by casts, nor a one-shot.
+        var store = new MonsterDamageStore();
+        string folder = System.IO.Path.Combine(Program.TempRoot, "uncounted-kills");
+        if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
+        System.IO.Directory.CreateDirectory(folder);
+        store.SetCharacter(folder);
+        for (int i = 0; i < 3; i++) store.RecordKill(Wand + 1, SentryWcid, Sentry, "Fire", -7, 0, 0);
+        for (int i = 0; i < 3; i++) store.RecordKill(Wand, SentryWcid, Sentry, "Cold", 7, 4, 400);
+        for (int i = 0; i < 3; i++) store.RecordKill(Wand, SentryWcid, Sentry, "Pierce", 7, 8, 400);
+        Check.Eq(store.GetBestElement(SentryWcid), "Cold", "the element with the fewest counted casts; the uncounted Fire kills aren't one");
+        Check.Eq(store.GetBestWeapon(SentryWcid), 0u, "no fight was timed: no best weapon");
+        store.GetAvgCastsToKill(Wand + 1, SentryWcid, "Fire", -7, out int ringSamples);
+        Check.Eq(ringSamples, 0, "no casts-to-kill from uncounted kills");
+
+        // Kept in the file, at a difficulty tier too.
+        store.Difficulty = 3;
+        store.RecordKill(Wand + 1, SentryWcid, Sentry, "Fire", -7, 0, 0);
+        store.Difficulty = 0;
+        store.SaveIfDirty();
+        var again = new MonsterDamageStore();
+        again.SetCharacter(folder);
+        Check.Eq(again.Snapshot().Single(r => r.Element == "Fire").Kills, 3, "reloaded: the uncounted kills");
+        Check.Eq(again.Snapshot().Single(r => r.Element == "Cold").Kills, 3, "and the counted ones");
+        Check.Eq(again.Snapshot(3).Single(r => r.Element == "Fire").Kills, 1, "the tier's own");
+        // A counted fight afterwards starts the average at its own count, not at an average with the others.
+        again.RecordKill(Wand + 1, SentryWcid, Sentry, "Fire", -7, 5, 500);
+        Check.Near(again.GetAvgCastsToKill(Wand + 1, SentryWcid, "Fire", -7, out int n), 5, 1e-9, "first counted fight");
+        Check.Eq(n, 1, "one sample");
+    }
+
+    // ── Casts to kill: a fight broken off and picked up again ────────────────
+
+    private static void Strike(Rig rig, int times, double damage = 10)
+    {
+        for (int i = 0; i < times; i++) rig.C.OnCombatDamage(damage, 0x1, false, true);
+    }
+
+    private static void Drop(Rig rig) => typeof(CombatManager).GetMethod("DropTarget", Any)!.Invoke(rig.C, new object[] { "test" });
+
+    private static (Rig Rig, uint A, uint B) TwoSentries()
+    {
+        var rig = new Rig(CombatMode.Melee);
+        uint a = rig.Mob(Sentry, SentryWcid, 2);
+        uint b = rig.Mob(Sentry, SentryWcid, 3);
+        rig.Build(a);
+        return (rig, a, b);
+    }
+
+    private static void SameTargetCarriesOn()
+    {
+        var (rig, a, b) = TwoSentries();
+        Strike(rig, 3);
+
+        // Dropped (out of sight, say), another fought, then back to the first.
+        Drop(rig);
+        rig.C.EngageForTest(Id(b));
+        Check.Eq(rig.C.FightTallyForTest, (0, 0.0), "another object starts fresh, same name and wcid or not");
+        Strike(rig, 1, 25);
+        rig.C.EngageForTest(Id(a));   // a straight switch, no drop
+        Check.Eq(rig.C.FightTallyForTest, (3, 30.0), "the first carries on");
+        rig.C.EngageForTest(Id(b));
+        Check.Eq(rig.C.FightTallyForTest, (1, 25.0), "and so does the second");
+        rig.C.EngageForTest(Id(a));
+
+        // Targeted again and not yet attacked: a same-named monster's death doesn't count as its own.
+        rig.C.OnKillNotification($"{Sentry} died!");
+        Check.Eq(rig.C.activeTargetId, Id(a), "the target is kept: nothing has been aimed at it since it was picked");
+
+        Strike(rig, 2);
+        rig.Now = rig.Now.AddSeconds(1);
+        rig.Store.DeleteWcid(SentryWcid);
+        rig.C.OnKillNotification($"You killed {Sentry}!");
+        var row = rig.Store.Snapshot().Single(r => r.Wcid == SentryWcid);
+        Check.Near(row.AvgCastsToKill, 5, 1e-9, "the kill takes all five attacks");
+        Check.Near(rig.Store.GetLearnedHp(SentryWcid), 50, 1e-9, "and all the damage");
+        rig.C.EngageForTest(Id(a));
+        Check.Eq(rig.C.FightTallyForTest, (0, 0.0), "a confirmed kill leaves nothing behind");
+    }
+
+    private static void KeptFightNeverLeaks()
+    {
+        (Rig Rig, uint A, uint B) Broken(Action<Rig, uint> then)
+        {
+            var t = TwoSentries();
+            Strike(t.Rig, 3);
+            t.Rig.C.EngageForTest(Id(t.B));
+            then(t.Rig, t.A);
+            t.Rig.C.EngageForTest(Id(t.A));
+            return t;
+        }
+        (int, double) fresh = (0, 0.0), whole = (3, 30.0);
+
+        Check.Eq(Broken((r, a) => r.Now = r.Now.AddMilliseconds(CombatManager.KeptFightMs - 1000)).Rig.C.FightTallyForTest, whole, "just inside the time");
+        Check.Eq(Broken((r, a) => r.Now = r.Now.AddMilliseconds(CombatManager.KeptFightMs + 1000)).Rig.C.FightTallyForTest, fresh, "too long ago");
+        Check.Eq(Broken((r, a) => r.C.OnObjectDeleted(a)).Rig.C.FightTallyForTest, fresh, "deleted (dead, or out of range): the id is anyone's");
+        Check.Eq(Broken((r, a) => FakeHost.Wcids[a] = LesserWcid).Rig.C.FightTallyForTest, fresh, "another wcid on the id");
+        Check.Eq(Broken((r, a) => r.Cache.OnUpdateHealth(a, 0f)).Rig.C.FightTallyForTest, fresh, "the server says it is dead");
+        Check.Eq(Broken((r, a) => r.Cache.OnUpdateHealth(a, 1f)).Rig.C.FightTallyForTest, fresh, "all its health back: a new fight");
+        Check.Eq(Broken((r, a) => r.Cache.OnUpdateHealth(a, 0.6f)).Rig.C.FightTallyForTest, whole, "still hurt");
+        Check.Eq(Broken((r, a) => r.C.SetPlayerId(Player + 1)).Rig.C.FightTallyForTest, fresh, "another character");
+
+        // Deleted while it is the fight: dropping it then keeps nothing for the id.
+        var (rig, first, second) = TwoSentries();
+        Strike(rig, 3);
+        rig.C.OnObjectDeleted(first);
+        Drop(rig);
+        rig.C.EngageForTest(Id(first));
+        Check.Eq(rig.C.FightTallyForTest, fresh, "deleted as the fight target");
+    }
+
+    private static void IncomingCritIsNotOurs()
+    {
+        var rig = new Rig(CombatMode.Magic);
+        uint target = rig.Mob(Sentry, SentryWcid, 2);
+        rig.Build(target);
+        const string Ours = "You blast Drumtaken Sentry for 100 points with Flame Bolt VI.";
+        (int Crit, int NonCrit) After(params string[] lines)
+        {
+            rig.Store.DeleteWcid(SentryWcid);
+            foreach (string line in lines) rig.C.HandleChatForDamage(line);
+            var rows = rig.Store.Snapshot().Where(r => r.Wcid == SentryWcid).ToList();
+            return (rows.Sum(r => r.CritSamples), rows.Sum(r => r.NonCritSamples));
+        }
+
+        Check.Eq(After("Critical hit! The Drumtaken Sentry slashes you for 20 points of slashing damage!", Ours), (0, 1),
+            "a monster's critical on us, then our hit: not a critical");
+        Check.Eq(After("Your augmentation allows you to avoid a critical hit!", Ours), (0, 1), "nor after one we avoided");
+        Check.Eq(After("Critical hit! You blast Drumtaken Sentry for 220 points with Flame Bolt VI.", Ours), (1, 1),
+            "our own critical marks its line only");
+        Check.Eq(After("Critical hit!", Ours, Ours), (1, 1), "a separate indicator marks the one hit after it");
+    }
 
     // ── Melee: one swing, one monster ────────────────────────────────────────
 

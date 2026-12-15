@@ -227,6 +227,10 @@ internal sealed partial class ExpressionEngine
     // keeps opening it until this is its id: an open use can go unanswered, and a chest can close mid-loot.
     internal Func<uint>? LastChestLooted { get; set; }
 
+    // ramonsterstats[] (RynthAi only, 2026-11-25): every monster together since the plugin started, melee and missile
+    // apart, both ways, as JSON (MonsterStats/CombatTotals.ToJson). "{}" with no plugin behind it.
+    internal Func<string>? MonsterTotals { get; set; }
+
     // radunexplore[], radunexplorerooms[], radunexplorevisited[] (RynthAi only, 2026-11-13): the dungeon
     // explore (/ra dunnav-explore). State 0 none yet, 1 exploring, 2 paused (macro or navigation off),
     // 3 done (its walk ended), 4 stopped (stopped, another route, left the dungeon); the rooms it means to
@@ -235,10 +239,21 @@ internal sealed partial class ExpressionEngine
     // radunexploreinfo[]: the explore as JSON (state, rooms, the shut doors and the rooms behind each, the
     // lever errand, the last lever's result), "{}" before the first. For the Lua script's json.decode.
     internal Func<string>? DunExploreInfo { get; set; }
+    // radunhunt[] (RynthAi only, 2026-11-28): the dungeon hunt (/ra dunhunt) as JSON: state 0 none yet, 1 hunting,
+    // 2 paused (macro or navigation off), 3 waiting (nothing left it can find), 4 off; its goal, cells seen, walks.
+    // 2026-12-11: "rounds" (true after /ra dunhunt rounds: it goes back to where monsters were found as they come due,
+    // so state 3 is not reached while a spot is kept) and "haunts" (how many such spots); goal "haunt" on the way to one.
+    // "{}" with no plugin behind it.
+    internal Func<string>? DunHuntInfo { get; set; }
     // rabuffsdue[seconds] (RynthAi only, 2026-11-20): how many buffs a rebuff would cast if Rebuff With were
     // `seconds` (BuffManager.CountBuffsDue): the character's, the item spells' and the shield's. -1 with buffing
-    // off or no buff manager. A script asks it before a Thread, since Lua sees only the character's own.
+    // off or no buff manager. threads.lua asks it before a Thread, since Lua sees only the character's own.
     internal Func<int, int>? BuffsDue { get; set; }
+    // actiontrygiveprofile[] (2026-12-12): starts (or reports) a profile give run in RynthAi's give queue.
+    // Arguments: the run's key (profile path + target), the target, and the matching items (asked only
+    // when a run is started). Returns 1 while a run for that key is going, 0 when nothing is left to give
+    // or the queue is busy with another give. Null without a plugin: the action gives one match per call.
+    internal Func<string, uint, Func<IReadOnlyList<uint>?>, int>? ProfileGive { get; set; }
 
     // ── Backward-compat shim ──────────────────────────────────────────────────
 
@@ -424,10 +439,12 @@ internal sealed partial class ExpressionEngine
             "secondssincelastkill" => (_killClock?.SecondsSinceLastKill() ?? 0).ToString(CultureInfo.InvariantCulture),
             "ratargetcount"        => (CombatTargetCount?.Invoke() ?? -1).ToString(CultureInfo.InvariantCulture),
             "ralastchestlooted"    => (LastChestLooted?.Invoke() ?? 0u).ToString(CultureInfo.InvariantCulture),
+            "ramonsterstats"       => MonsterTotals?.Invoke() ?? "{}",
             "radunexplore"         => (DunExploreStatus?.Invoke().State ?? 0).ToString(CultureInfo.InvariantCulture),
             "radunexplorerooms"    => (DunExploreStatus?.Invoke().Rooms ?? 0).ToString(CultureInfo.InvariantCulture),
             "radunexplorevisited"  => (DunExploreStatus?.Invoke().Visited ?? 0).ToString(CultureInfo.InvariantCulture),
             "radunexploreinfo"     => DunExploreInfo?.Invoke() ?? "{}",
+            "radunhunt"            => DunHuntInfo?.Invoke() ?? "{}",
             "ranav"                => EvalRaNav(),
             "rabuffsdue"           => (BuffsDue?.Invoke(double.TryParse(A(0), NumberStyles.Float, CultureInfo.InvariantCulture, out double dueSec)
                                                         ? (int)Math.Clamp(dueSec, 0, int.MaxValue) : 0) ?? -1).ToString(CultureInfo.InvariantCulture),
@@ -3103,8 +3120,6 @@ internal sealed partial class ExpressionEngine
 
     private string EvalActionTryGiveProfile(string profileArg, string targetNameArg)
     {
-        // No busy check — keep retrying the give for the first matching item each pulse.
-        // The item disappearing from GetInventory() is the confirmation it was accepted.
         if (_worldObjectCache == null || string.IsNullOrEmpty(profileArg) || string.IsNullOrEmpty(targetNameArg))
             return "0";
         // An NPC ignores MoveItemExternal (move-to-container): only AC's give action reaches one.
@@ -3118,7 +3133,6 @@ internal sealed partial class ExpressionEngine
                 _host.Log($"[RynthAi] actiontrygiveprofile: refused profile '{profileArg}' (only files inside ItemGiver\\).");
             return "0";
         }
-        bool isJson = profilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
 
         if (!File.Exists(profilePath)) return "0";
 
@@ -3135,13 +3149,32 @@ internal sealed partial class ExpressionEngine
         }
         if (targetId == 0) return "0";
 
-        DateTime mtime = File.GetLastWriteTime(profilePath);
+        // UtilityBelt's actiontrygiveprofile starts its ItemGiver: one call hands over EVERY matching
+        // stack and keeps going until they are all in or the target stops taking them. RynthAi's give
+        // queue (the one /ra ig uses) does that run: one give at a time, each answered before the next,
+        // an NPC that takes one item per give fed until the stack is gone. It used to give only the
+        // first match per call, so a meta that fires the action once (as UB metas do) handed in one
+        // stack and stopped. "1" while the run is going, "0" when nothing is left to give.
+        if (ProfileGive != null)
+            return ProfileGive(profilePath + "|" + targetId.ToString("X8"), targetId, () => MatchGiveProfile(profilePath)) > 0 ? "1" : "0";
 
-        // Each pulse: fire MoveItemExternal for the first matching item still in inventory.
-        // We retry the same item until it vanishes from the cache (server confirmed).
-        // Once gone, the next iteration naturally picks up the next item.
-        // Returns 1 while matching items remain, 0 when inventory is clear.
-        if (isJson)
+        // No plugin behind the engine (offline tools): the first match, one per call.
+        var matches = MatchGiveProfile(profilePath);
+        if (matches == null || matches.Count == 0) return "0";
+        _host.GiveObjectTo(matches[0], targetId, 0);
+        return "1";
+    }
+
+    /// <summary>
+    /// The carried items the give profile keeps (Keep, or VTank's Keep Up To), in pack order; null when
+    /// the profile cannot be loaded. Profiles are cached by path and file time.
+    /// </summary>
+    private List<uint>? MatchGiveProfile(string profilePath)
+    {
+        if (_worldObjectCache == null) return null;
+        DateTime mtime = File.GetLastWriteTime(profilePath);
+        var ids = new List<uint>();
+        if (profilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
         {
             RynthCore.Loot.LootProfile nativeProfile;
             if (_giveNativeProfileCache.TryGetValue(profilePath, out var nCached) && nCached.Mtime == mtime)
@@ -3153,15 +3186,13 @@ internal sealed partial class ExpressionEngine
                     nativeProfile = RynthCore.Loot.LootProfile.Load(profilePath);
                     _giveNativeProfileCache[profilePath] = (nativeProfile, mtime);
                 }
-                catch { return "0"; }
+                catch { return null; }
             }
 
             foreach (var wo in _worldObjectCache.GetInventory())
             {
                 var (action, _) = RynthCore.Plugin.RynthAi.Loot.LootEvaluator.Classify(nativeProfile, wo, null);
-                if (action != RynthCore.Loot.LootAction.Keep) continue;
-                _host.GiveObjectTo((uint)wo.Id, targetId, 0);
-                return "1";
+                if (action == RynthCore.Loot.LootAction.Keep) ids.Add((uint)wo.Id);
             }
         }
         else
@@ -3176,7 +3207,7 @@ internal sealed partial class ExpressionEngine
                     vtProfile = VTankLootParser.Load(profilePath);
                     _giveProfileCache[profilePath] = (vtProfile, mtime);
                 }
-                catch { return "0"; }
+                catch { return null; }
             }
 
             VTankLootContext lootCtx = new(_host, _playerId) { Cache = _worldObjectCache };
@@ -3185,14 +3216,11 @@ internal sealed partial class ExpressionEngine
                 VTankLootRule? match = null;
                 foreach (var rule in vtProfile.Rules)
                     if (VTankLootEvaluator.Match(rule, wo, lootCtx)) { match = rule; break; }
-
-                if (match == null || match.Action != VTankLootAction.Keep) continue;
-                _host.GiveObjectTo((uint)wo.Id, targetId, 0);
-                return "1";
+                if (match != null && (match.Action == VTankLootAction.Keep || match.Action == VTankLootAction.KeepUpTo))
+                    ids.Add((uint)wo.Id);
             }
         }
-
-        return "0"; // No matching items remain
+        return ids;
     }
 
     /// <summary>An NPC or a vendor (weenie bitfield first, as the meta's ObjectClass): a player never is.</summary>
@@ -3691,9 +3719,8 @@ internal sealed partial class ExpressionEngine
             ["UnboxAetheriaWhenIdle"] = (() => B(s.UnboxAetheriaWhenIdle), v => s.UnboxAetheriaWhenIdle = ToDouble(v) != 0),
             ["EnableCombineSalvage"]= (() => B(s.EnableCombineSalvage),v => s.EnableCombineSalvage= ToDouble(v) != 0),
             ["SalvageWithoutPanel"] = (() => B(s.SalvageWithoutPanel), v => s.SalvageWithoutPanel = ToDouble(v) != 0),
+            ["LootSalvageWithoutUst"] = (() => B(s.LootSalvageWithoutUst), v => s.LootSalvageWithoutUst = ToDouble(v) != 0),
             ["PeaceModeWhenIdle"]   = (() => B(s.PeaceModeWhenIdle),   v => s.PeaceModeWhenIdle   = ToDouble(v) != 0),
-            ["ChatLootRule"]    = (() => B(s.ChatLootRule),    v => s.ChatLootRule    = ToDouble(v) != 0),
-            ["ChatLootPickups"]      = (() => B(s.ChatLootPickups),      v => s.ChatLootPickups      = ToDouble(v) != 0),
             ["RearmAfterVitals"]    = (() => B(s.RearmAfterVitals),    v => s.RearmAfterVitals    = ToDouble(v) != 0),
             ["FastWeaponSwap"]      = (() => B(s.FastWeaponSwap),      v => s.FastWeaponSwap      = ToDouble(v) != 0),
             ["RebuffWhenIdle"]      = (() => B(s.RebuffWhenIdle),      v => s.RebuffWhenIdle      = ToDouble(v) != 0),
@@ -3777,8 +3804,10 @@ internal sealed partial class ExpressionEngine
             ["TargetSelection"]     = (() => I(s.TargetSelection),     v => { if (int.TryParse(v, out int i)) s.TargetSelection  = Math.Clamp(i, 0, 3); }),
             ["TargetLock"]          = (() => B(s.TargetLock),          v => s.TargetLock          = ToDouble(v) != 0),
             ["FightSelectedTarget"] = (() => B(s.FightSelectedTarget), v => s.FightSelectedTarget = ToDouble(v) != 0),
-            ["MeleeThroughWalls"]   = (() => B(s.MeleeThroughWalls),   v => s.MeleeThroughWalls   = ToDouble(v) != 0),
+            ["ShootersFirst"]       = (() => B(s.ShootersFirst),       v => s.ShootersFirst       = ToDouble(v) != 0),
             ["DebuffAllBeforeAttacking"] = (() => B(s.DebuffAllBeforeAttacking), v => s.DebuffAllBeforeAttacking = ToDouble(v) != 0),
+            ["TryElementsOnUnknown"] = (() => B(s.TryElementsOnUnknown), v => s.TryElementsOnUnknown = ToDouble(v) != 0),
+            ["BuffWandPrefersDefense"] = (() => B(s.BuffWandPrefersDefense), v => s.BuffWandPrefersDefense = ToDouble(v) != 0),
             ["RingRange"]           = (() => I(s.RingRange),           v => { if (int.TryParse(v, out int i)) s.RingRange        = i; }),
             ["ApproachRange"]       = (() => I(s.ApproachRange),       v => { if (int.TryParse(v, out int i)) s.ApproachRange    = i; }),
             ["MinRingTargets"]      = (() => I(s.MinRingTargets),      v => { if (int.TryParse(v, out int i)) s.MinRingTargets   = i; }),
@@ -3822,8 +3851,20 @@ internal sealed partial class ExpressionEngine
             ["AutoVendorThink"]            = (() => B(s.AutoVendorThink),            v => s.AutoVendorThink            = ToDouble(v) != 0),
             ["AutoVendorShowMerchantInfo"] = (() => B(s.AutoVendorShowMerchantInfo), v => s.AutoVendorShowMerchantInfo = ToDouble(v) != 0),
             ["AutoVendorOnlyFromMainPack"] = (() => B(s.AutoVendorOnlyFromMainPack), v => s.AutoVendorOnlyFromMainPack = ToDouble(v) != 0),
+            ["EmergencyHealOn"] = (() => B(s.EmergencyHealOn), v => s.EmergencyHealOn = ToDouble(v) != 0),
+            // Heal Others (2026-12-14, BuffManager.HealOthers.cs): the switch, the range and the own-mana floor for Infuse.
+            ["HealOthersOn"] = (() => B(s.HealOthersOn), v => s.HealOthersOn = ToDouble(v) != 0),
+            ["HealOthersRange"] = (() => I(s.HealOthersRange), v => { if (int.TryParse(v, out int i)) s.HealOthersRange = Math.Clamp(i, 1, 200); }),
+            ["InfuseOthersMinOwnMana"] = (() => I(s.InfuseOthersMinOwnMana), v => { if (int.TryParse(v, out int i)) s.InfuseOthersMinOwnMana = Math.Clamp(i, 0, 100); }),
+            ["StaminaToHealthOn"] = (() => B(s.StaminaToHealthOn), v => s.StaminaToHealthOn = ToDouble(v) != 0),
             ["AutoVendorTries"]            = (() => I(s.AutoVendorTries),            v => { if (int.TryParse(v, out int i)) s.AutoVendorTries = Math.Clamp(i, 1, 20); }),
             ["AutoVendorTriesTime"]        = (() => I(s.AutoVendorTriesTime),        v => { if (int.TryParse(v, out int i)) s.AutoVendorTriesTime = Math.Clamp(i, 500, 30000); }),
+            // Chat messages
+            ["ChatLootPickups"]            = (() => B(s.ChatLootPickups),            v => s.ChatLootPickups            = ToDouble(v) != 0),
+            ["ChatLootDetails"]            = (() => B(s.ChatLootDetails),            v => s.ChatLootDetails            = ToDouble(v) != 0),
+            ["ChatLootRule"]               = (() => B(s.ChatLootRule),               v => s.ChatLootRule               = ToDouble(v) != 0),
+            ["ChatCasting"]                = (() => B(s.ChatCasting),                v => s.ChatCasting                = ToDouble(v) != 0),
+            ["ChatStatus"]                 = (() => B(s.ChatStatus),                 v => s.ChatStatus                 = ToDouble(v) != 0),
             // AutoTrade (UB names map here through /ub opt: AutoTrade.Enabled -> AutoTradeEnabled, ...)
             ["AutoTradeEnabled"]           = (() => B(s.AutoTradeEnabled),           v => s.AutoTradeEnabled           = ToDouble(v) != 0),
             ["AutoTradeTestMode"]          = (() => B(s.AutoTradeTestMode),          v => s.AutoTradeTestMode          = ToDouble(v) != 0),
@@ -3852,6 +3893,8 @@ internal sealed partial class ExpressionEngine
             ["ChestRelockWaitSec"]  = (() => I(s.ChestRelockWaitSec),  v => { if (double.TryParse(v, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out double d) && double.IsFinite(d)) s.ChestRelockWaitSec = ItemTool.ChestKeyLooter.ClampRelockWaitSec((int)Math.Round(Math.Clamp(d, 0, 100_000))); }),
             ["CurrentMetaPath"]     = (() => s.CurrentMetaPath,        v => s.CurrentMetaPath = v),
             ["OpenDoors"]           = (() => B(s.OpenDoors),           v => s.OpenDoors       = ToDouble(v) != 0),
+            ["PatrolFollowsMonsters"] = (() => B(s.PatrolFollowsMonsters), v => s.PatrolFollowsMonsters = ToDouble(v) != 0),
+            ["AttackThroughDoors"]  = (() => B(s.AttackThroughDoors),  v => s.AttackThroughDoors = ToDouble(v) != 0),
             ["NavRecoveryEnabled"]  = (() => B(s.NavRecoveryEnabled),  v => s.NavRecoveryEnabled = ToDouble(v) != 0),
             ["NavResumeNearest"]    = (() => B(s.NavResumeNearest),    v => s.NavResumeNearest   = ToDouble(v) != 0),
             ["NavOffTrackYards"]    = (() => F(s.NavOffTrackYards),    v => { if (float.TryParse(v, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out float f)) s.NavOffTrackYards = Math.Clamp(f, 160f, 1000f); }),
@@ -3859,11 +3902,13 @@ internal sealed partial class ExpressionEngine
             ["OutdoorHuntRadius"]   = (() => F(s.OutdoorHuntRadius),   v => { if (float.TryParse(v, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out float f)) s.OutdoorHuntRadius = (float)Math.Clamp(f, 0, RynthAiPlugin.OutdoorHuntRadiusMax); }),
             ["OutdoorHuntPick"]     = (() => I(s.OutdoorHuntPick),     v => { if (int.TryParse(v, System.Globalization.NumberStyles.Integer, CultureInfo.InvariantCulture, out int i)) s.OutdoorHuntPick = Math.Clamp(i, 0, 2); }),
             ["NavMaxDetourAttempts"] =(() => I(s.NavMaxDetourAttempts), v => { if (int.TryParse(v, out int i)) s.NavMaxDetourAttempts = Math.Clamp(i, 1, 10); }),
+            // Use When Passing: the object names (comma-separated; empty = off) and the reach (yd).
+            ["NavUseNames"]         = (() => s.NavUseNames,            v => s.NavUseNames = v?.Trim() ?? string.Empty),
+            ["NavUseReachYards"]    = (() => F(s.NavUseReachYards),    v => { if (float.TryParse(v, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out float f)) s.NavUseReachYards = NavUseWhenPassing.ClampReach(f); }),
             ["OpenDoorRange"]       = (() => F(s.OpenDoorRange),       v => { if (float.TryParse(v, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out float f)) s.OpenDoorRange = f; }),
             ["BoostNavPriority"]    = (() => B(s.BoostNavPriority),    v => s.BoostNavPriority  = ToDouble(v) != 0),
             ["BoostLootPriority"]   = (() => B(s.BoostLootPriority),   v => s.BoostLootPriority = ToDouble(v) != 0),
             ["LootChestsMacroOff"]  = (() => B(s.LootChestsMacroOff),  v => s.LootChestsMacroOff  = ToDouble(v) != 0),
-            ["LootNearbyChests"]    = (() => B(s.LootNearbyChests),    v => s.LootNearbyChests    = ToDouble(v) != 0),
         };
         return _settingsMap;
     }
@@ -4592,8 +4637,9 @@ internal sealed partial class ExpressionEngine
 
             int start = _p;
 
-            // A word: letters, digits, underscores, dots (decimal numbers), and backslash
-            // escapes, each of which stands for the character after it ("p\@cMan\$" = p@cMan$).
+            // A word: letters, digits, underscores, dots (decimal numbers), apostrophes, and
+            // backslash escapes, each of which stands for the character after it
+            // ("p\@cMan\$" = p@cMan$).
             var word = new System.Text.StringBuilder();
             bool escaped = false;
             ReadWord(word, ref escaped);
@@ -4692,7 +4738,11 @@ internal sealed partial class ExpressionEngine
             return value;
         }
 
-        private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '.';
+        // An apostrophe is part of the text, as in UtilityBelt, where it is no operator:
+        // "==Curator of Torment's Mask" compares with the whole name. It used to end the
+        // word, so the text was "Curator of Torment" and the rest was dropped; a meta's
+        // loot check by an item's name never matched (R-20261210-231355-6fd5).
+        private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == '\'';
 
         private void ReadWord(System.Text.StringBuilder sb, ref bool escaped)
         {

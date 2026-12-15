@@ -1,6 +1,6 @@
 // ============================================================================
 //  RynthSuite - RynthAiPlugin.BoostLootFirst.cs
-//  Boost Loot Priority: corpses first, then the hunt (2026-11-22: "boost loot should loot any
+//  Boost Loot Priority: corpses first, then the hunt (2026-11-22, Tom: "boost loot should loot any
 //  new corpse available and hunt after looting is complete").
 //
 //  R-20261122-010831-9488 (Shadowfang Keep, Conquest): fast spawns, and Boost Loot "is not looting
@@ -19,7 +19,7 @@
 //  2026-11-23 (the owner: "for loot boost below health max it keeps looting. I think it should
 //  interrupt looting and heal"). The rule above kept looting at any health from Heal At up, and with
 //  a monster within Monster Range the heal line was Heal At too (a fight's line), so a looter at 70%
-//  with Heal At 60 (or Heal At 0) looted on and healed nothing until the corpses
+//  with Heal At 60 (Drakkon on DreamWeave: Heal At 0) looted on and healed nothing until the corpses
 //  were done. Now, while this looting would have the tick (loot work, Boost Loot can run, health at
 //  or over Heal At), health uses the between-fights line, Top Off HP (BuffManager.FightHealthLine):
 //  under it the heal wins the tick (Buffing halts the loot and keeps the claim), and looting resumes

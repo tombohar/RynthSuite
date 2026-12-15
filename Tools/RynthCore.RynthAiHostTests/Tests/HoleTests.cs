@@ -18,6 +18,56 @@ internal static class HoleTests
     public static void Register(Runner r)
     {
         r.Add("holes: Thread 0x039B on the real dats - the explore walks round the walkway's two pits, not over them; its 6 m ledge is seen (if the dats are here)", Real039B);
+        r.Add("holes: Thread 0x039B on the real dats - a walk to somewhere (the dungeon hunt's) goes round the walkway's pits, from the walkway and from the rim it stuck on (if the dats are here)", Real039BHuntWalks);
+    }
+
+    // 2026-12-12 ("This nav is STILL trying to run over top of big holes"): the dungeon hunt's walks (DungeonRouteMaker
+    // .TryBuildRoute, as dunnav-to's and dunroute's) had no hole pass, only the explore had. Stuck twice in a minute at
+    // the rim, at (87.6, -29.8) in 0189 and (107.7, -29.8) in 018E: just past the pit's edge on the map (no floor there),
+    // so a walk round from there had no first step clear of the edge either.
+    private static void Real039BHuntWalks()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        try
+        {
+            const uint lb = 0x039B;
+            DungeonPathfinder.InvalidateCache();
+            var graph = DungeonPathfinder.GetGraph(lb, loader.CellDat);
+            var geo = DungeonPathfinder.GetGeometry(lb, loader.CellDat, loader.DungeonLOS)!;
+            Check.NotNull(geo, "geometry");
+            const double ox = 3 * 192.0, oy = 0x9B * 192.0;
+            var goal = graph[0x039B0160];   // the room below (z -6) the hunt was walking to, down the ramp past both pits
+            var target = new DunTarget(DunTargetKind.Position, X: DungeonGeometry.NavToWorld(goal.EW) - ox, Y: DungeonGeometry.NavToWorld(goal.NS) - oy, Z: goal.Z);
+            // (local x, y, the client's cell, the pits the walk passes)
+            foreach (var (x, y, cell, pits) in new[] { (85.0, -30.0, 0x039B0188u, 2), (87.6, -29.8, 0x039B0189u, 2), (100.0, -30.0, 0x039B018Du, 1), (107.7, -29.8, 0x039B018Eu, 1) })
+            {
+                Check.True(graph.ContainsKey(cell), $"{cell:X8} is on the map");
+                foreach (bool on in new[] { false, true })
+                {
+                    DungeonPathfinder.HoleWalksEnabled = on;
+                    var w = new DunRouteWorld { Landblock = lb, PlayerCell = cell, StartCell = cell, X = ox + x, Y = oy + y, Z = 6.0, Graph = graph, Geo = geo };
+                    var b = DungeonRouteMaker.TryBuildRoute(w, target, out string err);
+                    Check.NotNull(b, $"a walk from ({x}, {y}) ({err})");
+                    if (b == null) continue;
+                    var pts = b.Route.Points;
+                    int over = 0;
+                    for (int i = 0; i + 1 < pts.Count; i++)
+                        if (pts[i].Z * 240.0 >= 4 && pts[i + 1].Z * 240.0 >= 4 && !DungeonPathfinder.LegOnFloor(geo, pts[i], pts[i + 1])) over++;
+                    Console.WriteLine($"    from ({x}, {y}) in {cell:X8}, holes {(on ? "on" : "off")}: {pts.Count} points, {b.Yards:F0} yd, {over} walkway leg(s) off the floor");
+                    if (on) Check.Eq(over, 0, $"from ({x}, {y}): no walkway leg over a pit");
+                    else Check.Eq(over, pits, $"from ({x}, {y}): as laid before, over {pits} pit(s)");
+                }
+            }
+        }
+        finally
+        {
+            DungeonPathfinder.HoleWalksEnabled = true;
+            loader.Dispose();
+            DungeonPathfinder.InvalidateCache();
+        }
     }
 
     private static void Real039B()

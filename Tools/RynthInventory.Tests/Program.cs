@@ -57,6 +57,7 @@ namespace RynthInventory.Tests
                 Run("store save/load/list/forget", StoreFiles);
                 Run("store with concurrent writers and readers", StoreConcurrent);
                 Run("merge rules", Merge);
+                Run("one server under two spellings", ServerSpellings);
                 Run("search, filters, sort, totals", Search);
                 Run("categories and names", Names);
                 Run("scheduler: login scans", SchedulerLogin);
@@ -332,6 +333,50 @@ namespace RynthInventory.Tests
             Eq(i2.Characters.Count, 1, "server and name match ignoring case and spaces");
             Eq(i2.Rows.Single().Item.Name, "New", "newest file wins");
             Eq(string.Join(",", i2.Characters[0].ShadowedFiles), "old.json", "the losing file is noted (so Forget moves both)");
+        }
+
+        // The engine can report one server under two spellings: the world name the server
+        // announced ("InfiniteLeaftide") and, after a reload in world, the launcher's name
+        // ("Infinite Leaftide"). Both must be one server and one character, and a login under the
+        // other spelling must find the character's file where it is (read there, never copied).
+        private static void ServerSpellings()
+        {
+            Eq(CharacterSnapshot.MakeKey("Infinite Leaftide", "Tester"), CharacterSnapshot.MakeKey("InfiniteLeaftide", "tester"), "the key ignores spaces and case in the server");
+            Check(CharacterSnapshot.MakeKey("Infinite Leaftide", "Tester") != CharacterSnapshot.MakeKey("Infinite Leaftide", "Tester2"), "different characters stay apart");
+            Check(InventoryIndex.SameName("Infinite_Leaftide", "InfiniteLeaftide"), "SameName: underscore spelling");
+            Check(!InventoryIndex.SameName("Aelrynth", "Conquest"), "SameName: two servers stay two");
+
+            var files = new List<CharacterSnapshot>
+            {
+                Snap("InfiniteLeaftide", "acct", "Tester", Now.AddDays(-2), Item(1, "Old")),
+                Snap("Infinite Leaftide", "acct", "Tester", Now.AddDays(-1), Item(2, "New")),
+                Snap("InfiniteLeaftide", "acct", "Alt", Now, Item(3, "Alt's")),
+            };
+            InventoryIndex index = InventoryIndex.Build(files, null, "Infinite Leaftide", "Tester");
+            Eq(index.Servers.Count, 1, "one server group, not two");
+            Eq(index.Characters.Count, 2, "Tester once (both spellings), plus Alt");
+            Check(index.Characters.All(c => c.IsCurrentServer), "both spellings are the current server");
+            Check(index.Rows.Any(r => r.Item.Name == "New") && !index.Rows.Any(r => r.Item.Name == "Old"), "the newer copy wins");
+            InventoryResult pyr = index.Query(new InventoryQuery { Text = "New" });
+            Eq(pyr.Totals.Single().Servers, 1, "totals count one server");
+
+            var store = new InventoryStore(Path.Combine(_temp, "spellings"));
+            string saved = store.Save(Snap("InfiniteLeaftide", "acct", "Tester", Now));
+            Eq(store.FindSiblingFile("Infinite Leaftide", "acct", "Tester") ?? "", saved, "the other spelling's file is found");
+            Check(store.FindSiblingFile("Infinite Leaftide", "acct", "Nobody") == null, "no sibling holding the character: null (normal new file)");
+            Check(store.FindSiblingFile("InfiniteLeaftide", "acct", "Tester") == null, "the exact folder is not its own sibling");
+            Check(store.FindSiblingFile("Conquest", "acct", "Tester") == null, "another server's folder never matches");
+            Check(!Directory.Exists(Path.Combine(store.Root, "Infinite Leaftide")), "nothing was copied into the new spelling's folder");
+
+            string unknownOnly = store.Save(Snap("InfiniteLeaftide", "unknown", "Alt", Now));
+            Eq(store.FindSiblingFile("Infinite Leaftide", "acct", "Alt") ?? "", unknownOnly, "a file saved without an account is found too");
+
+            string older = store.Save(Snap("Infinite-Leaftide", "acct", "Tester", Now));
+            File.SetLastWriteTimeUtc(older, Now.AddDays(-3));
+            File.SetLastWriteTimeUtc(saved, Now.AddDays(-1));
+            Eq(store.FindSiblingFile("Infinite Leaftide", "acct", "Tester") ?? "", saved, "two siblings: the newest file wins");
+            File.SetLastWriteTimeUtc(older, Now);
+            Eq(store.FindSiblingFile("Infinite Leaftide", "acct", "Tester") ?? "", older, "two siblings: the newest file wins (other way round)");
         }
 
         private static void Search()

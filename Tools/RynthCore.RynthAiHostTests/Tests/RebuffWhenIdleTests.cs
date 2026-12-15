@@ -19,8 +19,9 @@ namespace RynthCore.RynthAiHostTests.Tests;
 // corpse to loot, no salvage), a rebuff starts once a buff has Rebuff With + the margin (default 2
 // minutes) left. The regular rebuff is unchanged; an early top-off never starts in a fight and stops
 // when one begins; margin 0 adds nothing. 2026-11-20 to 2026-12-01 no buff cast started in a fight at all.
-// 2026-12-01: once under the set timer, the rebuff starts regardless, and the idle timer is higher and for
-// quiet moments: when a monster comes, the fight goes on until a buff reaches the regular timer. So at or under Rebuff With (or dispelled) a buff goes now, fight or not; only health under
+// The owner, 2026-12-01: "Once below the set timer rebuff starts regardless", and the idle timer is higher
+// and for quiet moments: "when approached by a monster it should fight until the timer hits the regular
+// buff timer". So at or under Rebuff With (or dispelled) a buff goes now, fight or not; only health under
 // Heal At in a fight holds it back.
 internal static class RebuffWhenIdleTests
 {
@@ -188,7 +189,7 @@ internal static class RebuffWhenIdleTests
         Check.Eq(Show(rig.Beats(5)), Strength, "the fight over: topped off then");
     }
 
-    // 2026-12-01: once under the set timer, the rebuff starts regardless. (2026-11-20 to 12-01 it waited for the fight's end.)
+    // The owner, 2026-12-01: "Once below the set timer rebuff starts regardless." (2026-11-20 to 12-01 it waited for the fight's end.)
     private static void FightRegularRebuff()
     {
         var low = new Rig(rebuffWhenIdle: true) { Idle = false };
@@ -202,8 +203,8 @@ internal static class RebuffWhenIdleTests
         Check.Eq(low.B.IdleTopOffRuns, 0, "a regular run, not an early top-off");
         Check.Eq(low.Arbiter(), BotActivity.Combat, "then combat has it");
 
-        // 2026-12-01: when one buff reaches the timer, everything with under 20 minutes left is rebuffed too, so
-        // it isn't forever switching to a wand: the run takes every buff under Also Refresh Under
+        // The owner, 2026-12-01: "If one buff reaches the timer, it should rebuff anything with less than 20 minutes
+        // remaining so it's not constantly switching to a wand": the run takes every buff under Also Refresh Under
         // (RebuffTopOffSecondsRemaining, default 1200 s), in a fight too.
         Check.Eq(low.S.RebuffTopOffSecondsRemaining, 1200, "Also Refresh Under defaults to 20 minutes");
         var batch = new Rig(rebuffWhenIdle: false) { Idle = false };
@@ -274,7 +275,7 @@ internal static class RebuffWhenIdleTests
         finally { RynthClock.TestNow = null; }
     }
 
-    // A script asks before a Thread (2026-11-20): Lua sees only the character's enchantments, not the item spells.
+    // threads.lua asks before a Thread (2026-11-20): Lua sees only the character's enchantments, not the item spells.
     private static void BuffsDueCount()
     {
         var rig = new Rig(rebuffWhenIdle: false);
@@ -311,7 +312,7 @@ internal static class RebuffWhenIdleTests
         Check.Eq(rig.Arbiter(), BotActivity.Combat, "combat has it");
     }
 
-    // 2026-12-01: recasting dispelled buffs mid-fight is an option.
+    // The owner, 2026-12-01, on recasting dispelled buffs mid-fight: "it should be an option".
     private static void DispelOption()
     {
         var rig = new Rig(rebuffWhenIdle: false);
@@ -407,7 +408,7 @@ internal static class RebuffWhenIdleTests
         Check.Eq(rig.Logged("the early top-off stops"), 1, "logged once");
 
         // The regular rules take over: the other buff, still over Rebuff With, waits; once it drops under, it goes in
-        // the fight (2026-12-01: the fight goes on until a buff reaches the regular timer).
+        // the fight (the owner, 2026-12-01: "fight until the timer hits the regular buff timer").
         string other = first == Strength ? Willpower : Strength;
         rig.Live((first, 2700), (other, 350));
         Check.Eq(Show(rig.Beats(5)), "(none)", "350 s left in the fight, over Rebuff With 300: it waits");

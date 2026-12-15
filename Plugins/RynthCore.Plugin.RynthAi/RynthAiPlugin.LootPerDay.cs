@@ -77,14 +77,14 @@ public sealed partial class RynthAiPlugin
         {
             _corpseCappedIds.Add(item.Id);
             TimeSpan? next = store.NextFree(key, hours, cap, now);
-            ChatLine($"[RynthAi] Keep # per day '{ruleLabel}': {have}/{cap} picked up in the last {window}"
+            LootDetailLine($"[RynthAi] Keep # per day '{ruleLabel}': {have}/{cap} picked up in the last {window}"
                      + (next is TimeSpan t && t > TimeSpan.Zero ? $" (the next in {LootPerDayStore.Duration(t)})" : string.Empty)
                      + $" — leaving {item.Name}.");
             return false;
         }
         int stack = LootKeepCap.StackOf(item);
         _pendingPerDay[item.Id] = (key, stack, nowMs);
-        ChatLine($"[RynthAi] Keep # per day '{ruleLabel}': {have}/{cap} picked up in the last {window} — looting {item.Name}{(stack > 1 ? " x" + stack : "")}.");
+        LootDetailLine($"[RynthAi] Keep # per day '{ruleLabel}': {have}/{cap} picked up in the last {window} — looting {item.Name}{(stack > 1 ? " x" + stack : "")}.");
         return true;
     }
 

@@ -6,8 +6,8 @@ using RynthCore.Plugin.RynthAi.LegacyUi;
 namespace RynthCore.Plugin.RynthAi.Meta;
 
 /// <summary>
-/// An Embedded Nav Route carries its route inside the meta (2026-11-30: the route is embedded,
-/// so the meta still works with the .nav file deleted from the drive).
+/// An Embedded Nav Route carries its route inside the meta (2026-11-30, Tom: "It should EMBED the
+/// nav route ... so you can literally delete it off your drive and it still works in the meta").
 ///
 /// It didn't: the Meta panel's route picker stores the name of a NavProfiles file, and the meta was
 /// saved with only the routes it already held in memory (those that came in a .met or a NAVDATA
@@ -84,7 +84,8 @@ internal static class MetaNavEmbedding
     }
 
     // ── "Embed loaded" (the Meta panel's button, VTank's way) ───────────────────────────────────
-    // 2026-11-30: with a nav route loaded, a click on the Meta panel's button embeds that route. The snapshot tells the panel the loaded route's name (or why it
+    // Tom 2026-11-30: "You have the nav route loaded, in the meta panel you click embed nav route and
+    // it embeds that nav route. Simple". The snapshot tells the panel the loaded route's name (or why it
     // can't be embedded: DescribeLoaded); the button sets the action to that name with LoadedMarker
     // after it; the rule's save carries the marker here once (TakeLoadedMarkers), the route in memory
     // is copied in under that name (EmbedLoaded), and the rule keeps the plain name.

@@ -325,8 +325,19 @@ internal static class AutoVendorRules
     /// definitely matched, and no Keep / Keep # rule anywhere in the profile may match or
     /// possibly match the item.
     /// </summary>
-    public static SellDecision JudgeSell(ProfileVerdict v)
+    public static SellDecision JudgeSell(ProfileVerdict v) => JudgeSell(v, false);
+
+    /// <summary>
+    /// <paramref name="isSalvageBag"/>: salvage is farmed for pyreals, so a bag is sold unless a Keep /
+    /// Keep # rule could match it: a profile with no rule for it, or only the loot-time Salvage rule
+    /// (which loots the item to be salvaged, not to be kept), no longer holds it back.
+    /// </summary>
+    public static SellDecision JudgeSell(ProfileVerdict v, bool isSalvageBag)
     {
+        if (isSalvageBag && !v.KeepPossible
+            && (v.Rule == null || v.Rule.Action == VTankLootAction.Salvage)
+            && (v.Rule == null || v.Certain))
+            return new SellDecision(true, v.RuleName, string.Empty);
         if (v.Rule == null) return new SellDecision(false, string.Empty, "no rule matches");
         if (v.Rule.Action != VTankLootAction.Sell)
             return new SellDecision(false, v.RuleName, $"first rule is {v.Rule.Action}");

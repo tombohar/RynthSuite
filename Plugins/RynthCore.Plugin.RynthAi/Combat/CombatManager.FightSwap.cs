@@ -157,6 +157,12 @@ public partial class CombatManager
         bool wasFight = _handsSwapForFight;
         if (IsWandObject(mainObj))
         {
+            // The debuff wand's own hands swap (CombatManager.DebuffSwap.cs) goes on. It starts from a
+            // melee weapon or launcher (no caster to come from) or is the debuff wand's own; a swap from
+            // one caster to another (WandSwapRules) is the next check's.
+            if (_handsSwapForFight && _rearmSwap.Wants.Count == 1 && _rearmSwap.Wants[0].Id == mainId
+                && (_handsSwapFrom == 0 || (_debuffWandFor != 0 && mainId == _debuffWandId)))
+                return true;
             // The fight's own swap to a caster (from another one, WandSwapRules): it goes on for that
             // caster, and a step on its way lands before anything else is decided. Once combat's own
             // read has the caster in hand (the swap's read of the hands can lag), the swap is over and
@@ -220,6 +226,7 @@ public partial class CombatManager
         if (!counted) return;
         int main = _rearmWants.Count > 0 ? _rearmWants[0].Id : 0;
         if (main == 0) return;
+        NoteDebuffHandsSwapFailed(main);   // the debuff wand's: give up on this target, back to the weapon
         _fightSwapFallbackFor = main;
         _fightSwapFallbackUntil = now.AddSeconds(FightSwapFallbackSec);
         _host.Log($"[EquipDiag] weapons for the fight: the client's own swap for 0x{(uint)main:X8} '{WeaponName(main)}' for {FightSwapFallbackSec:0} s");

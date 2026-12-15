@@ -172,12 +172,18 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
     /// <summary>The side lines leave out this much at each end, where the body stands (a character against a wall after a fight).</summary>
     internal const double InSightEndSkip = 0.5;
 
+    /// <summary>Eye height (metres over the floor) of the sight line that mustn't pass through a floor.</summary>
+    internal const double InSightEye = 1.2;
+
     /// <summary>
     /// The straight walk from the character at (pNs, pEw), height pz (world), to <paramref name="target"/> on the dungeon
     /// map: no wall reaching knee to head height across it (DungeonGeometry.SightClear) on its middle line and on a line
-    /// <see cref="InSightSide"/> to either side, and on the floor all the way through nothing placed
+    /// <see cref="InSightSide"/> to either side, no floor across the sight line between them at <see cref="InSightEye"/>
+    /// (DungeonGeometry.LineCrossesFloor), and on the floor all the way through nothing placed
     /// (DungeonPathfinder.StraightWalkClear). A route waypoint's Z of 0 (not recorded) is taken at the character's height.
     /// Null when the character isn't on the map's floor (the map can't say).
+    /// The floor test came 2026-12-12 (Thread 0x039B): the walk follows the floor it starts on, so a waypoint 0.9 m off
+    /// and 18 m below the walkway, on the floor under it, read as a clear walk along the walkway.
     /// </summary>
     internal static bool? WalkInSightOn(DungeonGeometry geo, double pNs, double pEw, double pz, NavPoint target)
     {
@@ -188,6 +194,7 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
         if (!geo.TryFloorHeight(tx, ty, tz, 3.0, out double th)) th = tz;
 
         double dx = tx - px, dy = ty - py, len = Math.Sqrt(dx * dx + dy * dy);
+        if (geo.LineCrossesFloor(px, py, ph + InSightEye, tx, ty, th + InSightEye)) return false;
         if (len < 0.5) return true;
         if (!geo.SightClear(px, py, ph, tx, ty, th)) return false;
         if (len > 2 * InSightEndSkip + 0.1)

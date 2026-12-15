@@ -68,6 +68,8 @@
          the Guide tab; the guide's format is shared with whoever writes one. -->
     <Compile Include="..\Shared\RynthServerQuestGuideApi.cs" Link="Shared\RynthServerQuestGuideApi.cs" />
     <Compile Include="..\Shared\QuestGuideData.cs" Link="Shared\QuestGuideData.cs" />
+    <!-- The Guide tab's quest runs (2026-12-02): RynthQuest runs them; the broker messages, the same file there. -->
+    <Compile Include="..\Shared\QuestRunMessages.cs" Link="Shared\QuestRunMessages.cs" />
     <Compile Include="..\Shared\ServerQuestGuideClient.cs" Link="Shared\ServerQuestGuideClient.cs" />
     <!-- The MediaWiki quest page reader (the AC Community Wiki feed's; a server plugin may link it for its own wiki). -->
     <Compile Include="..\Shared\QuestWikiText.cs" Link="Shared\QuestWikiText.cs" />

@@ -28,7 +28,7 @@ internal static class RynthClock
     /// <summary>
     /// Host tests only (null in the plugin): a simulated clock, so a whole fight (a weapon swap, the
     /// casts, the swap back) runs in simulated seconds with every interval and timeout as in play
-    /// (MissileAmmoSwapTests). Set and restored around one test.
+    /// (2026-11-03, DebuffSwapTests; MissileAmmoSwapTests). Set and restored around one test.
     /// </summary>
     internal static Func<DateTime>? TestNow;
 }

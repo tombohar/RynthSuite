@@ -366,8 +366,29 @@ internal static partial class DungeonPathfinder
         if (cellPath.Count == 0) return pts;
         var start = WorldPoint(DungeonGeometry.NavToWorld(startEW), DungeonGeometry.NavToWorld(startNS), startZ, false);
         var dest  = WorldPoint(DungeonGeometry.NavToWorld(destEW), DungeonGeometry.NavToWorld(destNS), destZ, false);
-        return EmitSteps(graph, geo, rooms, steps, closed: false, start, cellPath[0], dest, cellPath[cellPath.Count - 1],
-                         DungeonPatrolOptions.Default, out doorways);
+        var laid = EmitSteps(graph, geo, rooms, steps, closed: false, start, cellPath[0], dest, cellPath[cellPath.Count - 1],
+                             DungeonPatrolOptions.Default, out doorways);
+        WalkRoundHolesOf(geo, laid, start, dest);
+        return laid;
+    }
+
+    // A walk to somewhere (the dungeon hunt's, dunnav-to's, dunroute's, a jump walk's stretch, a stuck detour) round the
+    // holes in the floor on its own level (DungeonPathfinder.Holes.cs, 2026-12-12: the hunt went straight over 0x039B's
+    // walkway pits). Its start and destination are walked round too, then left off again (the caller has them), as
+    // WalkRoundObjectsOf does. Not on a building's map: its stairs aren't floor on the map (left as the objects' pass has them).
+    private static void WalkRoundHolesOf(DungeonGeometry geo, List<NavPoint> pts, NavPoint start, NavPoint dest)
+    {
+        if (!HoleWalksEnabled || !HolesEnabled || IsBuildingMap(geo) || geo.FloorCellCount == 0) return;
+        var laid = KindLog != null || PointLog != null ? new HashSet<NavPoint>(pts) : null;
+        var walk = new List<NavPoint>(pts.Count + 2) { start };
+        walk.AddRange(pts);
+        walk.Add(dest);
+        if (WalkRoundHoles(walk, geo, keepLevel: true) == 0) return;
+        pts.Clear();
+        for (int i = 1; i < walk.Count - 1; i++) pts.Add(walk[i]);
+        if (laid != null)
+            foreach (var p in pts)
+                if (!laid.Contains(p)) Tag(p, "hole-round");
     }
 
     // ── Laying points along doorway steps ────────────────────────────────────

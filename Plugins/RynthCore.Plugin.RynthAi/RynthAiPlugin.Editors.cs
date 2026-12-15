@@ -25,6 +25,16 @@ public sealed partial class RynthAiPlugin
     internal const string LootEditorTitle = LootEditorFace.Title, LootEditorSurface = "window:looteditor";
     internal const string NavWindowTitle = NavFace.Title, NavWindowSurface = "window:nav";
     private const long EditorHiddenAfterMs = 1000;
+    private DateTime _lootEditorFailLoggedAt = DateTime.MinValue;
+
+    /// <summary>A call from the Loot Editor threw: logged, at most every 10 s (the editor shows what it can).</summary>
+    internal void NoteLootEditorFailure(Exception ex)
+    {
+        DateTime now = RynthClock.Now;
+        if ((now - _lootEditorFailLoggedAt).TotalSeconds < 10) return;
+        _lootEditorFailLoggedAt = now;
+        Host.Log($"[RynthAi] A Loot Editor call failed: {ex.GetType().Name}: {ex.Message}");
+    }
 
     private sealed class EditorWindow
     {

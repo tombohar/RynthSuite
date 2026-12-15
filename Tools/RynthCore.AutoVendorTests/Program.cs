@@ -197,6 +197,14 @@ internal static class Program
         Check(v4.Rule == keepBuffed && !v4.Certain, "unjudgeable keep rule stops the scan");
         Check(!AutoVendorRules.JudgeSell(v4).Sell, "not sold behind an unjudgeable keep rule");
 
+        // Salvage bags: sold with no rule or only a loot-time Salvage rule, never past a Keep rule.
+        var salvageLoot = Rule("L: Salvage", VTankLootAction.Salvage, null, Cond(1, "Salvage", "1"));
+        var vn = AutoVendorRules.Decide(new List<VTankLootRule>(), JudgeFake(AppraisedSalvage, "Salvage (100)", steel));
+        Check(!AutoVendorRules.JudgeSell(vn).Sell && AutoVendorRules.JudgeSell(vn, true).Sell, "salvage bag with no rule sells");
+        var vl = AutoVendorRules.Decide(new List<VTankLootRule> { salvageLoot }, JudgeFake(AppraisedSalvage, "Salvage (100)", steel));
+        Check(!AutoVendorRules.JudgeSell(vl).Sell && AutoVendorRules.JudgeSell(vl, true).Sell, "salvage bag under a Salvage rule sells");
+        Check(!AutoVendorRules.JudgeSell(v1, true).Sell, "salvage bag still held by a Keep rule");
+
         // A sell rule we can't judge never sells.
         var sellBuffed = Rule("S: Weak weapons", VTankLootAction.Sell, null, Cond(2003, "10", "160"));
         var v5 = AutoVendorRules.Decide(new List<VTankLootRule> { sellBuffed }, JudgeFake(AppraisedSalvage, "Sword", steel));

@@ -82,6 +82,11 @@ public sealed class LegacyUiSettings
         }
     }
     /// <summary>
+    /// Boost Nav Priority's camp spot (RynthAiPlugin.UpdateBoostNavCampSpot, every tick): a looping route
+    /// that is one spot is loaded and the character stands on it, so Boost Nav lets it fight there.
+    /// </summary>
+    [JsonIgnore] public bool BoostNavAtCampSpot;
+    /// <summary>
     /// RynthSort's auto-sort is on (read from RynthSort every couple of seconds): Auto Cram stands down and
     /// its checkboxes are greyed out, as the two fought over the packs (owner, 2026-11-03). Never saved.
     /// </summary>
@@ -131,6 +136,10 @@ public sealed class LegacyUiSettings
     public bool  NavRecoveryEnabled = true;
     public float NavOffTrackYards = 170f;        // off track beyond this (never below 160: metas pull the bot up to ~159 yd away)
     public int   NavMaxDetourAttempts = 3;       // detours per waypoint before falling back to the escape ladder alone
+    // Use When Passing (Settings > Navigation; NavUseWhenPassing.cs, 2026-12-09): while a route runs, a listed
+    // object within reach is used once (Crystalline crystals, levers), the route waits up to 4 s, then goes on.
+    public string NavUseNames = string.Empty;    // comma-separated whole object names, any case; empty = off
+    public float NavUseReachYards = NavUseWhenPassing.ReachYardsDefault;   // how close an object must be (yd)
     // Dungeon patrol (/ra dunnav-patrol, Settings > Navigation > Dungeon Patrol; DungeonPatrolOptions).
     // The defaults are the patrol as it was before these settings (2026-10-12). A running patrol
     // is rebuilt when one changes (RynthAiCommands.TickDunPatrolReroute).
@@ -140,6 +149,13 @@ public sealed class LegacyUiSettings
     public float DunPatrolWallDistance = 1.0f;   // metres every patrol point keeps from walls where there is room
     public float DunPatrolLookInSize = 10.0f;    // rooms this big (m) the patrol only skirts get a walk to their middle
     public float DunPatrolSightYd = 20.0f;       // sweep: how far a monster notices you, so how far apart the lanes may be
+    /// <summary>
+    /// Patrol in a dungeon goes where the monsters are (2026-12-11, the owner: "patrol is meant to be a farming system
+    /// for dungeons with respawns"): to the monsters the client knows, a look into the rooms not seen yet, then back to
+    /// where monsters were found as they come due; rooms without monsters are left alone (the dungeon hunt's rounds,
+    /// DungeonHunt.cs). Off: the fixed lap through every doorway (the settings above), as before.
+    /// </summary>
+    public bool  PatrolFollowsMonsters = true;
     // Outdoor hunt (/ra hunt, Settings > Navigation > Outdoor Hunt; OutdoorHunt, 2026-10-23): walk from monster to
     // monster around obstacles on RynthNav's map, into buildings through their doors (2026-10-25).
     // Hunt Range 192 by default since 2026-10-25: the radar's default range, so the hunt covers the radar.
@@ -148,8 +164,20 @@ public sealed class LegacyUiSettings
     // What the next monster is chosen by (2026-11-08, OutdoorHunt.PickMode): 0 the nearest (the hunt as
     // it was), 1 the biggest pack, 2 the pack worth the most experience (learned XP per kill).
     public int OutdoorHuntPick = 0;
+    // Camp (/ra camp, the dashboard's Camp key and its window; RynthAiPlugin.Camp.cs): hold one spot
+    // in a dungeon. Camp itself is off at every login; these are its settings.
+    public float CampEmptyRadiusYd = 20.0f;      // another player this close to a spot takes it
+    public float CampFightRadiusYd = 25.0f;      // holding: monsters farther than this from the spot are left alone (0 = Monster Range only)
+    public float CampLootReachYd = 6.0f;         // holding: only corpses this close to the spot are looted
+    public bool  CampFellowsCount = true;        // fellowship members count as other players for a spot (off: they share it)
     /// <summary>With nothing in range, walk round the parts of Hunt Radius not looked at lately (2026-12-01; on by default).</summary>
     public bool OutdoorHuntRoam = true;
+    /// <summary>
+    /// Monster location tracker (2026-12-11, CreatureData\MobLocationStore): note where each monster is
+    /// first seen, per server, for the World Map's Mobs layer, the Atlas's Mob places and /ra mobwhere.
+    /// Off by default. Settings > Navigation > Monster Locations; /ra mobwhere track on|off.
+    /// </summary>
+    public bool TrackMobLocations = false;
     // On: macro start, loading a Circular or Linear route, and nav taking over again after a
     // pause that moved the character (combat, looting, buffing, doors) all head for the closest
     // waypoint on the route. Off: a pause carries on to the waypoint it was heading for, a macro
@@ -211,6 +239,9 @@ public sealed class LegacyUiSettings
     // Salvage (and combine bags) by sending the 0x027D salvage request straight to the server, no
     // salvage panel on screen (engine API v82 SalvageDirect; default on, the panel when unsupported).
     public bool SalvageWithoutPanel = true;
+    // With no UST carried, an item only a Salvage rule wants is still taken and kept in the pack (a character that
+    // loots and leaves the salvaging to another; R-20261210-161434-5396). Off: it is left on the corpse, as before.
+    public bool LootSalvageWithoutUst = false;
 
     public bool ShowTargetStaminaMana;
 
@@ -256,13 +287,6 @@ public sealed class LegacyUiSettings
     /// ruined a new character's gear). Unticked, RynthAi closes the chest when it has taken something.
     /// </summary>
     public bool LootChestsMacroOffLeaveOpen = true;
-    /// <summary>
-    /// Loot Nearby Chests (2026-11-14, off by default): while the macro runs with Looting on and no
-    /// fight, a chest within loot range is walked to, opened and looted by the loot profile, then
-    /// left alone until it resets. A locked one: a carried key that fits, else a lockpick when the
-    /// Lockpick skill is good enough, else skipped for 10 minutes. NearbyChestLooter.cs.
-    /// </summary>
-    public bool LootNearbyChests = false;
     /// <summary>
     /// Item Tool > Chest re-lock wait (s) (2026-11-05): the chest looter's next key goes on the chest
     /// this long after it was opened (sooner when the client sees it re-lock). 125 s covers ACE's
@@ -360,14 +384,20 @@ public sealed class LegacyUiSettings
     // Emergency heal: at or under this health %, a healing kit (out of Magic mode, ahead of Heal
     // At's chain) and, while a cast is pending, a kit or potion. 0 = off.
     public int EmergencyHealAt = 30;
+    // On/off switches for the two lines below (2026-12-13): off keeps the % but the line never fires, so
+    // turning it back on restores the old threshold. The code reads EmergencyHealLine / StaminaToHealthLine.
+    public bool EmergencyHealOn = true;
+    public bool StaminaToHealthOn = true;
+    [JsonIgnore] public int EmergencyHealLine => EmergencyHealOn ? EmergencyHealAt : 0;
+    [JsonIgnore] public int StaminaToHealthLine => StaminaToHealthOn ? StaminaToHealthAt : 0;
     // Stamina to Health Self: cast at or under this health % ahead of Heal At's chain, when
     // stamina is over StaminaToHealthMinStamina %. 0 = never cast it. Both default to the
     // values that were hard-wired to Emergency Heal At before (30 / 20).
     public int StaminaToHealthAt = 30;
     public int StaminaToHealthMinStamina = 20;
     public bool StopMacroOnDeath = false;
-    // Leave Game On Death (2026-12-02, R-20261202-160920-52c7; a RynthAi setting with two choices, log out or
-    // exit the game): after a death while the macro ran, once respawned
+    // Leave Game On Death (2026-12-02, R-20261202-160920-52c7; the owner: "make it a setting with rynthai",
+    // then "two: log out on death or exit game on death"): after a death while the macro ran, once respawned
     // and settled, the macro stops and 1 = the client logs out (/logout), 2 = the game closes (/rc quit).
     // 0 = off (the default). Before Recall On Death and the corpse trip, which it skips.
     public int LeaveGameOnDeath = 0;
@@ -401,6 +431,14 @@ public sealed class LegacyUiSettings
     public int HealOthersAt = 50;
     public int RestamOthersAt = 10;
     public int InfuseOthersAt = 10;
+    // Heal Others (2026-12-14, BuffManager.HealOthers.cs): the three lines above act on fellowship
+    // members only with this on. Off by default: the lines (VTank's Recharge Helper) were in profiles
+    // and metas long before anything used them.
+    public bool HealOthersOn = false;
+    // A member further than this (meters), or out of sight, is left alone.
+    public int HealOthersRange = 30;
+    // Infuse Mana Other gives away a quarter of your mana: only while yours is over this %.
+    public int InfuseOthersMinOwnMana = 50;
 
     public int MonsterRange = 50;
     // Disengage distance for an already-locked target (hysteresis deadband).
@@ -426,25 +464,20 @@ public sealed class LegacyUiSettings
     // another monster / deselects. The automatic form of /ra targetlock (CombatManager.SelectedTarget.cs).
     // Off by default; a profile saved before this setting loads it as off.
     public bool FightSelectedTarget;
+    // Shooters first (2026-12-05, CombatManager.Shooters.cs): among the monsters of the top Priority, the ones
+    // holding a missile weapon (bow, crossbow, atlatl, thrown weapons) are picked first. Off by default; a script
+    // can turn it on where it is wanted (DreamWeave Threads, say). A profile saved before this setting loads it as off.
+    public bool ShootersFirst;
+    internal const string ShootersFirstTip =
+        "On: a monster holding a missile weapon (bow, crossbow, atlatl or thrown weapons) is picked before the\n" +
+        "others of the same Priority; the Targeting rule ranks them. A higher Priority still comes first.\n" +
+        "With Target Lock on, the target is kept until it dies or leaves Monster Range, and a shooter is next.";
     internal const string FightSelectedTargetTip =
         "On: in a fight, a monster YOU select (click it, or pick it on the radar or in a Selection window)\n" +
         "is fought first, ahead of Targeting and Priority, until it dies, can't be reached, or you select\n" +
         "another monster or deselect. The bot's own selections never count. Ignored (Priority 0) and\n" +
         "never-attack monsters are not followed (/ra targetlock still forces them). Out to Disengage Range.\n" +
         "/ra fightselected [on|off]";
-    // Melee through walls (2026-11-15, on by default, the meta option meleethroughwalls): melee within
-    // 4 m (CombatManager.MeleeIgnoresLosWithin) ignores a blocked line of sight, except across a
-    // building's wall (one side in its rooms, the other outside). Off: a blocked monster is never a
-    // melee target for being close; it is treated like a blocked monster farther off (out of sight,
-    // left to the hunt). A profile saved before this setting loads it as on.
-    public bool MeleeThroughWalls = true;
-    internal const string MeleeThroughWallsTip =
-        "On: melee reaches a monster within 4 m even when the line of sight test says a wall is in the way\n" +
-        "(a corner, a pillar, a thin dungeon wall: melee lands where the test is too strict). Not across a\n" +
-        "building's wall: one of you inside its rooms and the other outside is left to the hunt, which walks\n" +
-        "in through a door.\n" +
-        "Off: a monster behind a wall is never a melee target for being close; it is treated like any monster\n" +
-        "out of sight. On by default. /ra meleewalls [on|off]";
     // Debuff every monster in range before attacking (2026-11-22, off by default, the meta option
     // debuffallbeforeattacking, /ra debuffall): with several monsters in Monster Range, each one's own
     // debuffs (its Monsters rule) go on all of them, nearest first, before any attack, and the pet
@@ -453,6 +486,16 @@ public sealed class LegacyUiSettings
     public bool DebuffAllBeforeAttacking;
     internal const string DebuffAllBeforeAttackingTip =
         "Casts each monster's Monsters-rule debuffs on every monster in range, nearest first, before attacking any (/ra debuffall).";
+    // Buff with the best melee-defense wand (2026-11-29, off by default, /ra buffwanddefense): the wand buffing
+    // pulls out is the carried, wieldable, listed caster with the highest melee
+    // defense bonus (PropertyFloat 29), then the usual order (no wield requirement first, then the Items
+    // list). A caster already in hand is still used as it is. WandRanking.
+    public bool BuffWandPrefersDefense;
+    internal const string BuffWandPrefersDefenseTip =
+        "When buffing has to take a wand out, use the listed caster with the highest melee defense bonus\n" +
+        "(among those set to Buffs in Items, Use for, if any are carried)\n" +
+        "(the defense you keep while buffing or debuffing with it), then the usual order. A caster already\n" +
+        "in hand is used as it is. Off: the first listed caster. /ra buffwanddefense [on|off]";
     public int RingRange = 5;
     // Obsolete since 2026-10-20 (unused here, kept so profiles still load and carry it): the Empyrean
     // Handler lethal-ring evade is Infinite Leaftide's and lives in RynthILT now (its ILT settings,
@@ -520,6 +563,13 @@ public sealed class LegacyUiSettings
     public float OpenDoorRange = 5.0f;
     /// <summary>Open Doors opens only a closed door on the path of travel (the route's next legs, or straight ahead when not on a route), not every door within OpenDoorRange.</summary>
     public bool OpenDoorsOnPathOnly;
+    /// <summary>
+    /// Attack Through Doors (2026-12-11, the owner: "If it's on and the character hasn't moved or attacked in 3 seconds
+    /// (running into the door) it opens it and continues"): in a fight, 3 s on one spot with no swing landing and a
+    /// closed door within reach on the target's side: the door is opened (RynthAiPlugin.AttackThroughDoors.cs),
+    /// whatever Open Doors says. On by default.
+    /// </summary>
+    public bool AttackThroughDoors = true;
     public bool AutoUnlockDoors;
     public int LootOwnership;
     /// <summary>
@@ -556,14 +606,6 @@ public sealed class LegacyUiSettings
     /// <see cref="LootByNameRadius"/> is used (a container opens, an item is picked up) while botting.</summary>
     public string LootByNames = string.Empty;
     public float LootByNameRadius = 30f;
-    /// <summary>Loot chat lines (Settings > General > Chat Messages, 2026-12-09, a request to turn
-    /// them off). ChatLootRule: the "[RynthAi] Pyreal: [Keep] Pyreal" line, which loot rule an item
-    /// you select or an item in a container you open matches (/ra lootcheck still answers when typed).
-    /// ChatLootPickups: the "[RynthAi] Looted [Keep] Pyreal" line per pickup; off, it goes to the log
-    /// and the meta engine (MetaManager.HandleChat), not chat. Both on by default, as before. The
-    /// same names as the Chat Messages switches (feature/chat-toggles).</summary>
-    public bool ChatLootRule = true;
-    public bool ChatLootPickups = true;
     public bool PeaceModeWhenIdle = true;
     /// <summary>After a heal, restam or remana spell with no monster to fight, put the last fight's
     /// weapons (main hand and off hand) back on instead of waiting for the next target.</summary>
@@ -683,6 +725,29 @@ public sealed class LegacyUiSettings
         _disabledBuffs = next;
     }
     /// <summary>
+    /// Extra Buff Spells (2026-12-12, the Classic look's Buffs tab): spells buffing casts on top of
+    /// the list in use (the built-in list or the chosen buff profile), each as the best level of its
+    /// family the character knows (BuffManager.ExtraBuffs.cs). Spell ids from the spell table; one
+    /// already in the list, or a heal or dispel, is left out. Replaced, not edited in place.
+    /// </summary>
+    public List<int> ExtraBuffSpellIds
+    {
+        get => _extraBuffSpellIds;
+        set => _extraBuffSpellIds = value ?? new List<int>();
+    }
+    private List<int> _extraBuffSpellIds = new();
+    /// <summary>
+    /// Blacklisted Buff Families (2026-12-12, the Classic look's Buffs tab): spell families (ACE
+    /// SpellCategory) buffing never casts or waits on, whatever the built-in list, the buff profile
+    /// or Extra Buff Spells name. Empty = none. Replaced, not edited in place.
+    /// </summary>
+    public List<int> BlacklistedBuffFamilies
+    {
+        get => _blacklistedBuffFamilies;
+        set => _blacklistedBuffFamilies = value ?? new List<int>();
+    }
+    private List<int> _blacklistedBuffFamilies = new();
+    /// <summary>
     /// Cast the armor spells (Impenetrability and the Banes still ticked above) on the shield
     /// listed in the Items list too, after the armor, on the armor's timers (BuffManager.Shield.cs).
     /// The self-cast never reaches it: ACE won't wield the wand beside a shield, so buffing puts
@@ -752,7 +817,17 @@ public sealed class LegacyUiSettings
     /// </summary>
     public List<string> MonsterNameBlacklist { get; set; } = new();
 
+    /// <summary>
+    /// Minimum gap (ms) between two give sends; 0 = the next give goes as soon as the server has
+    /// answered the last one (one give in flight, as UtilityBelt's giver). The default was 150
+    /// until 2026-10-12; <see cref="MigrateGiveQueueIntervalMs"/> reads that old saved default as 0.
+    /// </summary>
     public int GiveQueueIntervalMs = 0;
+
+    /// <summary>A saved GiveQueueIntervalMs: the old default (150, which held every give to at least
+    /// 150 ms however fast the server answered) and nonsense values become 0; a tuned value is kept.</summary>
+    public static int MigrateGiveQueueIntervalMs(int saved)
+        => saved > 0 && saved != 150 ? Math.Min(saved, 2000) : 0;
 
     /// <summary>
     /// Obsolete since 2026-10-20 (kept so profiles still load and carry it): the item augmentation
@@ -896,6 +971,13 @@ public sealed class LegacyUiSettings
     /// element only when no weapon of that element exists. Off by default: a slayer always first.
     /// </summary>
     public bool SlayerMatchesElement;
+    /// <summary>A caster tries each element on a monster with no known weakness, then casts the one
+    /// that did most (CombatManager.Probe.cs).</summary>
+    public bool TryElementsOnUnknown = true;
+    internal const string TryElementsOnUnknownTip =
+        "War and void casters, Damage Type Auto: a monster with no appraisal or server weakness is\n" +
+        "attacked with each element until each has two hits to compare. Not with a wand that has\n" +
+        "its own element, under a rule that casts a vulnerability, or in melee or missile.";
     public int MeleeAttackHeight = 1;
     public int MissileAttackHeight = 1;
     /// <summary>
@@ -1010,6 +1092,21 @@ public sealed class LegacyUiSettings
     public int AutoVendorTries = 4;
     /// <summary>Milliseconds between /ub vendor open attempts.</summary>
     public int AutoVendorTriesTime = 5000;
+
+    // ── Chat messages (Settings > General > Chat Messages) ───────────────────
+    // Routine lines a player can turn off. Warnings, errors and replies to
+    // commands always show. All on by default: metas read some of these.
+    /// <summary>"Looted [...]" pickups.</summary>
+    public bool ChatLootPickups = true;
+    /// <summary>Why loot was or wasn't taken: "Loot rule:", "Nothing on ...", Keep #, mana stones.</summary>
+    public bool ChatLootDetails = true;
+    /// <summary>"Pyreal: [Keep] Pyreal": which loot rule an item you select or an item in a container you
+    /// open matches (2026-12-09). /ra lootcheck typed still answers.</summary>
+    public bool ChatLootRule = true;
+    /// <summary>"Casting: ..." and debuff recasts.</summary>
+    public bool ChatCasting = true;
+    /// <summary>Progress notes: automatic rebuffs, login lines, ammo crafting, vendor and trade steps, meta routes.</summary>
+    public bool ChatStatus = true;
 
     // ── AutoTrade (UtilityBelt AutoTrade; /ub autotrade, /ra autotrade) ────────
     /// <summary>Fill the trade window from a loot profile when a trade opens (UB default: off).</summary>
@@ -1299,6 +1396,68 @@ public sealed class MonsterRule
     /// <summary>Combat pull-away for this rule: one of KiteModes.All. "Default" = the DEFAULT
     /// line's choice (on the DEFAULT line: Off). Rules saved before 2026-10-16 load as Default.</summary>
     public string Kite { get; set; } = "Default";
+
+    /// <summary>The names of the fields this rule sets (MonsterRuleFields); null = every one, as in
+    /// files from before 2026-12-05. A field it doesn't set comes from the next rule that covers the
+    /// monster, else the DEFAULT row. The DEFAULT row sets every field.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Set { get; set; }
+
+    /// <summary>On the DEFAULT row: the list's version (MonsterRuleFields.Schema once its rules say
+    /// which fields they set; 0 before).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int RulesSchema { get; set; }
+
+    // The Damage tab's picks (MonsterPicks) sit beside the rule's own fields. A pick is for the one
+    // monster named exactly like the rule, on a rule with no match expression: it is never inherited,
+    // is not named in "Set", and never changes WeaponId. On the DEFAULT row, WeaponPick is the
+    // Damage tab's default weapon. Each is left out while unset; in a list sent to the plugin, a
+    // field left out means "unchanged" and 0 or "" clears it.
+
+    /// <summary>The weapon picked in the Damage tab (0 = none). Used only while the Items list has it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WeaponPick { get; set; }
+
+    /// <summary>WeaponPick's full name and element, and the id they were read from (RuleWeaponNames):
+    /// when that item is gone, a listed weapon of the same name and element stands in.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WeaponPickName { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WeaponPickElement { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WeaponPickNameId { get; set; }
+
+    /// <summary>The off-hand item picked in the Damage tab (0 = none).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? OffhandPick { get; set; }
+
+    /// <summary>The pet picked in the Damage tab: "E:&lt;element&gt;" or "I:&lt;essence id&gt;" ("" = none).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PetPick { get; set; }
+
+    /// <summary>The rule was made to hold picks and has set nothing since: it covers no monster and
+    /// goes with its last pick. Left out on every rule the player has, one that sets nothing included.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PicksOnly { get; set; }
+
+    /// <summary>WeaponId's full name and element, and the id they were read from (RuleWeaponNames):
+    /// when that item is gone, a carried weapon of the same name and element stands in.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WeaponName { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WeaponElement { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WeaponNameId { get; set; }
+
+    // What the fields it doesn't set were last written with; a value changed from this is the player's.
+    internal MonsterRule? Inherited;
+    // On a resolved rule (MonsterRuleFields.Effective): the covering rule, and each field's source.
+    internal MonsterRule? Primary;
+    internal MonsterRule?[]? Origins;
 }
 
 public sealed class BuffRule
@@ -1343,6 +1502,18 @@ public sealed class ItemRule
     [JsonPropertyName("noBuff")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? NoBuff { get; set; }
+
+    /// <summary>
+    /// "Use for" of a listed caster (2026-11-29, the Items window's picker, /ra itemuse): "Buffs" = the
+    /// wand buffing (and spell heals) takes out first, "Debuffs" = the wand of "Swap to a wand for debuffs"
+    /// first; each is used for the other only when no caster for that use and no Any caster can be.
+    /// Null (no field) = Any, both uses in the old order: every profile from before it, and Any is saved
+    /// that way. An older build ignores the field (and drops it on its next save). Attacks never read it.
+    /// On the Items bridge it is also the face's cue: sent ("Any" included) for caster rows only
+    /// (WeaponList.ForDisplay), applied back by WeaponList.MergeEdited (absent = unchanged). WandRanking.UseOf.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UseFor { get; set; }
 
     /// <summary>True when buffing leaves this item alone (<see cref="KeepBuffed"/> off; shields only).</summary>
     public bool ExcludedFromBuffing() => !KeepBuffed;
@@ -1581,12 +1752,11 @@ public sealed class SettingsBridgePayload
     public float? OutdoorHuntRange { get; set; }
     public float? OutdoorHuntRadius { get; set; }
     public int? OutdoorHuntPick { get; set; }   // 0 Nearest, 1 Biggest pack, 2 Most XP (2026-11-08)
+    // Monster location tracker (2026-12-11). Nullable: an engine that predates it doesn't send it.
+    public bool? TrackMobLocations { get; set; }
     // Loot by name. Nullable: an engine that predates them doesn't send them.
     public string? LootByNames { get; set; }
     public float? LootByNameRadius { get; set; }
-    // Loot chat lines: absent (an older engine) = unchanged.
-    public bool? ChatLootRule { get; set; }
-    public bool? ChatLootPickups { get; set; }
     // Absent from an older engine's payload: must not read as off.
     public bool YieldToVTank { get; set; } = true;
     public bool EnableRaycasting { get; set; } = true;   // on unless the player turns it off (2026-11-05)
@@ -1617,6 +1787,8 @@ public sealed class SettingsBridgePayload
     public int KitMinSuccessPct { get; set; } = 70;
     public int StaminaKitMinSuccessPct { get; set; } = 70;   // an engine that doesn't know it keeps 70
     public int EmergencyHealAt { get; set; } = 30;
+    public bool? EmergencyHealOn { get; set; }      // absent = unchanged (an engine that doesn't know it)
+    public bool? StaminaToHealthOn { get; set; }
     public int StaminaToHealthAt { get; set; } = 30;
     public int StaminaToHealthMinStamina { get; set; } = 20;
     public bool StopMacroOnDeath { get; set; }
@@ -1641,6 +1813,9 @@ public sealed class SettingsBridgePayload
     public int HealOthersAt { get; set; }
     public int RestamOthersAt { get; set; }
     public int InfuseOthersAt { get; set; }
+    public bool? HealOthersOn { get; set; }            // absent = unchanged (an engine that doesn't know it)
+    public int? HealOthersRange { get; set; }
+    public int? InfuseOthersMinOwnMana { get; set; }
 
     // Melee Combat
     public bool UseRecklessness { get; set; }
@@ -1673,6 +1848,7 @@ public sealed class SettingsBridgePayload
     public int? WeaponSwapSettleMs { get; set; }
     public int? WeaponSwapMinHealthPct { get; set; }
     public int? WeaponSwapMinGainPct { get; set; }
+    public bool? TryElementsOnUnknown { get; set; }   // absent = unchanged
     // Slayer Must Match Element (2026-12-08). Absent = unchanged.
     public bool? SlayerMatchesElement { get; set; }
 
@@ -1711,8 +1887,8 @@ public sealed class SettingsBridgePayload
     public int? TargetSelection { get; set; }
     public bool? TargetLock { get; set; }
     public bool? FightSelectedTarget { get; set; }
-    public bool? MeleeThroughWalls { get; set; }            // Melee through walls; absent (an engine without the row) = unchanged
     public bool? DebuffAllBeforeAttacking { get; set; }     // Debuff every monster in range before attacking; absent = unchanged
+    public bool? BuffWandPrefersDefense { get; set; }       // Buff with the best melee-defense wand; absent = unchanged
     public int RingRange { get; set; }
     public int ApproachRange { get; set; }
     public double CorpseApproachRangeMax { get; set; }
@@ -1743,7 +1919,12 @@ public sealed class SettingsBridgePayload
     public bool OpenDoors { get; set; }
     public float OpenDoorRange { get; set; }
     public bool? OpenDoorsOnPathOnly { get; set; }   // absent (an older profile or plugin) = unchanged
+    public bool? PatrolFollowsMonsters { get; set; } // absent (an older profile) = unchanged (on)
+    public bool? AttackThroughDoors { get; set; }    // absent (an older profile) = unchanged (on)
     public bool AutoUnlockDoors { get; set; }
+    // Use When Passing (NavUseWhenPassing.cs): absent (an older engine) = unchanged.
+    public string? NavUseNames { get; set; }
+    public float? NavUseReachYards { get; set; }
     public int MovementMode { get; set; }
     public float NavStopTurnAngle { get; set; }
     public float NavResumeTurnAngle { get; set; }
@@ -1780,6 +1961,10 @@ public sealed class SettingsBridgePayload
     // them). Null (absent) leaves them alone, as DisabledBuffs.
     public List<string>? BlockedBuffItems { get; set; }
     public List<CustomBuffItem>? CustomBuffItems { get; set; }
+    // Extra Buff Spells and Blacklisted Buff Families (2026-12-12, the Classic Buffs tab). Null
+    // (absent: an engine that predates them) leaves them alone, as DisabledBuffs.
+    public List<int>? ExtraBuffSpellIds { get; set; }
+    public List<int>? BlacklistedBuffFamilies { get; set; }
     public int BuffMinSkillLevelTier1 { get; set; }
     public int BuffMinSkillLevelTier2 { get; set; }
     public int BuffMinSkillLevelTier3 { get; set; }
@@ -1802,7 +1987,6 @@ public sealed class SettingsBridgePayload
     public bool LootJumpEnabled { get; set; }
     public bool LootChestsMacroOff { get; set; } = true;   // an engine that doesn't know it leaves it on
     public bool LootChestsMacroOffLeaveOpen { get; set; } = true;   // an engine that doesn't know it leaves it open
-    public bool? LootNearbyChests { get; set; }             // Loot Nearby Chests; absent (an engine without the row) = unchanged
     public int? ChestRelockWaitSec { get; set; }           // Item Tool's re-lock wait; absent (the engine has no row for it) = unchanged
     public int LootJumpHeight { get; set; }
     public int LootOwnership { get; set; }
@@ -1822,6 +2006,7 @@ public sealed class SettingsBridgePayload
     public bool EnableCombineSalvage { get; set; }
     public bool CombineBagsDuringSalvage { get; set; }
     public bool? SalvageWithoutPanel { get; set; }   // absent from an older engine: unchanged
+    public bool? LootSalvageWithoutUst { get; set; } // absent from an older engine: unchanged
     public int LootInterItemDelayMs { get; set; }
     public int LootContentSettleMs { get; set; }
     public int LootEmptyCorpseMs { get; set; }
@@ -1848,6 +2033,12 @@ public sealed class SettingsBridgePayload
     public bool? AutoVendorOnlyFromMainPack { get; set; }
     public int? AutoVendorTries { get; set; }
     public int? AutoVendorTriesTime { get; set; }
+    // Chat messages. Nullable for the same reason.
+    public bool? ChatLootPickups { get; set; }
+    public bool? ChatLootDetails { get; set; }
+    public bool? ChatLootRule { get; set; }
+    public bool? ChatCasting { get; set; }
+    public bool? ChatStatus { get; set; }
     // The off hand (only when the sender includes them; today's engine Settings face doesn't).
     public string? OffhandDefault { get; set; }
     public bool? PreferDualWield { get; set; }

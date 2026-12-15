@@ -32,6 +32,7 @@ internal static class HuntBuildingTests
         r.Add("hunt buildings: a door whose step out isn't on the ground is never used; a building it doesn't know is left alone", DoorOffTheGround);
         r.Add("building map: a hand-built house: its door faces out, a window and a slit are no doors, a shared opening joins two buildings", HandBuiltHouse);
         r.Add("building map: a portal inside: walks bend round it, one to a monster in its circle stops at its edge, a door it stands at isn't offered", PortalInside);
+        r.Add("building map (real dats, 12-05): Thread 7D64#0's window bays are no way through: no walk over a sill to the rooms behind them, the doors and floors as before", WindowBays7D64);
         r.Add("building map (real dats): Holtburg A9B4/A9B3: doors found, each step out off every floor and each step in on one, a walk from a door to every room", RealHoltburg);
         r.Add("building map (real dats): DF61 (a test hunt's): openings shared by two cell groups joined, doors onto the wall tops left out, walks through", RealDf61);
         r.Add("building map (real dats, 2026-11-17 Thread BA17#4): the walk out to the door is the short one by doorways, and no leg of it crosses a wall", RealBa17);
@@ -513,9 +514,27 @@ internal static class HuntBuildingTests
         return bestArea > 0.5;
     }
 
+    /// <summary>Rooms with a floor left out of the last CheckDoorsAndWalks as behind windows.</summary>
+    private static int BehindWindows;
+
+    /// <summary>The cells reached from <paramref name="start"/> over the cell graph without climbing a sill (BuildingMap.ClimbsSill).</summary>
+    private static HashSet<uint> OnFoot(BuildingMap.Block blk, uint start)
+    {
+        var seen = new HashSet<uint> { start };
+        var todo = new Queue<uint>(seen);
+        while (todo.Count > 0)
+        {
+            uint c = todo.Dequeue();
+            foreach (uint nb in blk.Graph[c].Neighbors)
+                if (blk.Graph.ContainsKey(nb) && !seen.Contains(nb) && !BuildingMap.ClimbsSill(blk, c, nb)) { seen.Add(nb); todo.Enqueue(nb); }
+        }
+        return seen;
+    }
+
     private static void CheckDoorsAndWalks(GeometryLoader g, BuildingMap.Block blk, string label, out int doors, out int rooms, out int walks)
     {
         doors = rooms = walks = 0;
+        BehindWindows = 0;
         var map = new BuildingMap(null, null);
         map.Add(blk);
         var geo = blk.Geo!;
@@ -532,15 +551,43 @@ internal static class HuntBuildingTests
             }
             if (b.Doors.Count == 0) continue;
             var d0 = b.Doors[0];
+            var onFoot = OnFoot(blk, d0.Cell);
             foreach (uint c in b.Cells)
             {
                 if (!FloorSpot(g, blk, c, out var spot)) continue;
+                // Behind a window (12-05, BuildingMap.ClimbsSill): a bay, or a room whose only ways in are over sills.
+                if (!onFoot.Contains(c)) { BehindWindows++; continue; }
                 rooms++;
                 var p = map.Inside(d0.Cell, d0.Inner, c, spot);
                 if (p.Status == OutdoorHunt.PathStatus.Ok) walks++;
                 else Check.True(false, $"{label} {map.Name(b.Id)}: no walk from door {d0.Cell:X8} to {c:X8} ({p.Status})");
             }
         }
+    }
+
+    /// <summary>DreamWeave Thread 0x7D64 (2026-12-05, "Hunt mode is also still trying to run through windows"): building #0's
+    /// window bay 0107 (its floor, the sill's top, at 13.0) between 0102 (12.0) and 0100 (11.2). The hunt's walk to an Elder
+    /// Shaman in 0101 went 0102 -> 0107 -> 0100 and ran at the sill (22:19:59).</summary>
+    private static void WindowBays7D64()
+    {
+        var g = Dats();
+        if (g == null) { Check.True(true, "no dats on this PC: skipped"); return; }
+        var blk = BuildingMap.Load(0x7D64, g.CellDat!, g.DungeonLOS, x => g.GetDungeonStaticMeshes(x), (x, y) => g.GetTerrainZWorld((float)x, (float)y));
+        const uint L = 0x7D640000;
+        Check.True(BuildingMap.ClimbsSill(blk, L | 0x0102, L | 0x0107), "0102 -> 0107 climbs the bay's 1 m sill");
+        Check.True(BuildingMap.ClimbsSill(blk, L | 0x0100, L | 0x0107), "0100 -> 0107 climbs it from the far side (1.8 m)");
+        Check.False(BuildingMap.ClimbsSill(blk, L | 0x0107, L | 0x0102), "off the sill, down, is a step");
+        Check.False(BuildingMap.ClimbsSill(blk, L | 0x0102, L | 0x0104), "0102 -> 0104 (the way to the front door) is level");
+        Check.False(BuildingMap.ClimbsSill(blk, L | 0x0101, L | 0x0108), "0101 -> 0108, floor to floor, is level");
+        var b = blk.ByCell[L | 0x0102];
+        Check.True(b.Doors.Any(d => d.Cell == (L | 0x0104)), "0104 is still its door");
+        var map = new BuildingMap(null, null);
+        map.Add(blk);
+        var door = b.Doors.First(d => d.Cell == (L | 0x0104));
+        var to0102 = map.Inside(door.Cell, door.Inner, L | 0x0102, new Vec(0x7D * 192.0 + 84.3, 0x64 * 192.0 + 115.75, 12.0));
+        Check.Eq(to0102.Status, OutdoorHunt.PathStatus.Ok, "a walk from the door into 0102, where the 22:19 snag was");
+        var to0101 = map.Inside(door.Cell, door.Inner, L | 0x0101, new Vec(0x7D * 192.0 + 91.75, 0x64 * 192.0 + 106.0, 11.2));
+        Check.True(to0101.Status != OutdoorHunt.PathStatus.Ok, $"no walk to 0101: its rooms are joined to the rest only by window bays ({to0101.Status})");
     }
 
     private static void RealHoltburg()
@@ -557,6 +604,12 @@ internal static class HuntBuildingTests
         Check.True(b4.NotDoors.Count(n => n.Contains("step out is over a floor")) == 2, "A9B4#4: its two upper-storey doors onto the roof below aren't doors: " + string.Join(" | ", b4.NotDoors));
         CheckDoorsAndWalks(g, a9b4, "A9B4", out int doors, out int rooms, out int walks);
         Check.True(doors >= 30 && rooms >= 60 && walks == rooms, $"A9B4: {doors} doors, a walk from a door to all {rooms} rooms with a floor ({walks})");
+        // Behind windows (12-05): window bays (a sill a metre up, the floor down again past it) and A9B4#6's 0141, whose
+        // only openings are such windows. Never many: a step taken for a sill would wall off whole buildings.
+        // 15 since 2026-12-12 (13 before): the bays 015C and 015D, half a metre deep with their floor at the sill's top,
+        // had their doorway into the room behind on the bay's other face (the doorway match took the nearer polygon
+        // of each cell) and were stepped up into from that room; now they are climbed into from neither side.
+        Check.True(BehindWindows <= 15, $"A9B4: {BehindWindows} rooms behind windows (bays, and #6's walled-in 0141)");
         Console.WriteLine($"          A9B4: {a9b4.Graph.Count} cells, {a9b4.Buildings.Count} buildings, {doors} doors ({a9b4.Buildings.Sum(b => b.NotDoors.Count)} openings out that are not), {walks}/{rooms} rooms walked to from a door");
 
         var a9b3 = BuildingMap.Load(0xA9B3, g.CellDat, g.DungeonLOS);

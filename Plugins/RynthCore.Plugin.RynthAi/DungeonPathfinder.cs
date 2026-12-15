@@ -43,8 +43,8 @@ internal sealed class DungeonNavNode
     /// <summary>
     /// The cells seen from this one (cell.dat's visible-cell list, full cell ids; this one not in it), null when
     /// not read (a hand-built graph). Never walking adjacency: it is what the server sends the client from
-    /// (ACE ObjectMaint.GetVisibleObjects: an indoor cell's objects and its visible cells' objects), so an
-    /// object in one of these cells is known to the client (a patrol's remembered portals, PortalShouldBeKnown).
+    /// (ACE ObjectMaint.GetVisibleObjects: an indoor cell's objects and its visible cells' objects), so a
+    /// monster in one of these cells is known to the client (DungeonHunt).
     /// </summary>
     public uint[]? Visible;
 }
@@ -1019,9 +1019,9 @@ internal static partial class DungeonPathfinder
     /// <summary>
     /// The straight walk a-b at a body's height on the dungeon map: on the floor all the way (LegOnFloor, the hole
     /// rule's test, which also stops at a placed object on the floor it follows) and through nothing the cells place
-    /// (ThroughPlaced). A sight line at eye height doesn't say that: one that raises the eye 1.2 m and looks from
+    /// (ThroughPlaced). A sight line at eye height doesn't say that: Camp's raises the eye 1.2 m and looks from
     /// 1.45 m up, so a 1 m altar or a 0.9 m table (0x0190's 0x020002FB) never blocked it, and the line of sight to a
-    /// later waypoint skipped the corners laid round one (2026-11-18). The patrol's first
+    /// later waypoint skipped the corners laid round one (2026-11-18). Camp's hold walk and the patrol's first
     /// waypoint go by it. An end up on something placed is judged from where the leg leaves it; an end the map can't
     /// place clear of what is there leaves the walk to the sight line (true).
     /// </summary>
@@ -1034,7 +1034,7 @@ internal static partial class DungeonPathfinder
     // One end of the walk test. The leg tests measure from the map's floor under a point, so a character standing on a
     // dais, half way up a ramp or on a platform read as inside it, and every leg failed at its first sample: a patrol
     // started from there went for waypoint 0, across the room behind a pillar maybe (the "runs into a wall on login" the
-    // first-waypoint pick is there for) (review of wf/obst-int). An end up
+    // first-waypoint pick is there for), and Camp planned a walk to a spot it could see (review of wf/obst-int). An end up
     // on something placed (DungeonGeometry.OnTopOfPlaced) is moved along the leg to where it leaves what is under it: that
     // stretch is the walk across its top. False, the walk not judged, for an end inside something at its own height too
     // (wedged against it where the footprint is a little big), or a leg that never leaves what it stands on.

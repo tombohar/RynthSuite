@@ -14,8 +14,10 @@ namespace RynthCore.Plugin.RynthLua;
 ///
 /// and the ImGui enums with ImGui.NET 1.91.6.1's names and values: ImGuiWindowFlags, ImGuiCond,
 /// ImGuiCol, ImGuiTreeNodeFlags, ImGuiInputTextFlags, ImGuiSelectableFlags, ImGuiChildFlags,
-/// ImGuiSliderFlags (DragInt / DragFloat)
-/// (the same two-way, case-insensitive tables as the other enum globals).
+/// ImGuiSliderFlags (DragInt / DragFloat); op level 3: ImGuiTableFlags, ImGuiTableColumnFlags,
+/// ImGuiTabBarFlags, ImGuiTabItemFlags, ImGuiStyleVar, ImGuiSortDirection; op level 4: ImGuiPopupFlags,
+/// ImGuiComboFlags; op level 5: ImDrawFlags, ImGuiDragDropFlags, ImGuiButtonFlags (the same two-way,
+/// case-insensitive tables as the other enum globals).
 ///
 /// Every script gets its own tables; the vector metatables live in its Script.Registry.
 /// The helpers (TryVec2, TryVec4, ColorU32, NewVec2) are for the imgui functions.
@@ -39,6 +41,17 @@ internal static class LibraryImGuiValues
         s.Globals["ImGuiSelectableFlags"] = LibraryEnums.Build(s, "ImGuiSelectableFlags", SelectableFlags);
         s.Globals["ImGuiChildFlags"] = LibraryEnums.Build(s, "ImGuiChildFlags", ChildFlags);
         s.Globals["ImGuiSliderFlags"] = LibraryEnums.Build(s, "ImGuiSliderFlags", SliderFlags);
+        s.Globals["ImGuiTableFlags"] = LibraryEnums.Build(s, "ImGuiTableFlags", TableFlags);
+        s.Globals["ImGuiTableColumnFlags"] = LibraryEnums.Build(s, "ImGuiTableColumnFlags", TableColumnFlags);
+        s.Globals["ImGuiTabBarFlags"] = LibraryEnums.Build(s, "ImGuiTabBarFlags", TabBarFlags);
+        s.Globals["ImGuiTabItemFlags"] = LibraryEnums.Build(s, "ImGuiTabItemFlags", TabItemFlags);
+        s.Globals["ImGuiStyleVar"] = LibraryEnums.Build(s, "ImGuiStyleVar", StyleVar);
+        s.Globals["ImGuiSortDirection"] = LibraryEnums.Build(s, "ImGuiSortDirection", SortDirection);
+        s.Globals["ImGuiPopupFlags"] = LibraryEnums.Build(s, "ImGuiPopupFlags", PopupFlags);   // op level 4
+        s.Globals["ImGuiComboFlags"] = LibraryEnums.Build(s, "ImGuiComboFlags", ComboFlags);
+        s.Globals["ImDrawFlags"] = LibraryEnums.Build(s, "ImDrawFlags", DrawFlags);   // op level 5
+        s.Globals["ImGuiDragDropFlags"] = LibraryEnums.Build(s, "ImGuiDragDropFlags", DragDropFlags);
+        s.Globals["ImGuiButtonFlags"] = LibraryEnums.Build(s, "ImGuiButtonFlags", ButtonFlags);
     }
 
     // ── Vectors ─────────────────────────────────────────────────────────
@@ -346,5 +359,99 @@ internal static class LibraryImGuiValues
         ("None", 0), ("Borders", 1), ("AlwaysUseWindowPadding", 2), ("ResizeX", 4), ("ResizeY", 8),
         ("AutoResizeX", 16), ("AutoResizeY", 32), ("AlwaysAutoResize", 64), ("FrameStyle", 128),
         ("NavFlattened", 256),
+    };
+
+    // Op level 3 (2026-11-25). The whole ImGui.NET enums, so ImGui.NET code ports; the engine keeps
+    // only the flags it replays (Docs/RYNTHLUA.md lists them) and PushStyleVar only its whitelist.
+
+    private static readonly (string, int)[] TableFlags =
+    {
+        ("None", 0), ("Resizable", 1), ("Reorderable", 2), ("Hideable", 4), ("Sortable", 8), ("NoSavedSettings", 16),
+        ("ContextMenuInBody", 32), ("RowBg", 64), ("BordersInnerH", 128), ("BordersOuterH", 256), ("BordersH", 384),
+        ("BordersInnerV", 512), ("BordersInner", 640), ("BordersOuterV", 1024), ("BordersOuter", 1280),
+        ("BordersV", 1536), ("Borders", 1920), ("NoBordersInBody", 2048), ("NoBordersInBodyUntilResize", 4096),
+        ("SizingFixedFit", 8192), ("SizingFixedSame", 16384), ("SizingStretchProp", 24576),
+        ("SizingStretchSame", 32768), ("SizingMask", 57344), ("NoHostExtendX", 65536), ("NoHostExtendY", 131072),
+        ("NoKeepColumnsVisible", 262144), ("PreciseWidths", 524288), ("NoClip", 1048576), ("PadOuterX", 2097152),
+        ("NoPadOuterX", 4194304), ("NoPadInnerX", 8388608), ("ScrollX", 16777216), ("ScrollY", 33554432),
+        ("SortMulti", 67108864), ("SortTristate", 134217728), ("HighlightHoveredColumn", 268435456),
+    };
+
+    private static readonly (string, int)[] TableColumnFlags =
+    {
+        ("None", 0), ("Disabled", 1), ("DefaultHide", 2), ("DefaultSort", 4), ("WidthStretch", 8), ("WidthFixed", 16),
+        ("WidthMask", 24), ("NoResize", 32), ("NoReorder", 64), ("NoHide", 128), ("NoClip", 256), ("NoSort", 512),
+        ("NoSortAscending", 1024), ("NoSortDescending", 2048), ("NoHeaderLabel", 4096), ("NoHeaderWidth", 8192),
+        ("PreferSortAscending", 16384), ("PreferSortDescending", 32768), ("IndentEnable", 65536),
+        ("IndentDisable", 131072), ("IndentMask", 196608), ("AngledHeader", 262144), ("IsEnabled", 16777216),
+        ("IsVisible", 33554432), ("IsSorted", 67108864), ("IsHovered", 134217728), ("StatusMask", 251658240),
+        ("NoDirectResize", 1073741824),
+    };
+
+    private static readonly (string, int)[] TabBarFlags =
+    {
+        ("None", 0), ("Reorderable", 1), ("AutoSelectNewTabs", 2), ("TabListPopupButton", 4),
+        ("NoCloseWithMiddleMouseButton", 8), ("NoTabListScrollingButtons", 16), ("NoTooltip", 32),
+        ("DrawSelectedOverline", 64), ("FittingPolicyResizeDown", 128), ("FittingPolicyDefault", 128),
+        ("FittingPolicyScroll", 256), ("FittingPolicyMask", 384),
+    };
+
+    private static readonly (string, int)[] TabItemFlags =
+    {
+        ("None", 0), ("UnsavedDocument", 1), ("SetSelected", 2), ("NoCloseWithMiddleMouseButton", 4), ("NoPushId", 8),
+        ("NoTooltip", 16), ("NoReorder", 32), ("Leading", 64), ("Trailing", 128), ("NoAssumedClosure", 256),
+    };
+
+    private static readonly (string, int)[] StyleVar =
+    {
+        ("Alpha", 0), ("DisabledAlpha", 1), ("WindowPadding", 2), ("WindowRounding", 3), ("WindowBorderSize", 4),
+        ("WindowMinSize", 5), ("WindowTitleAlign", 6), ("ChildRounding", 7), ("ChildBorderSize", 8),
+        ("PopupRounding", 9), ("PopupBorderSize", 10), ("FramePadding", 11), ("FrameRounding", 12),
+        ("FrameBorderSize", 13), ("ItemSpacing", 14), ("ItemInnerSpacing", 15), ("IndentSpacing", 16),
+        ("CellPadding", 17), ("ScrollbarSize", 18), ("ScrollbarRounding", 19), ("GrabMinSize", 20),
+        ("GrabRounding", 21), ("TabRounding", 22), ("TabBorderSize", 23), ("TabBarBorderSize", 24),
+        ("TabBarOverlineSize", 25), ("TableAngledHeadersAngle", 26), ("TableAngledHeadersTextAlign", 27),
+        ("ButtonTextAlign", 28), ("SelectableTextAlign", 29), ("SeparatorTextBorderSize", 30),
+        ("SeparatorTextAlign", 31), ("SeparatorTextPadding", 32), ("DockingSeparatorSize", 33), ("COUNT", 34),
+    };
+
+    private static readonly (string, int)[] SortDirection =
+    {
+        ("None", 0), ("Ascending", 1), ("Descending", 2),
+    };
+
+    private static readonly (string, int)[] PopupFlags =
+    {
+        ("None", 0), ("MouseButtonLeft", 0), ("MouseButtonRight", 1), ("MouseButtonMiddle", 2), ("MouseButtonMask", 31),
+        ("MouseButtonDefault", 1), ("NoReopen", 32), ("NoOpenOverExistingPopup", 128), ("NoOpenOverItems", 256),
+        ("AnyPopupId", 1024), ("AnyPopupLevel", 2048), ("AnyPopup", 3072),
+    };
+
+    private static readonly (string, int)[] ComboFlags =
+    {
+        ("None", 0), ("PopupAlignLeft", 1), ("HeightSmall", 2), ("HeightRegular", 4), ("HeightLarge", 8),
+        ("HeightLargest", 16), ("NoArrowButton", 32), ("NoPreview", 64), ("WidthFitPreview", 128), ("HeightMask", 30),
+    };
+
+    // Op level 5: a canvas rectangle's corners (and a polyline's Closed), drag and drop, InvisibleButton.
+    private static readonly (string, int)[] DrawFlags =
+    {
+        ("None", 0), ("Closed", 1), ("RoundCornersTopLeft", 16), ("RoundCornersTopRight", 32), ("RoundCornersTop", 48),
+        ("RoundCornersBottomLeft", 64), ("RoundCornersLeft", 80), ("RoundCornersBottomRight", 128), ("RoundCornersRight", 160),
+        ("RoundCornersBottom", 192), ("RoundCornersAll", 240), ("RoundCornersDefault", 240), ("RoundCornersNone", 256),
+        ("RoundCornersMask", 496),
+    };
+
+    private static readonly (string, int)[] DragDropFlags =
+    {
+        ("None", 0), ("SourceNoPreviewTooltip", 1), ("SourceNoDisableHover", 2), ("SourceNoHoldToOpenOthers", 4),
+        ("SourceAllowNullID", 8), ("SourceExtern", 16), ("PayloadAutoExpire", 32), ("PayloadNoCrossContext", 64),
+        ("PayloadNoCrossProcess", 128), ("AcceptBeforeDelivery", 1024), ("AcceptNoDrawDefaultRect", 2048),
+        ("AcceptPeekOnly", 3072), ("AcceptNoPreviewTooltip", 4096),
+    };
+
+    private static readonly (string, int)[] ButtonFlags =
+    {
+        ("None", 0), ("MouseButtonLeft", 1), ("MouseButtonRight", 2), ("MouseButtonMiddle", 4), ("MouseButtonMask", 7), ("EnableNav", 8),
     };
 }

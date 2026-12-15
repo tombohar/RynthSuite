@@ -8,8 +8,8 @@ using RynthCore.RynthAiTests.Harness;
 
 namespace RynthCore.RynthAiHostTests.Tests;
 
-// Named window layouts in the Loaded files drawer (2026-12-01, report R-20261127-150927-7938; named
-// layouts, in the files drawer). The engine keeps them
+// Named window layouts in the Loaded files drawer (2026-12-01, report R-20261127-150927-7938; the owner:
+// "we need named layouts for sure. And we should have them in the files drawer"). The engine keeps them
 // (/rc layout save|load|delete <name>); the LAYOUT row lists the folder, loads a pick, and its "..." saves,
 // saves as, renames and deletes. Here against a test folder, never the PC's real layouts.
 internal static class NamedLayoutRowTests

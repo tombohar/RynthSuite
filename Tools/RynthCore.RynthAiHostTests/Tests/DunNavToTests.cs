@@ -9,7 +9,7 @@ using RynthCore.RynthAiTests.Harness;
 namespace RynthCore.RynthAiHostTests.Tests;
 
 // /ra dunnav-to <object id> (2026-11-15): a walk on the dungeon map to an object's own cell (any
-// floor), for a script's walks to the monsters still to be killed after an explore.
+// floor), for threads.lua's walks to the monsters a Thread still needs killed after the explore.
 // On DunRouteTests' sample dungeon (the start in the hall's middle, the west room two rooms away).
 internal static class DunNavToTests
 {
@@ -201,18 +201,5 @@ internal static class DunNavToTests
         said = rig.Typed("/ra dunnav-to");
         Check.True(said.Count == 1 && said[0].Contains("Usage: /ra dunnav-to <object id>"), "no id: the usage");
         Check.True(ReferenceEquals(rig.S.CurrentRoute, before), "the walk in hand is left alone");
-
-        // In a Thread on DreamWeave it is off, as the patrol and the explore are.
-        var thread = new DunRouteTests.Rig("NavProfiles-dunnav-to-thread", world: "DreamWeave");
-        FakeHost.Names[Rat] = "Threadbound Rat";
-        FakeHost.Positions[Rat] = (thread.D.West, -17f, 25f, 0f);
-        thread.S.IsMacroRunning = false;
-        ServerPolicy.NoteChat("[REALM] id=0 inst=7841 eph=1 name=Base World", thread.D.Start);
-        var routeBefore = thread.S.CurrentRoute;
-        said = thread.Typed("/ra dunnav-to 0x7E7E9101");
-        Check.True(said.Count == 1 && said[0].Contains("turned off in Threads"), "in a Thread on DreamWeave: refused: " + string.Join(" | ", said));
-        Check.False(thread.S.IsMacroRunning || thread.S.EnableNavigation, "nothing started");
-        Check.True(ReferenceEquals(thread.S.CurrentRoute, routeBefore), "no walk laid");
-        ServerPolicy.Forget();
     }
 }

@@ -28,12 +28,19 @@
 // is looted after the fight, as every corpse is with Boost Loot off; the wait still keeps nav and the
 // hunt from walking off when no fight is left (the owner's case: running off from the last kill).
 //
-// No corpse here (2026-11-20): "in threads it shouldn't wait for the death animation since mobs don't have
+// No corpse here (2026-11-20): Tom, "in threads it shouldn't wait for the death animation since mobs don't have
 // corpses, it needs to move as fast as possible". DreamWeave's Thread monsters leave no corpse, so every kill there
 // stood the character still for the whole wait ("no corpse came in 3.5 s, carrying on"). Learned in the session,
 // per dungeon landblock and per monster: after NoCorpseSkipAfter kills in a row with no corpse, a kill there (or of
 // that monster anywhere) starts no wait. A corpse of a kill near the character puts its landblock and its monster
 // back to waiting.
+//
+// No loot grace either (2026-12-05): the owner, "Hunt takes a second or two after the kill to move on to the next monster.
+// It should be instant. Only in threads." With no corpse wait the character still stood 2.0 s after every last kill
+// (the owner's Threads that day: 39 of 39, kill to the hunt's next walk): the older loot grace (LootGraceMs, HasLootWork)
+// held Looting for 2 s after every fight for a corpse to come. A kill that expects no corpse (above), or whose corpse
+// would be opened only for a rare (Loot Only Rare Corpses, the rares Loot Mode), now skips it, so the hunt walks on at
+// once. A Lua script can turn Loot Only Rare Corpses on in a Thread until the clear.
 // Pump thread throughout.
 using System;
 using System.Collections.Generic;
@@ -71,6 +78,12 @@ public sealed partial class RynthAiPlugin
     internal const int NoCorpseSkipAfter = 2;
     private readonly Dictionary<uint, int> _noCorpseByLandblock = new();
     private readonly Dictionary<string, int> _noCorpseByName = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Our last kill expects no corpse to loot (none here lately, or rare-only corpses): no loot grace after the fight.</summary>
+    private bool _lastKillNoGrace;
+
+    /// <summary>A corpse is opened only for its rare: Loot Only Rare Corpses, or the rares Loot Mode.</summary>
+    internal static bool RareOnlyCorpses(LegacyUiSettings s) => s.LootOnlyRareCorpses || LootModes.IsRares(s.LootMode);
 
     /// <summary>The kills here (a dungeon landblock), or of this monster, have left no corpse lately: no wait.</summary>
     private bool NoCorpseExpected(uint landblock, string name, out string because)
@@ -122,12 +135,14 @@ public sealed partial class RynthAiPlugin
     private void StartDeathWait(string? name)
     {
         var s = _dashboard?.Settings;
+        _lastKillNoGrace = s != null && RareOnlyCorpses(s);
         if (s == null || !DeathWaitCanRun(s)) return;
         uint landblock = CurrentLandblockOrZero();
         string trimmed = name?.Trim() ?? "";
         if (NoCorpseExpected(landblock, trimmed, out string because))
         {
-            Host.Log($"[RynthAi] Kill: no wait for the corpse of {(trimmed.Length > 0 ? $"'{trimmed}'" : "the kill")}: {because}.");
+            _lastKillNoGrace = true;
+            Host.Log($"[RynthAi] Kill: no wait for the corpse of {(trimmed.Length > 0 ? $"'{trimmed}'" : "the kill")}: {because}; no loot grace, it moves on at once.");
             return;
         }
         _deathWaitLandblock = landblock;

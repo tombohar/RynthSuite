@@ -95,6 +95,15 @@ namespace RynthLua.ScriptWindowsTests
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_tmp")]
         private static extern ref byte[] RecorderTmp(HudRecorder r);
 
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_worlds")]
+        private static extern ref Dictionary<ScriptContext, WorldMarkerSet> WorldSets(RynthLuaPlugin p);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RecordWorldList")]
+        private static extern void RecordWorldList(RynthLuaPlugin p);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_worldList")]
+        private static extern ref WorldListBody? WorldListField(RynthLuaPlugin p);
+
         private static int Main()
         {
             Run("every op round-trips", EveryOp);
@@ -115,6 +124,8 @@ namespace RynthLua.ScriptWindowsTests
             Run("Lua: clipboard", LuaClipboard);
             Run("Lua: the design doc's §1.4 examples", LuaDocExamples);
             Run("Lua: the Examples folder's window scripts", ExampleScripts);
+            Run("Lua: dungeon-explore.lua (RynthAi's explore and what turned up, with stand-ins)", DungeonExploreScript);
+            Run("Lua: dungeon-explore.lua levers for shut doors (the lever map first, then levers it sees, then done)", DungeonExploreLevers);
             Run("Lua: Vector2 / Vector4 / colours", LuaVectors);
             Run("views: hud properties", ViewsProperties);
             Run("views: hud names that meet on one engine panel key", ViewsPanelKeyClash);
@@ -128,6 +139,28 @@ namespace RynthLua.ScriptWindowsTests
             Run("op level 2: hostile icon and number ops", LevelTwoHostile);
             Run("Lua: icons (views textures, Image, ImageButton) and number inputs, with events", LuaIconsAndNumbers);
             Run("AC icon decoder on client_portal.dat (read only)", IconDecoderOnRealDat);
+            Run("op level 3: tables, tabs, style, fonts, plots and the canvas round-trip", LevelThreeOps);
+            Run("op level 3: record-time nesting errors and auto-close", LevelThreeMismatches);
+            Run("op level 3: hostile table, tab, canvas, plot and style ops", LevelThreeHostile);
+            Run("Lua: op level 3 functions, views.OpLevel / Icons, tab and sort events", LuaLevelThree);
+            Run("op level 4: tooltips and item state round-trip", LevelFourTooltipOps);
+            Run("op level 4: hostile tooltip and item-state ops", LevelFourTooltipHostile);
+            Run("Lua: tooltips and item state, with Item events", LuaTooltipsAndItems);
+            Run("op level 4: popups, combos and menus round-trip", LevelFourPopupOps);
+            Run("op level 4: hostile popup, combo and menu ops", LevelFourPopupHostile);
+            Run("Lua: popups, modals, combos and menus, with requests and events", LuaPopupsAndMenus);
+            Run("op level 4: the clickable canvas round-trip", LevelFourCanvasOps);
+            Run("Lua: GetCanvasClick / GetCanvasHover, with Canvas events", LuaCanvasClicks);
+            Run("op level 5: richer canvas shapes, groups, images and item overlays round-trip", LevelFiveCanvasOps);
+            Run("op level 5: drag sources, drop targets and InvisibleButton round-trip", LevelFiveDragDropOps);
+            Run("op level 5: animations held for their target, folded by the parser", LevelFiveAnimOps);
+            Run("op level 5: hostile shapes, overlays, groups, drags, drops and animations", LevelFiveHostile);
+            Run("op level 5: engine parser fuzz over a level-5 submit", LevelFiveFuzz);
+            Run("Lua: op level 5 functions, with Drop and DragState events", LuaLevelFive);
+            Run("op level 4: the world list (labels) through the engine's parser", WorldLabelList);
+            Run("Lua: views.World.Label and the world list", LuaWorldLabels);
+            Run("op level 4: world markers (frames, offsets, budgets, the store)", WorldMarkerEmit);
+            Run("Lua: views.World markers (anchors, options, errors, a stopped script)", LuaWorldMarkers);
             Run("docs and LuaLS types match the imgui module", DocsAndTypes);
             CleanTempFiles();
             Run("ImGui enums match ImGui.NET 1.91.6.1", Enums);
@@ -668,7 +701,7 @@ namespace RynthLua.ScriptWindowsTests
                     || !float.IsFinite(o.D) || !float.IsFinite(o.E) || !float.IsFinite(o.F)) return $"op {i} float";
                 string level2 = ReplaySafeLevelTwo(l, o);
                 if (level2.Length > 0) return $"op {i} ({o.Code}) {level2}";
-                if (o.Code is ScriptOp.Child or ScriptOp.TreeNode)
+                if (o.Code is ScriptOp.Child or ScriptOp.TreeNode || IsLevelThreeBlock(o.Code) || IsLevelFourBlock(o.Code) || IsLevelFiveBlock(o.Code))
                 {
                     ends.Push(o.EndIndex);
                     if (ends.Count > DisplayListParser.MaxDepth) return $"op {i} nested {ends.Count} deep";
@@ -684,7 +717,10 @@ namespace RynthLua.ScriptWindowsTests
                 if (o.Code == ScriptOp.SliderInt && (o.I0 < o.I1 || o.I0 > o.I2)) return $"op {i} SliderInt out of range";
                 if (o.Code == ScriptOp.Combo && (o.I0 < -1 || o.I0 >= Math.Max(1, (int)o.Aux) && o.Aux > 0)) return $"op {i} Combo index";
             }
-            return string.Empty;
+            string three = ReplaySafeLevelThree(l);
+            if (three.Length > 0) return three;
+            string four = ReplaySafeLevelFour(l);
+            return four.Length > 0 ? four : ReplaySafeLevelFive(l);
         }
 
         private static byte[] Ev(ushort type, uint seq, uint window, uint key, params byte[] payload)
@@ -838,8 +874,8 @@ namespace RynthLua.ScriptWindowsTests
 
         /// <summary>
         /// Hud passes run on pooled worker coroutines (LuaScriptHost): a new MoonSharp coroutine is
-        /// ~1 MB, and a pass every 50 ms made one each time (2026-11-30: a script's 20/s window,
-        /// then a script stopped by the memory guard). 50 good passes take one worker; a pass
+        /// ~1 MB, and a pass every 50 ms made one each time (2026-11-30: item-counter's 20/s window,
+        /// then threads.lua, stopped by the memory guard). 50 good passes take one worker; a pass
         /// that runs too long, sleeps or errors drops its worker, and the next good pass still draws.
         /// </summary>
         private static void HudPassWorkers()
@@ -1198,8 +1234,8 @@ end)", "hud-workers");
                 end
                 hud.OnRender.Add(function()
                   errs = {}
-                  e(function() return ImGui.BeginTable end)
-                  e(function() return ImGui.PlotLines end)
+                  e(function() return ImGui.BeginMenuBar end)
+                  e(function() return ImGui.ColorEdit4 end)
                   e(ImGui.PushStyleColor, ImGuiCol.WindowBg, 0xFFFFFFFF)
                   e(ImGui.CollapsingHeader, "H", true)
                   e(ImGui.TreeNode, "T", ImGuiTreeNodeFlags.NoTreePushOnOpen)
@@ -1220,8 +1256,8 @@ end)", "hud-workers");
             DisplayList l = Pass(t, "errors");
             string[] want =
             {
-                "ImGui.BeginTable isn't supported by RynthLua windows yet",
-                "ImGui.PlotLines isn't supported by RynthLua windows yet",
+                "ImGui.BeginMenuBar isn't supported by RynthLua windows yet",
+                "ImGui.ColorEdit4 isn't supported by RynthLua windows yet",
                 "use ImGuiCol.Text, TextDisabled, ChildBg, Border, FrameBg, CheckMark, SliderGrab, Button, ButtonHovered, ButtonActive, Header, HeaderHovered, PlotHistogram",
                 "CollapsingHeader(label, visible) isn't supported yet",
                 "NoTreePushOnOpen flag isn't supported yet",
@@ -1349,7 +1385,7 @@ end)", "hud-workers");
         /// </summary>
         private static void ExampleScripts()
         {
-            foreach (var (file, hudName) in new[] { ("hud-demo.lua", "Tracker"), ("xp-tracker.lua", "XP Tracker"), ("hunt-settings.lua", "Hunt Settings"), ("salvage-list.lua", "Salvage"), ("item-icons.lua", "Item Icons") })
+            foreach (var (file, hudName) in new[] { ("hud-demo.lua", "Tracker"), ("xp-tracker.lua", "XP Tracker"), ("hunt-settings.lua", "Hunt Settings"), ("salvage-list.lua", "Salvage"), ("item-icons.lua", "Item Icons"), ("ui-showcase.lua", "UI Showcase"), ("pack-board.lua", "Pack Board") })
             {
                 string code = System.IO.File.ReadAllText(RepoPath("Plugins", "RynthCore.Plugin.RynthLua", "Examples", file));
                 RynthLuaPlugin p = NewViewsPlugin(TempFile(), "Srv|Alice");
@@ -1381,6 +1417,29 @@ end)", "hud-workers");
                 Check(rc == 0 && w[0].List != null, $"{file}: the engine parser accepts the list: {err}");
                 Check(!host.ConsoleText().Contains("error", StringComparison.OrdinalIgnoreCase), $"{file}: no error in the console: {host.ConsoleText()}");
 
+                if (file == "ui-showcase.lua")
+                {
+                    // Its other tabs at op level 4: the right-click menu, the icon combo and the confirm box record cleanly.
+                    uint bar = Fnv("tabs", h.Hash);
+                    string Glyph(string n) => IconGlyphs.All.First(g => g.Name == n).Glyph;
+                    uint seq = 900;
+                    foreach (string tab in new[] { Glyph("ChartBar") + " Stats", Glyph("Gear") + " Settings" })
+                    {
+                        ApplyHudEvents(p, Ev(HudFormat.EvOpen, seq++, h.Hash, Fnv(tab, bar), 1));
+                        RunHudPasses(p);
+                        Check(h.LastError == null, $"ui-showcase: the {tab} tab draws at level 4: {h.LastError}");
+                        rc = Parse(new[] { h }, out w, out err, out _);
+                        Check(rc == 0 && w[0].List != null && ReplaySafe(w[0].List!).Length == 0, $"ui-showcase {tab}: parsed and safe: {err} {(w.Count > 0 && w[0].List != null ? ReplaySafe(w[0].List!) : "")}");
+                    }
+                    DisplayList sl = w[0].List!;
+                    Check(Enumerable.Range(0, sl.OpCount).Any(i => sl.Ops[i].Code == ScriptOp.Popup && sl.Ops[i].Aux == 0)
+                          && Enumerable.Range(0, sl.OpCount).Any(i => sl.Ops[i].Code == ScriptOp.Combo2)
+                          && Enumerable.Range(0, sl.OpCount).Any(i => sl.Ops[i].Code == ScriptOp.Popup && sl.Ops[i].Aux == 3),
+                        "ui-showcase: the row menus, the combo and the modal are in the list");
+                }
+
+                if (file == "pack-board.lua") PackBoardChecks(p, host, h);
+
                 if (file == "salvage-list.lua")
                 {
                     byte[] le = new byte[4];
@@ -1392,6 +1451,216 @@ end)", "hud-workers");
                     Check(host.ConsoleText().Contains("Select someone to give to first."), "salvage-list: Give with nothing selected says so: " + host.ConsoleText());
                 }
             }
+        }
+
+        /// <summary>Stand-ins for dungeon-explore.lua: a dungeon (landblock 0x01AC) with a portal, a chest, an NPC,
+        /// a lever, three drudges and one boss, a corpse (left out) and a portal in another landblock (left out);
+        /// RynthAi's explore read through radunexplore[] (aiState / aiRooms / aiEntered), or missing (aiOld).</summary>
+        private const string DungeonExploreStubs = """
+            local function obj(id, name, cls, cell, x, y) return { Id = id, Name = name, ObjectClass = cls, Position = { Landcell = cell, X = x, Y = y, Z = 0 } } end
+            objects = {
+              obj(0x70010001, "Portal to Mite Maze", 14, 0x01AC0123, 10, 10),
+              obj(0x70010002, "Chest", 10, 0x01AC0130, 20, 30),
+              obj(0x70010003, "Gharu'ndim Scout", 37, 0x01AC0131, 25, 30),
+              obj(0x70010004, "Ancient Lever", 8, 0x01AC0140, 40, 40),
+              obj(0x80000011, "Drudge Slinker", 5, 0x01AC0141, 41, 40),
+              obj(0x80000012, "Drudge Slinker", 5, 0x01AC0141, 42, 40),
+              obj(0x80000013, "Drudge Slinker", 5, 0x01AC0142, 43, 40),
+              obj(0x80000014, "Drudge Boss", 5, 0x01AC0150, 60, 60),
+              obj(0x80000015, "Corpse of Drudge Slinker", 27, 0x01AC0141, 41, 41),
+              obj(0x70020001, "Portal to Elsewhere", 14, 0x01AD0123, 10, 10),
+            }
+            me = obj(0x50000001, "Tester", 24, 0x01AC0123, 12, 12)
+            game = {
+              Character = { Weenie = me },
+              World = {
+                GetLandscape = function(f) local r = {} for _, o in ipairs(objects) do if f(o) then r[#r + 1] = o end end return r end,
+                OnChatText = { Add = function(fn) chatFn = fn end },
+              },
+              OnScriptEnd = { Add = function(fn) endFn = fn end },
+              RegisterCommand = function(name, fn) commands = commands or {}; commands[name] = fn end,
+            }
+            ObjectClass = { Monster = 5, Misc = 8, Container = 10, Portal = 14, Player = 24, Vendor = 25, Door = 26, Corpse = 27, Lifestone = 28, Npc = 37 }
+            aiState, aiRooms, aiEntered, aiOld, sent = 0, 0, 0, false, {}
+            aiStub = {
+              Available = true, MacroRunning = false,
+              Evaluate = function(e)
+                if aiOld then error("radunexplore[]: unknown function") end
+                if e == "radunexplore[]" then return aiState elseif e == "radunexplorerooms[]" then return aiRooms
+                elseif e == "radunexploreinfo[]" then return aiInfo or "{}" else return aiEntered end
+              end,
+              Command = function(c) sent[#sent + 1] = c end,
+            }
+            store = store or {}
+            storeStub = { Get = function(k, d) if store[k] == nil then return d end return store[k] end, Set = function(k, v) store[k] = v end }
+            fsStub = { GetData = function() return { ReadText = function(f) if f == "lever-doors.json" and leverJson then return leverJson end return nil, "no such file" end } end }
+
+            """;
+
+        /// <summary>
+        /// dungeon-explore.lua against stand-ins: the window draws before, during and after an explore (the engine
+        /// parser takes it); Start sends /ra dunnav-explore; what turned up is the dungeon's portal, chest, NPC,
+        /// lever and creatures (the corpse and the other landblock's portal left out); done prints the report and
+        /// keeps the explore; "Turn the macro off when done" turns it off; Stop puts the macro back; an older
+        /// RynthAi (no radunexplore[]) says so.
+        /// </summary>
+        private static void DungeonExploreScript()
+        {
+            string code = System.IO.File.ReadAllText(RepoPath("Plugins", "RynthCore.Plugin.RynthLua", "Examples", "dungeon-explore.lua"));
+            (RynthLuaPlugin P, LuaScriptHost Host, ScriptHud? Hud) Load(string before = "")
+            {
+                RynthLuaPlugin p = NewViewsPlugin(TempFile(), "Srv|Alice");
+                UiAvailableField(p) = true;
+                UiInfoAtField(p) = long.MaxValue;
+                var host = new LuaScriptHost(_ => { }, (s, h) => LibraryImGuiValues.Register(s));
+                var ctx = new ScriptContext("dungeon-explore", null, string.Empty, new ScriptManifest(), host);
+                host.ResolveModule = (s, m) => m == "views" ? CreateViewsModule(p, s, ctx) : m == "imgui" ? CreateImGuiModule(p, s)
+                    : m == "rynth.ai" ? s.Globals.Get("aiStub") : m == "storage" ? s.Globals.Get("storeStub")
+                    : m == "filesystem" ? s.Globals.Get("fsStub") : m == "json" ? LibraryJson.CreateModule(s) : null;
+                host.Run(DungeonExploreStubs + before + "\n" + code, ctx.Name);
+                host.Tick(System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency);   // the main chunk runs
+                Check(host.Loaded, "dungeon-explore loaded: " + host.ConsoleText());
+                return (p, host, Huds(p).FirstOrDefault(x => x.Name == "Dungeon Explore"));
+            }
+            void Tick(LuaScriptHost h) => h.Tick(System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency);
+            // The script looks around once a second (a real sleep): wait one out, then let it run.
+            void Second(LuaScriptHost h) { System.Threading.Thread.Sleep(1100); Tick(h); }
+            void Pass(RynthLuaPlugin p, ScriptHud h, string what)
+            {
+                h.PassNow = true;
+                RunHudPasses(p);
+                Check(h.EverPassed && h.LastError == null && h.OpCount > 0, $"dungeon-explore ({what}): a pass drew {h.OpCount} items without an error: {h.LastError}");
+                int rc = Parse(new[] { h }, out var w, out string err, out _);
+                Check(rc == 0 && w[0].List != null, $"dungeon-explore ({what}): the engine parser accepts the list: {err}");
+            }
+            DynValue G(LuaScriptHost h, string expr) => h.Lua!.DoString("return " + expr);
+
+            var (p1, h1, hud) = Load();
+            Tick(h1);
+            Check(h1.Loaded, "dungeon-explore loaded: " + h1.ConsoleText());
+            Check(hud != null && hud.Visible, "its window 'Dungeon Explore' is made and shown");
+            if (!h1.Loaded || hud == null) return;
+            Tick(h1);
+            Pass(p1, hud, "before an explore");
+
+
+            // Start: the command goes to RynthAi; RynthAi says it is exploring.
+            h1.Lua!.DoString("commands['/dunx']('start')");
+            Tick(h1);
+            Check(G(h1, "sent[1]").CastToString() == "/ra dunnav-explore", "Start sends /ra dunnav-explore: " + G(h1, "tostring(sent[1])").CastToString());
+            h1.Lua.DoString("aiState, aiRooms, aiEntered = 1, 12, 3; aiStub.MacroRunning = true; chatFn({ Message = '[RynthAi] DunNav-Explore: 11 room(s) to walk through, 40 waypoints -> exploring' })");
+            Second(h1);
+            Pass(p1, hud, "exploring");
+
+            // Done: the report in chat, the explore kept with the dungeon.
+            h1.Lua.DoString("aiState, aiEntered = 3, 12");
+            Second(h1);
+            string con = h1.ConsoleText();
+            Check(con.Contains("Dungeon 0x01AC: explored just now, 12 of 12 rooms"), "done: the report's head line: " + con);
+            Check(con.Contains("Portals (1): Portal to Mite Maze"), "the portal (not the other landblock's)");
+            Check(con.Contains("Chests (1): Chest") && con.Contains("NPCs (1): Gharu'ndim Scout") && con.Contains("Other (1): Ancient Lever"), "the chest, the NPC and the lever");
+            Check(con.Contains("Creatures (2 kinds): Drudge Boss (only one), Drudge Slinker x3"), "creatures counted once each, the lone one first: " + con);
+            Check(!con.Contains("Corpse"), "the corpse left out");
+            Check(G(h1, "store.dungeons['01AC'].explored.rooms").CastToNumber() == 12, "the explore kept in storage");
+            Check(G(h1, "aiStub.MacroRunning").CastToBool(), "the macro left on (the option is off)");
+            Pass(p1, hud, "done, with what turned up");
+
+            h1.Lua.DoString("commands['/dunx']('clear')");
+            Check(G(h1, "store.dungeons['01AC'] == nil").CastToBool(), "/dunx clear forgets the dungeon");
+            Check(!h1.ConsoleText().Contains("error", StringComparison.OrdinalIgnoreCase), "no error in the console: " + h1.ConsoleText());
+
+            // "Turn the macro off when done", and Stop putting the macro back.
+            var (p2, h2, hud2) = Load("store = { options = { macroOffWhenDone = true } }");
+            Tick(h2);
+            h2.Lua!.DoString("aiState, aiRooms, aiEntered = 1, 5, 1; aiStub.MacroRunning = true");
+            Second(h2);
+            h2.Lua.DoString("aiState, aiEntered = 3, 5");
+            Second(h2);
+            Check(!G(h2, "aiStub.MacroRunning").CastToBool() && h2.ConsoleText().Contains("Macro turned off"), "done with the option on: the macro off: " + h2.ConsoleText());
+            h2.Lua.DoString("aiState = 4; aiStub.MacroRunning = false; commands['/dunx']('start')");
+            Tick(h2);
+            h2.Lua.DoString("aiState = 1; aiStub.MacroRunning = true");
+            Second(h2);
+            h2.Lua.DoString("commands['/dunx']('stop')");
+            Check(G(h2, "sent[#sent]").CastToString() == "/ra dunnav-explore stop", "Stop sends /ra dunnav-explore stop");
+            Check(!G(h2, "aiStub.MacroRunning").CastToBool(), "and puts the macro back off (it was off before Start)");
+
+            // An older RynthAi: no radunexplore[].
+            var (p3, h3, hud3) = Load("aiOld = true");
+            Tick(h3);
+            if (hud3 != null) Pass(p3, hud3, "older RynthAi");
+            h3.Lua!.DoString("commands['/dunx']('start')");
+            Check(h3.ConsoleText().Contains("needs RynthAi from 2026-11-13 on"), "an older RynthAi: says so: " + h3.ConsoleText());
+            Check(G(h3, "#sent").CastToNumber() == 0, "and sends nothing");
+        }
+
+        /// <summary>
+        /// dungeon-explore.lua's levers: waiting at a shut door on the lever map, it sends the map's lever (with its
+        /// spot); RynthAi's errand ends with the door open: noted. A shut door not on the map: the lever it sees
+        /// (Ancient Lever) is tried; "unreachable": none left, the door is given up and the explore told "done".
+        /// The window draws through all of it (and the engine parser takes it).
+        /// </summary>
+        private static void DungeonExploreLevers()
+        {
+            string code = System.IO.File.ReadAllText(RepoPath("Plugins", "RynthCore.Plugin.RynthLua", "Examples", "dungeon-explore.lua"));
+            RynthLuaPlugin p = NewViewsPlugin(TempFile(), "Srv|Alice");
+            UiAvailableField(p) = true;
+            UiInfoAtField(p) = long.MaxValue;
+            var host = new LuaScriptHost(_ => { }, (s, h) => LibraryImGuiValues.Register(s));
+            var ctx = new ScriptContext("dungeon-explore", null, string.Empty, new ScriptManifest(), host);
+            host.ResolveModule = (s, m) => m == "views" ? CreateViewsModule(p, s, ctx) : m == "imgui" ? CreateImGuiModule(p, s)
+                : m == "rynth.ai" ? s.Globals.Get("aiStub") : m == "storage" ? s.Globals.Get("storeStub")
+                : m == "filesystem" ? s.Globals.Get("fsStub") : m == "json" ? LibraryJson.CreateModule(s) : null;
+            const string Map = "leverJson = [[{\"doors\":{\"70015008\":{\"name\":\"Door\",\"levers\":[{\"id\":\"70015002\",\"name\":\"Lever\",\"kind\":\"lever\",\"x\":21.305,\"y\":-13.876,\"z\":-28.483}]}}}]]";
+            host.Run(DungeonExploreStubs + Map + "\n" + code, ctx.Name);
+            void Tick() => host.Tick(System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency);
+            void Second() { System.Threading.Thread.Sleep(1100); Tick(); }
+            DynValue G(string expr) => host.Lua!.DoString("return " + expr);
+            Tick();
+            Check(host.Loaded, "dungeon-explore (levers) loaded: " + host.ConsoleText());
+            ScriptHud? hud = Huds(p).FirstOrDefault(x => x.Name == "Dungeon Explore");
+            if (!host.Loaded || hud == null) { Check(false, "its window"); return; }
+            void Pass(string what)
+            {
+                hud.PassNow = true;
+                RunHudPasses(p);
+                Check(hud.LastError == null && hud.OpCount > 0, $"dungeon-explore ({what}): a pass drew without an error: {hud.LastError}");
+                int rc = Parse(new[] { hud }, out var w, out string err, out _);
+                Check(rc == 0 && w[0].List != null, $"dungeon-explore ({what}): the engine parser accepts the list: {err}");
+            }
+
+            // Exploring, then waiting at a door the map knows.
+            host.Lua!.DoString("aiState, aiRooms, aiEntered = 1, 10, 4; aiInfo = '{\"state\":1,\"rooms\":10,\"entered\":4,\"doors\":[],\"last\":\"\"}'");
+            Second();
+            host.Lua.DoString("aiState, aiEntered = 5, 10; aiInfo = '{\"state\":5,\"rooms\":10,\"entered\":10,\"landblock\":\"01AC\",\"doors\":[{\"id\":\"70015008\",\"name\":\"Door\",\"why\":\"can\\'t be used\",\"rooms\":3,\"cell\":\"01AC0123\",\"x\":10,\"y\":10,\"z\":0}],\"last\":\"\"}'");
+            Second();
+            Check(G("sent[#sent]").CastToString() == "/ra dunnav-explore lever 70015002 door 70015008 at 21.305 -13.876 -28.483",
+                  "the map's lever for the door, at its spot: " + G("tostring(sent[#sent])").CastToString());
+            Pass("waiting at a door");
+
+            // RynthAi walks to it (6), and the door opens (back to 1).
+            host.Lua.DoString("aiState = 6; aiInfo = '{\"state\":6,\"rooms\":10,\"entered\":10,\"doors\":[{\"id\":\"70015008\",\"name\":\"Door\",\"rooms\":3,\"x\":10,\"y\":10,\"z\":0}],\"errand\":{\"lever\":\"70015002\",\"door\":\"70015008\",\"plate\":false,\"phase\":\"walking\"},\"last\":\"\"}'");
+            Second();
+            Pass("at a lever");
+            host.Lua.DoString("aiState, aiRooms = 1, 13; aiInfo = '{\"state\":1,\"rooms\":13,\"entered\":10,\"doors\":[],\"last\":\"opened 70015008 70015002\"}'");
+            int afterOpen = (int)G("#sent").Number;
+            Second();
+            Check((int)G("#sent").Number == afterOpen, "exploring again: nothing sent");
+            Pass("after the door opened");
+
+            // A shut door the map doesn't know: the lever it sees; that one can't be walked to; none left: done.
+            int before = (int)G("#sent").Number;
+            host.Lua.DoString("aiState = 5; aiInfo = '{\"state\":5,\"rooms\":13,\"entered\":13,\"doors\":[{\"id\":\"7001ABCD\",\"name\":\"Gate\",\"rooms\":2,\"x\":30,\"y\":30,\"z\":0}],\"last\":\"opened 70015008 70015002\"}'");
+            Second();
+            Check(G("sent[#sent]").CastToString() == "/ra dunnav-explore lever 70010004 door 7001ABCD at 40.000 40.000 0.000",
+                  "a lever it sees (Ancient Lever) for a door not on the map: " + G("tostring(sent[#sent])").CastToString());
+            host.Lua.DoString("aiInfo = '{\"state\":5,\"rooms\":13,\"entered\":13,\"doors\":[{\"id\":\"7001ABCD\",\"name\":\"Gate\",\"rooms\":2,\"x\":30,\"y\":30,\"z\":0}],\"last\":\"unreachable 70010004 7001ABCD\"}'");
+            Second();
+            Second();
+            Check(G("sent[#sent]").CastToString() == "/ra dunnav-explore done", "no lever left: the door given up, the explore told it's done: " + G("tostring(sent[#sent])").CastToString());
+            Check((int)G("#sent").Number == before + 2, "nothing else sent");
+            Pass("a door given up");
+            Check(!host.ConsoleText().Contains("error", StringComparison.OrdinalIgnoreCase), "no error in the console: " + host.ConsoleText());
         }
 
         /// <summary>The three examples in design doc §1.4, verbatim, with stand-ins for game / storage.</summary>
@@ -2189,7 +2458,9 @@ end)", "hud-workers");
             catch (InterpreterException ex) { Check(false, "rynthlua.d.lua runs: " + (ex.DecoratedMessage ?? ex.Message)); return; }
             var real = new Script(CoreModules.Preset_SoftSandbox);
             LibraryImGuiValues.Register(real);
-            foreach (string e in new[] { "ImGuiWindowFlags", "ImGuiCond", "ImGuiCol", "ImGuiTreeNodeFlags", "ImGuiInputTextFlags", "ImGuiSelectableFlags", "ImGuiChildFlags", "ImGuiSliderFlags" })
+            foreach (string e in new[] { "ImGuiWindowFlags", "ImGuiCond", "ImGuiCol", "ImGuiTreeNodeFlags", "ImGuiInputTextFlags", "ImGuiSelectableFlags", "ImGuiChildFlags", "ImGuiSliderFlags",
+                                         "ImGuiTableFlags", "ImGuiTableColumnFlags", "ImGuiTabBarFlags", "ImGuiTabItemFlags", "ImGuiStyleVar", "ImGuiSortDirection",
+                                         "ImGuiPopupFlags", "ImGuiComboFlags", "ImDrawFlags", "ImGuiDragDropFlags", "ImGuiButtonFlags" })
             {
                 Table t = defs.Globals.Get(e).Table, r = real.Globals.Get(e).Table;
                 var typed = t.Pairs.ToDictionary(p => p.Key.String, p => p.Value.Number);
@@ -2211,6 +2482,17 @@ end)", "hud-workers");
             Compare<ImGuiSelectableFlags>(s, "ImGuiSelectableFlags");
             Compare<ImGuiChildFlags>(s, "ImGuiChildFlags");
             Compare<ImGuiSliderFlags>(s, "ImGuiSliderFlags");
+            Compare<ImGuiTableFlags>(s, "ImGuiTableFlags");
+            Compare<ImGuiTableColumnFlags>(s, "ImGuiTableColumnFlags");
+            Compare<ImGuiTabBarFlags>(s, "ImGuiTabBarFlags");
+            Compare<ImGuiTabItemFlags>(s, "ImGuiTabItemFlags");
+            Compare<ImGuiStyleVar>(s, "ImGuiStyleVar");
+            Compare<ImGuiSortDirection>(s, "ImGuiSortDirection");
+            Compare<ImGuiPopupFlags>(s, "ImGuiPopupFlags");
+            Compare<ImGuiComboFlags>(s, "ImGuiComboFlags");
+            Compare<ImDrawFlags>(s, "ImDrawFlags");
+            Compare<ImGuiDragDropFlags>(s, "ImGuiDragDropFlags");
+            Compare<ImGuiButtonFlags>(s, "ImGuiButtonFlags");
         }
 
         /// <summary>

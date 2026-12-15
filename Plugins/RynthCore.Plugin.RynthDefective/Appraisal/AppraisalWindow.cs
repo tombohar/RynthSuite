@@ -1,7 +1,8 @@
 // ============================================================================
 //  RynthDefective - Appraisal/AppraisalWindow.cs
-//  The Appraisal window (2026-11-28): it stays when the bot selects another
-//  item and follows only the player's own clicks. Retail's examine panel, roughly: the picture, the name, what
+//  The Appraisal window (2026-11-28, Tom: "a new item appraisal window ... that
+//  doesn't disappear when the bot selects another item. It only reacts to a
+//  player click"). Retail's examine panel, roughly: the picture, the name, what
 //  it is and its value and burden, the bars (a creature's health, stamina and
 //  mana; an item's mana), a creature's attributes, then the appraisal's lines
 //  under small headings, the description, and every property the engine holds
@@ -16,7 +17,8 @@
 //                   pin, all properties, hide).
 //    the pin        pinned: your own clicks don't change it, only a middle-click.
 //    the square     pop it out of the game window into its own window (another
-//                   screen), or dock it back (2026-11-28); /rdef appraisal popout | dock.
+//                   screen), or dock it back (2026-11-28, Tom: "pop it out of
+//                   the client"); /rdef appraisal popout | dock.
 //    the arrows     appraise it again (ask the server).
 //
 //  AC's render thread; reads the view the tick built (AppraisalView).
@@ -46,7 +48,7 @@ internal sealed class AppraisalWindow
 
     private readonly RynthCoreHost _host;
     private float _k = 1f, _r = 1f;
-    private bool _rawOpen, _popped;
+    private bool _rawOpen, _popped, _bodyScrolls;
     private float _bodyContentH;
 
     /// <summary>The menu's and chips' actions (the plugin runs them on its tick).</summary>
@@ -108,11 +110,23 @@ internal sealed class AppraisalWindow
         float topH = headH + barsH + attrH;
         float footH = Fs(sf) + Px(6);
 
+        // The body's room (2026-11-29, Tom: "Should be able to scroll in the window"). Popped out, the OS
+        // window is the player's to size (the engine fits only a docked window to its content): the body
+        // takes what is left of it and scrolls the rest. Docked, it is at most MaxBodyH and never runs
+        // past the bottom of the screen; past that it scrolls too.
         float bodyWant = doc == null ? 0 : _bodyContentH;
-        float bodyH = MathF.Min(bodyWant, Px(MaxBodyH));
+        float fixedH = topH + footH + Px(2);
+        float availH = MathF.Floor(ImGui.GetContentRegionAvail().Y);
+        float room = popped
+            ? Math.Max(Px(40), availH - fixedH)
+            : Math.Min(Px(MaxBodyH), Math.Max(Px(80), ImGui.GetIO().DisplaySize.Y - Px(8) - origin.Y - fixedH));
+        float bodyH = MathF.Min(bodyWant, room);
+        _bodyScrolls = bodyWant > bodyH + 0.5f;
         float total = topH + (bodyH > 0 ? bodyH + Px(2) : 0) + footH;
+        // Popped out, the frame fills the OS window, however tall the player made it.
+        float frameH = popped ? Math.Max(total, availH) : total;
 
-        Vector2 max = origin + new Vector2(width, total);
+        Vector2 max = origin + new Vector2(width, frameH);
         dl.AddRectFilled(origin, max, A(_bg, 0.95f), Px(Radius));
         dl.AddRect(origin, max, _line, Px(Radius));
 
@@ -212,12 +226,12 @@ internal sealed class AppraisalWindow
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.ScrollbarBg, 0u);
         bool child = ImGui.BeginChild("##appr_body", new Vector2(width - Px(2), Math.Max(Px(1), bodyH)), ImGuiChildFlags.None,
-            ImGuiWindowFlags.NoBackground | (bodyWant > Px(MaxBodyH) ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse));
+            ImGuiWindowFlags.NoBackground | (_bodyScrolls ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse));
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();
         if (child)
         {
-            try { _bodyContentH = Body(doc, width - Px(2) - (bodyWant > Px(MaxBodyH) ? ImGui.GetStyle().ScrollbarSize : 0)); }
+            try { _bodyContentH = Body(doc, width - Px(2) - (_bodyScrolls ? ImGui.GetStyle().ScrollbarSize : 0)); }
             finally { ImGui.EndChild(); }
         }
         else ImGui.EndChild();
@@ -225,7 +239,7 @@ internal sealed class AppraisalWindow
 
         // ── The footer: how it was picked, and whether it is appraised ──
         string foot = v.Source + (v.Gone ? " · no longer in view" : doc.Identified ? "" : " · not appraised yet");
-        Clip(dl, sf, Fs(sf), new Vector2(origin.X + pad, origin.Y + total - footH + Px(2)), _faint, foot, width - 2 * pad);
+        Clip(dl, sf, Fs(sf), new Vector2(origin.X + pad, origin.Y + frameH - footH + Px(2)), _faint, foot, width - 2 * pad);
 
         ImGui.SetCursorScreenPos(origin);
         ImGui.Dummy(new Vector2(width, total));

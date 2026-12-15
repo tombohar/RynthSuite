@@ -218,7 +218,8 @@ public static class VirindiTankProfileImporter
         if (srcDefault != null && rules.Count > 0 && rules[0].Name.Equals("Default", StringComparison.OrdinalIgnoreCase))
             CopyCombatOntoDefault(rules[0], srcDefault);
 
-        var nameSet = new HashSet<string>(rules.Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
+        // A rule that only holds Damage tab picks doesn't stand for the monster's rule.
+        var nameSet = new HashSet<string>(rules.Where(x => !MonsterPicks.IsPickRule(x)).Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
         var exprSet = new HashSet<string>(
             rules.Where(x => !string.IsNullOrWhiteSpace(x.MatchExpression)).Select(x => x.MatchExpression),
             StringComparer.Ordinal);
@@ -253,7 +254,8 @@ public static class VirindiTankProfileImporter
             if (!string.IsNullOrEmpty(c.MatchExpression))
                 exprSet.Add(c.MatchExpression);
 
-            rules.Add(c);
+            if (string.IsNullOrEmpty(c.Name)) rules.Add(c);
+            else if (!MonsterPicks.AddOver(rules, c)) continue;
             result.MonsterRulesAdded++;
         }
     }
@@ -265,6 +267,7 @@ public static class VirindiTankProfileImporter
         dst.Priority = src.Priority;
         dst.DamageType = src.DamageType;
         dst.WeaponId = src.WeaponId;
+        (dst.WeaponName, dst.WeaponElement, dst.WeaponNameId) = (src.WeaponName, src.WeaponElement, src.WeaponNameId);
         dst.Fester = src.Fester;
         dst.Broadside = src.Broadside;
         dst.GravityWell = src.GravityWell;
@@ -297,6 +300,18 @@ public static class VirindiTankProfileImporter
             Priority = row.Priority,
             DamageType = row.DamageType,
             WeaponId = row.WeaponId,
+            // What the rule covers and sets (MonsterRuleFields), and the Damage tab's picks on it.
+            Set = row.Set == null ? null : new System.Collections.Generic.List<string>(row.Set),
+            WeaponName = row.WeaponName,
+            WeaponElement = row.WeaponElement,
+            WeaponNameId = row.WeaponNameId,
+            WeaponPick = row.WeaponPick,
+            WeaponPickName = row.WeaponPickName,
+            WeaponPickElement = row.WeaponPickElement,
+            WeaponPickNameId = row.WeaponPickNameId,
+            OffhandPick = row.OffhandPick,
+            PetPick = row.PetPick,
+            PicksOnly = row.PicksOnly,
             Fester = row.Fester,
             Broadside = row.Broadside,
             GravityWell = row.GravityWell,
@@ -334,10 +349,7 @@ public static class VirindiTankProfileImporter
             {
                 if (string.IsNullOrWhiteSpace(rule.Name)) continue;
                 if (rule.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)) continue;
-                if (settings.MonsterRules.Any(m => m.Name.Equals(rule.Name, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                settings.MonsterRules.Add(rule);
-                added++;
+                if (MonsterPicks.AddOver(settings.MonsterRules, rule)) added++;
             }
 
             if (added > 0)

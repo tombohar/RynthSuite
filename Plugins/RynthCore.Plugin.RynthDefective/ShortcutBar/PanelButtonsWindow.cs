@@ -7,7 +7,10 @@
 //  toolbar and keys do (RynthCoreHost.AcPanel): one main panel at a time.
 //
 //    grip     the dots on the left: drag the strip; Ctrl+wheel: bigger or
-//             smaller; right-click: hide it (/rdef panels shows it again).
+//             smaller; right-click: a small menu whose "Hide Game Panels"
+//             hides it (/rdef panels shows it again). A right-click alone
+//             never hides it: one closed by accident left no way back that a
+//             player could see (2026-12-11).
 //    buttons  the pack, attributes & skills, the spellbook, fellowship &
 //             allegiance, the map, quests, spells on you, character info,
 //             options. Lit while their panel is open. They fill the window's
@@ -97,14 +100,14 @@ internal sealed class PanelButtonsWindow
         dl.AddRectFilled(origin, max, A(_bg, 0.94f), Px(Radius));
         dl.AddRect(origin, max, _line, Px(Radius));
 
-        // The grip: drag, Ctrl+wheel, right-click to hide.
+        // The grip: drag, Ctrl+wheel, right-click for the menu (Hide is in it).
         Vector2 gp = origin + new Vector2(pad, pad);
         ImGui.SetCursorScreenPos(gp);
         ImGui.InvisibleButton("##gp_grip", new Vector2(grip, height - 2 * pad));
         _host.PanelDragWithLastItem();
         bool gripHot = ImGui.IsItemHovered();
-        if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) _host.SetPanelOpen(Title, RynthPanelOpen.Close);
-        SafeImGui.SetItemTooltip("Drag to move. Ctrl+wheel: bigger or smaller. Right-click: hide (/rdef panels shows it again).\nDrag the window's edge narrower for a column.");
+        if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) ImGui.OpenPopup(MenuId);
+        SafeImGui.SetItemTooltip("Drag to move. Ctrl+wheel: bigger or smaller. Right-click: a menu (Hide is in it).\nDrag the window's edge narrower for a column.");
         DrawIcon(dl, RynthIcons.DotsSixVertical, gp, new Vector2(grip, height - 2 * pad), Px(11), gripHot ? _text : _faint);
 
         float x0 = gp.X + grip + gap;
@@ -115,9 +118,34 @@ internal sealed class PanelButtonsWindow
             DrawButton(dl, Buttons[i], p, cell);
         }
 
+        Menu();
         ImGui.SetCursorScreenPos(origin);
         ImGui.Dummy(new Vector2(width, height));
         return height;
+    }
+
+    private const string MenuId = "##gp_menu";
+
+    /// <summary>The grip's right-click menu: hiding the strip takes this second click, never the right-click alone.</summary>
+    private void Menu()
+    {
+        if (!ImGui.IsPopupOpen(MenuId)) return;
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, WithAlpha(_bg, 0xFA));
+        ImGui.PushStyleColor(ImGuiCol.Border, _line);
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, Px(4));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(Px(6), Px(5)));
+        bool open = ImGui.BeginPopup(MenuId);
+        ImGui.PopStyleVar(2);
+        ImGui.PopStyleColor(2);
+        if (!open) return;
+        try
+        {
+            ImGui.TextDisabled(Title);
+            ImGui.Separator();
+            if (ImGui.MenuItem("Hide Game Panels")) _host.SetPanelOpen(Title, RynthPanelOpen.Close);
+            SafeImGui.SetItemTooltip("/rdef panels, or the Shortcuts bar's right-click menu, shows it again.");
+        }
+        finally { ImGui.EndPopup(); }
     }
 
     private void DrawButton(ImDrawListPtr dl, in Button b, Vector2 p, float cell)

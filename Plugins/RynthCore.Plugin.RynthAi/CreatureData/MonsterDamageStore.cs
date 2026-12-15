@@ -29,7 +29,9 @@ namespace RynthCore.Plugin.RynthAi.CreatureData;
 /// wcid lookup:
 ///   H|&lt;wcid&gt;|&lt;name&gt;|&lt;hpToKill&gt;|&lt;samples&gt;
 ///   M|&lt;wcid&gt;|&lt;name&gt;|&lt;hp&gt;                                   (manual HP override)
-///   D|&lt;wcid&gt;|&lt;name&gt;|&lt;weaponId&gt;|&lt;element&gt;|&lt;tier&gt;|&lt;avgDamage&gt;|&lt;dmgSamples&gt;|&lt;avgCastsToKill&gt;|&lt;killSamples&gt;|&lt;critAvg&gt;|&lt;critSamples&gt;|&lt;nonCritAvg&gt;|&lt;nonCritSamples&gt;
+///   D|&lt;wcid&gt;|&lt;name&gt;|&lt;weaponId&gt;|&lt;element&gt;|&lt;tier&gt;|&lt;avgDamage&gt;|&lt;dmgSamples&gt;|&lt;avgCastsToKill&gt;|&lt;killSamples&gt;|&lt;critAvg&gt;|&lt;critSamples&gt;|&lt;nonCritAvg&gt;|&lt;nonCritSamples&gt;[|&lt;uncountedKills&gt;]
+/// The last field, written only when above 0 (an older loader ignores it, as on AD rows), counts
+/// kills whose casts weren't counted: they are in the kill count, never in casts-to-kill.
 /// (The loader also accepts the older 9/10-field name-less / crit-less D rows so existing data carries over.)
 ///
 /// Difficulty tiers (2026-10-03, <see cref="DifficultyTier"/>: the active server plugin reports
@@ -41,7 +43,7 @@ namespace RynthCore.Plugin.RynthAi.CreatureData;
 /// server without tiers, where the tier is always 0 - is today's data in today's rows, untouched. Tiers above 0
 /// are extra rows an older loader skips:
 ///   AH|&lt;tier&gt;|&lt;wcid&gt;|&lt;name&gt;|&lt;hpToKill&gt;|&lt;samples&gt;
-///   AD|&lt;tier&gt;|&lt;wcid&gt;|&lt;name&gt;|&lt;weaponId&gt;|&lt;element&gt;|&lt;spellTier&gt;|&lt;avgCastsToKill&gt;|&lt;killSamples&gt;
+///   AD|&lt;tier&gt;|&lt;wcid&gt;|&lt;name&gt;|&lt;weaponId&gt;|&lt;element&gt;|&lt;spellTier&gt;|&lt;avgCastsToKill&gt;|&lt;killSamples&gt;[|&lt;uncountedKills&gt;]
 ///   AU|&lt;tier&gt;|&lt;wcid&gt;|&lt;name&gt;|&lt;weaponId&gt;|&lt;hits&gt;|&lt;misses&gt;|&lt;secAvg&gt;|&lt;secSamples&gt;
 ///   APK|&lt;tier&gt;|&lt;wcid&gt;|&lt;name&gt;|&lt;element&gt;|&lt;kills&gt;|&lt;secAvg&gt;
 ///   AT|&lt;tier&gt;|&lt;wcid&gt;|&lt;name&gt;|&lt;element&gt;|&lt;hits&gt;|&lt;avg&gt;|&lt;max&gt;
@@ -57,7 +59,7 @@ namespace RynthCore.Plugin.RynthAi.CreatureData;
 /// Records go to <see cref="Difficulty"/> (the tier where the player stands, set each tick);
 /// readers without a tier argument read it too, and the Damage panel passes the tier it shows.
 /// </summary>
-internal sealed class MonsterDamageStore
+internal sealed partial class MonsterDamageStore
 {
     private const double Alpha = 0.25; // EMA weight for each new sample
 
@@ -67,6 +69,7 @@ internal sealed class MonsterDamageStore
         public int    Samples;         // damage observations
         public double AvgCastsToKill;  // avg number of these casts to kill the mob
         public int    KillSamples;     // kills observed with this cast as the finisher
+        public int    UncountedKills;  // kills credited to it whose casts weren't counted (no casts-to-kill sample)
         public double CritAvg;         // avg damage of CRITICAL hits
         public int    CritSamples;     // crit observations
         public double NonCritAvg;      // avg damage of non-crit hits
@@ -123,6 +126,7 @@ internal sealed class MonsterDamageStore
     {
         public double AvgCastsToKill;
         public int    KillSamples;
+        public int    UncountedKills;   // as CastStat.UncountedKills
     }
 
     /// <summary>What one difficulty tier above 0 changes about one monster (see the class comment).</summary>
@@ -180,7 +184,10 @@ internal sealed class MonsterDamageStore
         {
             _byWcid.Clear();
             _byTier.Clear();
+            _probes.Clear();
+            _pickIndexStale = true;
             _defaultWeapon = 0;
+            _unmoved.Clear();
             _dirty = false;
             _filePath = string.IsNullOrWhiteSpace(charFolder)
                 ? string.Empty
@@ -195,7 +202,10 @@ internal sealed class MonsterDamageStore
         {
             _byWcid.Clear();
             _byTier.Clear();
+            _probes.Clear();
+            _pickIndexStale = true;
             _defaultWeapon = 0;
+            _unmoved.Clear();
             if (string.IsNullOrEmpty(_filePath) || !File.Exists(_filePath)) return;
 
             try
@@ -209,6 +219,14 @@ internal sealed class MonsterDamageStore
                     if (f.Length >= 2 && f[0].Length >= 2 && f[0][0] == 'A' && f[0] != "A")
                     {
                         LoadTierRow(f);
+                    }
+                    else if (f.Length >= 2 && (f[0] == "PT" || f[0] == "PD"))
+                    {
+                        LoadProbeRow(f);
+                    }
+                    else if (f.Length >= 2 && f[0] == "UP")
+                    {
+                        LoadUnmovedRow(f);
                     }
                     else if (f.Length >= 2 && f[0] == "DEF")
                     {
@@ -358,6 +376,7 @@ internal sealed class MonsterDamageStore
                                 if (double.TryParse(f[12], NumberStyles.Float, CultureInfo.InvariantCulture, out double nca)) cast.NonCritAvg = nca;
                                 if (int.TryParse(f[13], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ncs)) cast.NonCritSamples = ncs;
                             }
+                            if (hasName && f.Length >= 15) int.TryParse(f[14], NumberStyles.Integer, CultureInfo.InvariantCulture, out cast.UncountedKills);
                             p.Casts[CastKey(wid, f[b + 1], tier)] = cast;
                         }
                     }
@@ -379,7 +398,7 @@ internal sealed class MonsterDamageStore
     {
         var gone = new List<uint>();
         foreach (uint w in _byWcid.Keys) if (PlayerWeenies.IsPlayerWcid(w)) gone.Add(w);
-        foreach (uint w in gone) _byWcid.Remove(w);
+        foreach (uint w in gone) { _byWcid.Remove(w); _probes.Remove(w); }
         var tierGone = new List<(uint, int)>();
         foreach (var k in _byTier.Keys) if (PlayerWeenies.IsPlayerWcid(k.Wcid)) tierGone.Add(k);
         foreach (var k in tierGone) _byTier.Remove(k);
@@ -410,6 +429,7 @@ internal sealed class MonsterDamageStore
                     var k = new KillStat();
                     double.TryParse(f[7], NumberStyles.Float, inv, out k.AvgCastsToKill);
                     int.TryParse(f[8], NumberStyles.Integer, inv, out k.KillSamples);
+                    if (f.Length >= 10) int.TryParse(f[9], NumberStyles.Integer, inv, out k.UncountedKills);
                     tp.Kills[CastKey(wid, f[5], spellTier)] = k;
                 }
                 break;
@@ -493,7 +513,7 @@ internal sealed class MonsterDamageStore
         if (_byTier.Count == 0) return;
         sb.Append("# Above tier 0: the server's difficulty tiers (scaled worlds, copies); tier 0 is the rows above:\n");
         sb.Append("# AH|tier|wcid|name|hpToKill|samples\n");
-        sb.Append("# AD|tier|wcid|name|weaponId|element|spellTier|avgCastsToKill|killSamples\n");
+        sb.Append("# AD|tier|wcid|name|weaponId|element|spellTier|avgCastsToKill|killSamples[|uncountedKills]\n");
         sb.Append("# AU|tier|wcid|name|weaponId|hits|misses|secToKillAvg|secSamples\n");
         sb.Append("# APK|tier|wcid|name|summonElement|kills|secToKillAvg\n");
         sb.Append("# AT|tier|wcid|name|element|hitsTaken|avgDamageTaken|maxDamageTaken\n");
@@ -510,9 +530,11 @@ internal sealed class MonsterDamageStore
             foreach (var k in tp.Kills)
             {
                 string[] kp = k.Key.Split('|'); // weaponId|element|tier
-                if (kp.Length < 3 || k.Value.KillSamples <= 0) continue;
+                if (kp.Length < 3 || k.Value.KillSamples + k.Value.UncountedKills <= 0) continue;
                 sb.Append("AD|").Append(head).Append('|').Append(kp[0]).Append('|').Append(kp[1]).Append('|').Append(kp[2]).Append('|')
-                  .Append(Num(k.Value.AvgCastsToKill)).Append('|').Append(k.Value.KillSamples).Append('\n');
+                  .Append(Num(k.Value.AvgCastsToKill)).Append('|').Append(k.Value.KillSamples);
+                if (k.Value.UncountedKills > 0) sb.Append('|').Append(k.Value.UncountedKills);
+                sb.Append('\n');
             }
             foreach (var u in tp.Weapons)
                 sb.Append("AU|").Append(head).Append('|').Append(u.Key).Append('|')
@@ -548,7 +570,7 @@ internal sealed class MonsterDamageStore
                 sb.Append("# W|wcid|name|weaponId   (per-monster weapon override, set in the Damage panel)\n");
                 sb.Append("# O|wcid|name|offhandId  (per-monster offhand override, set in the Damage panel)\n");
                 sb.Append("# P|wcid|name|E:element or I:essenceId  (per-monster pet choice; none = Auto)\n");
-                sb.Append("# D|wcid|name|weaponId|element|tier|avgDamage|dmgSamples|avgCastsToKill|killSamples|critAvg|critSamples|nonCritAvg|nonCritSamples\n");
+                sb.Append("# D|wcid|name|weaponId|element|tier|avgDamage|dmgSamples|avgCastsToKill|killSamples|critAvg|critSamples|nonCritAvg|nonCritSamples[|uncountedKills]\n");
                 sb.Append("# DEF|weaponId   (per-character default weapon — fallback for every monster without its own override)\n");
                 sb.Append("# U|wcid|name|weaponId|hits|misses|secToKillAvg|secSamples   (accuracy and fight length per weapon)\n");
                 sb.Append("# PK|wcid|name|summonElement (none = no summon)|kills|secToKillAvg\n");
@@ -558,6 +580,7 @@ internal sealed class MonsterDamageStore
                 sb.Append("#   90 deg of your facing (ACE counts the shield), behind = outside it, unknown = not measurable; avg = mean)\n");
                 if (_defaultWeapon != 0)
                     sb.Append("DEF|").Append(_defaultWeapon).Append('\n');
+                AppendUnmovedRows(sb);
                 foreach (var kv in _byWcid)
                 {
                     var p = kv.Value;
@@ -601,10 +624,13 @@ internal sealed class MonsterDamageStore
                           .Append(Num(v.Avg)).Append('|').Append(v.Samples).Append('|')
                           .Append(Num(v.AvgCastsToKill)).Append('|').Append(v.KillSamples).Append('|')
                           .Append(Num(v.CritAvg)).Append('|').Append(v.CritSamples).Append('|')
-                          .Append(Num(v.NonCritAvg)).Append('|').Append(v.NonCritSamples).Append('\n');
+                          .Append(Num(v.NonCritAvg)).Append('|').Append(v.NonCritSamples);
+                        if (v.UncountedKills > 0) sb.Append('|').Append(v.UncountedKills);
+                        sb.Append('\n');
                     }
                 }
                 AppendTierRows(sb);
+                AppendProbeRows(sb);
 
                 string tmp = _filePath + ".tmp";
                 File.WriteAllText(tmp, sb.ToString());
@@ -652,7 +678,8 @@ internal sealed class MonsterDamageStore
     /// Fold a confirmed kill into both the wcid's HP-to-kill estimate (from total
     /// damage) and the finishing cast's casts-to-kill estimate (from the fight's
     /// cast count). For a one-shot that finishing cast is the single cast, so
-    /// AvgCastsToKill → 1.
+    /// AvgCastsToKill → 1. A <paramref name="castCount"/> of 0 is a kill whose casts
+    /// weren't counted (an area kill): it is counted as a kill and leaves casts-to-kill alone.
     /// </summary>
     public void RecordKill(uint weaponId, uint wcid, string name, string element, int tier, int castCount, double totalDamage)
     {
@@ -673,14 +700,15 @@ internal sealed class MonsterDamageStore
                     tp.HpPool = tp.HpSamples == 0 ? totalDamage : tp.HpPool + Alpha * (totalDamage - tp.HpPool);
                     tp.HpSamples++;
                 }
+                GetCast(wcid, weaponId, element, tier);
+                string key = CastKey(weaponId, element, tier);
+                if (!tp.Kills.TryGetValue(key, out var k)) tp.Kills[key] = k = new KillStat();
                 if (castCount > 0)
                 {
-                    GetCast(wcid, weaponId, element, tier);
-                    string key = CastKey(weaponId, element, tier);
-                    if (!tp.Kills.TryGetValue(key, out var k)) tp.Kills[key] = k = new KillStat();
                     k.AvgCastsToKill = k.KillSamples == 0 ? castCount : k.AvgCastsToKill + Alpha * (castCount - k.AvgCastsToKill);
                     k.KillSamples++;
                 }
+                else k.UncountedKills++;
                 _dirty = true;
                 return;
             }
@@ -689,12 +717,13 @@ internal sealed class MonsterDamageStore
                 p.HpPool = p.HpSamples == 0 ? totalDamage : p.HpPool + Alpha * (totalDamage - p.HpPool);
                 p.HpSamples++;
             }
+            var s = GetCast(wcid, weaponId, element, tier);
             if (castCount > 0)
             {
-                var s = GetCast(wcid, weaponId, element, tier);
                 s.AvgCastsToKill = s.KillSamples == 0 ? castCount : s.AvgCastsToKill + Alpha * (castCount - s.AvgCastsToKill);
                 s.KillSamples++;
             }
+            else s.UncountedKills++;
             _dirty = true;
         }
     }
@@ -913,9 +942,9 @@ internal sealed class MonsterDamageStore
             int bestTier = 0, bestKills = -1;
             foreach (var c in p.Casts)
             {
-                if (c.Value.KillSamples > bestKills)
+                if (c.Value.KillSamples + c.Value.UncountedKills > bestKills)
                 {
-                    bestKills = c.Value.KillSamples;
+                    bestKills = c.Value.KillSamples + c.Value.UncountedKills;
                     string[] kp = c.Key.Split('|'); // weaponId|element|tier
                     if (kp.Length >= 3 && int.TryParse(kp[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int t))
                         bestTier = t;
@@ -983,13 +1012,127 @@ internal sealed class MonsterDamageStore
         }
     }
 
-    /// <summary>User-entered HP override for this wcid (0 = none). Authoritative when &gt; 0.</summary>
-    public double GetManualHp(uint wcid)
+    private Func<uint, string>? _nameLookup;
+
+    /// <summary>The monster name the creature data gives a wcid ("" unknown): it names picks that were
+    /// saved without one.</summary>
+    public Func<uint, string>? NameLookup
     {
-        if (wcid == 0) return 0;
-        lock (_lock)
-            return _byWcid.TryGetValue(wcid, out var p) ? p.HpManual : 0;
+        get => _nameLookup;
+        set { lock (_lock) { _nameLookup = value; _pickIndexStale = true; } }
     }
+
+    /// <summary>A number that changes when <see cref="NameLookup"/> may know a wcid it didn't before:
+    /// a pick still without a name is asked about again then, and only then.</summary>
+    public Func<int>? NameRevision { get; set; }
+
+    // The profiles that hold any pick, by monster name: what a wcid without a pick of its own asks,
+    // instead of walking every profile (the Damage panel asks four times a row, twice a second, and
+    // combat asks too). Built when first needed after a pick is set or cleared, a pick's holder is
+    // named, or the profiles are loaded or removed. Kills aren't kept here: they are read when asked.
+    private readonly Dictionary<string, List<(uint Wcid, WcidProfile Profile)>> _picksByName =
+        new(StringComparer.OrdinalIgnoreCase);
+    private bool _pickIndexStale = true;
+    private bool _picksWithoutName;     // some holder has no name yet
+    private int _pickIndexRevision;     // NameRevision when the index was built
+
+    /// <summary>Test seam: profiles looked at to answer one wcid's lookup from the others, index builds included.</summary>
+    internal long PickProfilesWalked { get; private set; }
+
+    private static bool HasPick(WcidProfile p) =>
+        p.HpManual > 0 || p.WeaponManual != 0 || p.OffhandManual != 0 || p.PetManual.Length > 0;
+
+    /// <summary>The profiles with a pick under a monster name; null = none. Caller holds _lock.</summary>
+    private List<(uint Wcid, WcidProfile Profile)>? PickHoldersLocked(string name)
+    {
+        if (_picksWithoutName && (NameRevision?.Invoke() ?? 0) != _pickIndexRevision) _pickIndexStale = true;
+        if (_pickIndexStale) BuildPickIndexLocked();
+        return _picksByName.TryGetValue(name, out var holders) ? holders : null;
+    }
+
+    private void BuildPickIndexLocked()
+    {
+        _picksByName.Clear();
+        _picksWithoutName = false;
+        _pickIndexRevision = NameRevision?.Invoke() ?? 0;
+        foreach (var kv in _byWcid)
+        {
+            PickProfilesWalked++;
+            if (!HasPick(kv.Value)) continue;
+            string n = NameOfLocked(kv.Key, kv.Value);
+            if (n.Length == 0) { _picksWithoutName = true; continue; }
+            if (!_picksByName.TryGetValue(n, out var holders)) _picksByName[n] = holders = new();
+            holders.Add((kv.Key, kv.Value));
+        }
+        _pickIndexStale = false;   // the names filled in above are in it
+    }
+
+    /// <summary>
+    /// A Damage-panel pick for a monster: this wcid's own, else that of another wcid with the same
+    /// name (<paramref name="name"/>, else the name stored for this wcid). A name covers several
+    /// weenies and the panel shows them as one row, so a kind first met after the pick was made takes
+    /// it too. Of several such, the one with the most kills, then the lowest wcid. Nothing is copied.
+    /// </summary>
+    private T Pick<T>(uint wcid, string? name, Func<WcidProfile, T> read, Func<T, bool> isSet, T none)
+    {
+        if (NotMonster(wcid)) return none;
+        lock (_lock)
+        {
+            _byWcid.TryGetValue(wcid, out var own);
+            if (own != null && isSet(read(own))) return read(own);
+            string n = SafeName(name);
+            if (n.Length == 0 && own != null) n = NameOfLocked(wcid, own);
+            if (n.Length == 0) return none;
+            var holders = PickHoldersLocked(n);
+            if (holders == null) return none;
+            T found = none;
+            int foundKills = -1;
+            uint foundWcid = 0;
+            foreach (var (other, p) in holders)
+            {
+                PickProfilesWalked++;
+                T value = read(p);
+                if (other == wcid || !isSet(value)) continue;
+                int kills = 0;
+                foreach (var c in p.Casts.Values) kills += c.KillSamples + c.UncountedKills;
+                if (kills > foundKills || (kills == foundKills && other < foundWcid)) { found = value; foundKills = kills; foundWcid = other; }
+            }
+            return found;
+        }
+    }
+
+    /// <summary>A profile's monster name, filled from <see cref="NameLookup"/> when it has none. Caller holds _lock.</summary>
+    private string NameOfLocked(uint wcid, WcidProfile p)
+    {
+        if (p.Name.Length == 0 && NameLookup != null)
+        {
+            string n = SafeName(NameLookup(wcid));
+            if (n.Length > 0)
+            {
+                p.Name = n;
+                _dirty = true;
+                if (HasPick(p)) _pickIndexStale = true;
+            }
+        }
+        return p.Name;
+    }
+
+    /// <summary>Every wcid the store holds under a monster name (none for ""): a pick made or cleared on
+    /// a row is made or cleared on all of them.</summary>
+    public List<uint> WcidsNamed(string name)
+    {
+        var list = new List<uint>();
+        string n = SafeName(name);
+        if (n.Length == 0) return list;
+        lock (_lock)
+            foreach (var kv in _byWcid)
+                if (NameOfLocked(kv.Key, kv.Value).Equals(n, StringComparison.OrdinalIgnoreCase)) list.Add(kv.Key);
+        return list;
+    }
+
+    /// <summary>User-entered HP override for this monster (0 = none; see <see cref="Pick{T}"/>). Authoritative when &gt; 0.</summary>
+    public double GetManualHp(uint wcid, string? name = null)
+        => Pick(wcid, name, static p => p.HpManual, static v => v > 0, 0.0);
 
     /// <summary>Set (or clear, with hp &lt;= 0) the manual HP override for a wcid. Persists on next save.</summary>
     public void SetManualHp(uint wcid, double hp, string? name = null)
@@ -999,18 +1142,15 @@ internal sealed class MonsterDamageStore
         {
             var p = Get(wcid);
             p.HpManual = hp <= 0 ? 0 : hp;
+            _pickIndexStale = true;
             if (!string.IsNullOrEmpty(name)) SetNameLocked(wcid, name);
             _dirty = true;
         }
     }
 
-    /// <summary>User-picked weapon override for this wcid (0 = none, fall back to GetBestWeapon).</summary>
-    public uint GetManualWeapon(uint wcid)
-    {
-        if (wcid == 0) return 0;
-        lock (_lock)
-            return _byWcid.TryGetValue(wcid, out var p) ? p.WeaponManual : 0;
-    }
+    /// <summary>User-picked weapon override for this monster (0 = none, fall back to GetBestWeapon; see <see cref="Pick{T}"/>).</summary>
+    public uint GetManualWeapon(uint wcid, string? name = null)
+        => Pick(wcid, name, static p => p.WeaponManual, static v => v != 0, 0u);
 
     /// <summary>Set (0 clears) the per-monster weapon override. Persists on next save.</summary>
     public void SetManualWeapon(uint wcid, uint weaponId, string? name = null)
@@ -1020,18 +1160,15 @@ internal sealed class MonsterDamageStore
         {
             var p = Get(wcid);
             p.WeaponManual = weaponId;
+            _pickIndexStale = true;
             if (!string.IsNullOrEmpty(name)) SetNameLocked(wcid, name);
             _dirty = true;
         }
     }
 
-    /// <summary>Per-monster pet choice: "" = Auto, "E:&lt;element&gt;", or "I:&lt;essence id&gt;".</summary>
-    public string GetManualPet(uint wcid)
-    {
-        if (wcid == 0) return "";
-        lock (_lock)
-            return _byWcid.TryGetValue(wcid, out var p) ? p.PetManual : "";
-    }
+    /// <summary>Per-monster pet choice: "" = Auto, "E:&lt;element&gt;", or "I:&lt;essence id&gt;" (see <see cref="Pick{T}"/>).</summary>
+    public string GetManualPet(uint wcid, string? name = null)
+        => Pick(wcid, name, static p => p.PetManual, static v => v.Length > 0, "");
 
     /// <summary>Set ("" = Auto) the per-monster pet choice. Persists on next save.</summary>
     public void SetManualPet(uint wcid, string choice, string? name = null)
@@ -1041,18 +1178,15 @@ internal sealed class MonsterDamageStore
         {
             var p = Get(wcid);
             p.PetManual = (choice ?? "").Replace('|', ' ').Trim();
+            _pickIndexStale = true;
             if (!string.IsNullOrEmpty(name)) SetNameLocked(wcid, name);
             _dirty = true;
         }
     }
 
-    /// <summary>User-picked offhand override for this wcid (0 = none). Stored only — combat does not equip it.</summary>
-    public uint GetManualOffhand(uint wcid)
-    {
-        if (wcid == 0) return 0;
-        lock (_lock)
-            return _byWcid.TryGetValue(wcid, out var p) ? p.OffhandManual : 0;
-    }
+    /// <summary>User-picked offhand override for this monster (0 = none; see <see cref="Pick{T}"/>).</summary>
+    public uint GetManualOffhand(uint wcid, string? name = null)
+        => Pick(wcid, name, static p => p.OffhandManual, static v => v != 0, 0u);
 
     /// <summary>Set (0 clears) the per-monster offhand override. Persists on next save.</summary>
     public void SetManualOffhand(uint wcid, uint offhandId, string? name = null)
@@ -1062,105 +1196,32 @@ internal sealed class MonsterDamageStore
         {
             var p = Get(wcid);
             p.OffhandManual = offhandId;
+            _pickIndexStale = true;
             if (!string.IsNullOrEmpty(name)) SetNameLocked(wcid, name);
             _dirty = true;
         }
     }
 
-    /// <summary>
-    /// The weapon the system "thinks is best" for this wcid, from learned data:
-    /// fewest average casts-to-kill (weapons with KillSamples ≥ 2), else highest
-    /// average damage-per-cast (weapons with Samples ≥ 3). Aggregated per weaponId
-    /// across the wcid's element/tier rows. Returns 0 when there isn't enough data.
-    /// Fewest-casts naturally captures element effectiveness empirically (the wand
-    /// that kills a fire-weak mob fastest tends to be the fire wand).
-    /// </summary>
-    /// <summary>
-    /// The damage element that has worked best on this monster (fewest casts to
-    /// kill, else highest average damage), from the Damage tab's learned rows.
-    /// "" when nothing is learned yet.
-    /// </summary>
-    public string GetBestElement(uint wcid)
+    /// <summary>The monsters with a pick set in the Damage panel (weapon, offhand, pet or HP), in wcid
+    /// order, with the name stored for each ("" none).</summary>
+    public List<(uint Wcid, string Name)> PickedMonsters()
     {
-        if (wcid == 0) return "";
+        var list = new List<(uint Wcid, string Name)>();
         lock (_lock)
-        {
-            if (!_byWcid.TryGetValue(wcid, out var p) || p.Casts.Count == 0) return "";
-            var byElem = new Dictionary<string, (double castsW, int kills, double dmgW, int dmg)>(StringComparer.OrdinalIgnoreCase);
-            foreach (var c in p.Casts)
+            foreach (var kv in _byWcid)
             {
-                string[] kp = c.Key.Split('|'); // weaponId|element|tier
-                if (kp.Length < 2 || string.IsNullOrWhiteSpace(kp[1])) continue;
-                var v = c.Value;
-                byElem.TryGetValue(kp[1], out var a);
-                a.castsW += v.AvgCastsToKill * v.KillSamples;
-                a.kills  += v.KillSamples;
-                a.dmgW   += v.Avg * v.Samples;
-                a.dmg    += v.Samples;
-                byElem[kp[1]] = a;
+                var p = kv.Value;
+                if (!NotMonster(kv.Key) && (p.HpManual > 0 || p.WeaponManual != 0 || p.OffhandManual != 0 || p.PetManual.Length > 0))
+                    list.Add((kv.Key, p.Name));
             }
-            string bestByCasts = ""; double bestCasts = double.MaxValue;
-            string bestByDmg   = ""; double bestDmg   = 0;
-            foreach (var kv in byElem)
-            {
-                var a = kv.Value;
-                if (a.kills >= 2)
-                {
-                    double avgCasts = a.castsW / a.kills;
-                    if (avgCasts > 0 && avgCasts < bestCasts) { bestCasts = avgCasts; bestByCasts = kv.Key; }
-                }
-                if (a.dmg >= 3)
-                {
-                    double avgDmg = a.dmgW / a.dmg;
-                    if (avgDmg > bestDmg) { bestDmg = avgDmg; bestByDmg = kv.Key; }
-                }
-            }
-            return bestByCasts.Length > 0 ? bestByCasts : bestByDmg;
-        }
+        list.Sort((a, b) => a.Wcid.CompareTo(b.Wcid));
+        return list;
     }
 
-    public uint GetBestWeapon(uint wcid)
+    /// <summary>The name stored for a wcid ("" none).</summary>
+    public string StoredName(uint wcid)
     {
-        if (wcid == 0) return 0;
-        lock (_lock)
-        {
-            if (!_byWcid.TryGetValue(wcid, out var p) || p.Casts.Count == 0) return 0;
-
-            // Aggregate per weaponId (sample-weighted) across element/tier rows.
-            var byWeapon = new Dictionary<uint, (double castsW, int kills, double dmgW, int dmg)>();
-            foreach (var c in p.Casts)
-            {
-                string[] kp = c.Key.Split('|'); // weaponId|element|tier
-                if (kp.Length < 1
-                    || !uint.TryParse(kp[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint wid)
-                    || wid == 0) continue;
-                var v = c.Value;
-                byWeapon.TryGetValue(wid, out var a);
-                a.castsW += v.AvgCastsToKill * v.KillSamples;
-                a.kills  += v.KillSamples;
-                a.dmgW   += v.Avg * v.Samples;
-                a.dmg    += v.Samples;
-                byWeapon[wid] = a;
-            }
-
-            uint bestByCasts = 0; double bestCasts = double.MaxValue;
-            uint bestByDmg   = 0; double bestDmg   = 0;
-            foreach (var kv in byWeapon)
-            {
-                var a = kv.Value;
-                if (a.kills >= 2)
-                {
-                    double avgCasts = a.castsW / a.kills;
-                    if (avgCasts > 0 && avgCasts < bestCasts) { bestCasts = avgCasts; bestByCasts = kv.Key; }
-                }
-                if (a.dmg >= 3)
-                {
-                    double avgDmg = a.dmgW / a.dmg;
-                    if (avgDmg > bestDmg) { bestDmg = avgDmg; bestByDmg = kv.Key; }
-                }
-            }
-            return bestByCasts != 0 ? bestByCasts : bestByDmg;
-        }
+        lock (_lock) return _byWcid.TryGetValue(wcid, out var p) ? p.Name : "";
     }
 
     /// <summary>The per-character default weapon (0 = unset). Every monster without its own
@@ -1203,6 +1264,14 @@ internal sealed class MonsterDamageStore
             }
             if (removed)
             {
+                // The deleted numbers' probe goes with them: the element is tried again.
+                int e = ElementIndex(element);
+                if (e >= 0 && _probes.TryGetValue(wcid, out var probe))
+                {
+                    probe.Tries.Remove((e, tier));
+                    if (probe.DoneTier == tier) probe.DoneMask = 0;
+                    if (probe.Tries.Count == 0 && probe.DoneMask == 0) _probes.Remove(wcid);
+                }
                 if (!anyTier && p.Casts.Count == 0 && p.HpSamples == 0 && p.HpManual <= 0 && p.HpPool <= 0
                     && p.WeaponManual == 0 && p.OffhandManual == 0 && p.PetManual.Length == 0
                     && p.Weapons.Count == 0 && p.Pets.Count == 0 && p.Taken.Count == 0 && p.ShieldTaken.Count == 0)
@@ -1219,11 +1288,13 @@ internal sealed class MonsterDamageStore
         lock (_lock)
         {
             bool removed = _byWcid.Remove(wcid);
+            removed |= _unmoved.Remove(wcid);
+            removed |= _probes.Remove(wcid);
             var tierKeys = new List<(uint, int)>();
             foreach (var k in _byTier.Keys) if (k.Wcid == wcid) tierKeys.Add(k);
             foreach (var k in tierKeys) _byTier.Remove(k);
             removed |= tierKeys.Count > 0;
-            if (removed) _dirty = true;
+            if (removed) { _dirty = true; _pickIndexStale = true; }
             return removed;
         }
     }
@@ -1249,12 +1320,13 @@ internal sealed class MonsterDamageStore
                 foreach (var c in p.Casts.Values)
                 {
                     c.Avg = 0; c.Samples = 0;
-                    c.AvgCastsToKill = 0; c.KillSamples = 0;
+                    c.AvgCastsToKill = 0; c.KillSamples = 0; c.UncountedKills = 0;
                     c.CritAvg = 0; c.CritSamples = 0;
                     c.NonCritAvg = 0; c.NonCritSamples = 0;
                 }
             }
             _byTier.Clear();   // every difficulty tier's numbers are learned statistics too
+            _probes.Clear();
             _dirty = true;
         }
     }
@@ -1266,7 +1338,11 @@ internal sealed class MonsterDamageStore
         double AvgDamage, int DmgSamples,
         double AvgCritDamage, int CritSamples,
         double AvgNonCritDamage, int NonCritSamples,
-        double AvgCastsToKill, int KillSamples);
+        double AvgCastsToKill, int KillSamples, int UncountedKills = 0)
+    {
+        /// <summary>Every kill credited to this cast. <see cref="KillSamples"/> are those behind <see cref="AvgCastsToKill"/>.</summary>
+        public int Kills => KillSamples + UncountedKills;
+    }
 
     /// <summary>Snapshot all learned rows for live display. Cheap; copies under lock.</summary>
     public List<DamageRow> Snapshot() => Snapshot(0);
@@ -1293,15 +1369,15 @@ internal sealed class MonsterDamageStore
                     string element = kp.Length >= 2 ? kp[1] : "";
                     int tier = kp.Length >= 3 && int.TryParse(kp[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int t) ? t : 0;
                     var v = c.Value;
-                    double casts = v.AvgCastsToKill; int kills = v.KillSamples;
+                    double casts = v.AvgCastsToKill; int kills = v.KillSamples, uncounted = v.UncountedKills;
                     if (difficulty > 0)
                     {
-                        if (tp != null && tp.Kills.TryGetValue(c.Key, out var k)) { casts = k.AvgCastsToKill; kills = k.KillSamples; }
-                        else { casts = 0; kills = 0; }
+                        if (tp != null && tp.Kills.TryGetValue(c.Key, out var k)) { casts = k.AvgCastsToKill; kills = k.KillSamples; uncounted = k.UncountedKills; }
+                        else { casts = 0; kills = 0; uncounted = 0; }
                     }
                     list.Add(new DamageRow(kv.Key, p.Name, hpPool, p.HpManual, weaponId, element, tier,
                         v.Avg, v.Samples, v.CritAvg, v.CritSamples, v.NonCritAvg, v.NonCritSamples,
-                        casts, kills));
+                        casts, kills, uncounted));
                 }
             }
         }
@@ -1312,7 +1388,10 @@ internal sealed class MonsterDamageStore
     {
         string n = SafeName(name);
         if (n.Length == 0) return;
-        Get(wcid).Name = n;
+        var p = Get(wcid);
+        if (p.Name == n) return;
+        p.Name = n;
+        if (HasPick(p)) _pickIndexStale = true;
     }
 
     private WcidProfile Get(uint wcid)

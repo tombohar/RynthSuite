@@ -6,6 +6,9 @@ using RynthCore.PluginSdk;
 
 namespace RynthCore.Plugin.RynthAi;
 
+/// <summary>Which level of <see cref="PetChoice"/>'s order decided.</summary>
+internal enum PetBasis { None, PickedEssence, PickedElement, Rule, Setting, DefaultRule, Weakness }
+
 /// <summary>
 /// Which combat pet to summon for a monster. The Damage panel stores a choice per
 /// monster (wcid): Auto (""), an element ("E:Cold"), or a specific essence
@@ -127,7 +130,15 @@ internal static class PetChoice
         List<(int Id, string Name, PetDeviceInfo Info)> list, string choice,
         CreatureData.CreatureWeakness.Ranking? weakness, out string reason, string ruleElement = "",
         string preferElement = "", string defaultElement = "")
+        => Order(list, choice, weakness, out reason, out _, ruleElement, preferElement, defaultElement);
+
+    /// <summary>The same, saying which level decided (<paramref name="basis"/>; None: the Items order stands).</summary>
+    public static List<(int Id, string Name, string Element)> Order(
+        List<(int Id, string Name, PetDeviceInfo Info)> list, string choice,
+        CreatureData.CreatureWeakness.Ranking? weakness, out string reason, out PetBasis basis, string ruleElement = "",
+        string preferElement = "", string defaultElement = "")
     {
+        basis = PetBasis.None;
         static List<(int Id, string Name, string Element)> Out(IEnumerable<(int Id, string Name, PetDeviceInfo Info)> l)
             => l.Select(d => (d.Id, d.Name, d.Info.ElementText)).ToList();
         choice ??= "";
@@ -141,6 +152,7 @@ internal static class PetChoice
             reason = idx >= 0 ? $"picked {list[idx].Name}" : "picked essence not in pack, using Auto";
             if (idx >= 0)
             {
+                basis = PetBasis.PickedEssence;
                 var pick = list[idx];
                 var rest = new List<(int Id, string Name, PetDeviceInfo Info)>(list);
                 rest.RemoveAt(idx);
@@ -153,6 +165,7 @@ internal static class PetChoice
         if (choice.StartsWith("E:", StringComparison.Ordinal))
         {
             string want = choice.Substring(2);
+            basis = PetBasis.PickedElement;
             var ordered = list.OrderBy(d => Rank(d.Info, want)).ToList();
             reason = ordered.Count > 0 && Rank(ordered[0].Info, want) < 3
                 ? $"{want} chosen" : $"{want} chosen, but no {want} essence; using the first";
@@ -173,20 +186,21 @@ internal static class PetChoice
         string why = "";
         string note = "";
         string re = NormalizeElement(ruleElement);
-        if (re.Length > 0 && have.Contains(re)) { autoElem = re; why = "Monsters rule"; }
+        if (re.Length > 0 && have.Contains(re)) { autoElem = re; why = "Monsters rule"; basis = PetBasis.Rule; }
         string pe = NormalizeElement(preferElement);
         if (autoElem.Length == 0 && pe.Length > 0)
         {
-            if (have.Contains(pe)) { autoElem = pe; why = "Pet element setting"; }
+            if (have.Contains(pe)) { autoElem = pe; why = "Pet element setting"; basis = PetBasis.Setting; }
             else note = $"Pet element {pe}, but no {pe} essence; ";
         }
         string de = NormalizeElement(defaultElement);
-        if (autoElem.Length == 0 && de.Length > 0 && have.Contains(de)) { autoElem = de; why = "Monsters rule"; }
+        if (autoElem.Length == 0 && de.Length > 0 && have.Contains(de)) { autoElem = de; why = "Monsters rule"; basis = PetBasis.DefaultRule; }
         if (autoElem.Length == 0 && weakness != null)
             foreach (var (elem, mult) in weakness.Order)
             {
                 if (!have.Contains(elem)) continue;
                 autoElem = elem;
+                basis = PetBasis.Weakness;
                 why = double.IsNaN(mult) ? weakness.Source : $"{weakness.Source}, takes {mult:0.0#}x";
                 break;
             }

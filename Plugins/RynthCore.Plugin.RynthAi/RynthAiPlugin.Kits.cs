@@ -330,7 +330,7 @@ public sealed partial class RynthAiPlugin
         if (mh > 0)
         {
             int hp = (int)(h * 100UL / mh);
-            int line = Math.Max(s.HealAt, Math.Max(s.EmergencyHealAt, s.StaminaToHealthAt));
+            int line = Math.Max(s.HealAt, Math.Max(s.EmergencyHealLine, s.StaminaToHealthLine));
             if (hp <= line) return $"health {hp}% (Heal At {line}%)";
         }
         if (mst > 0)

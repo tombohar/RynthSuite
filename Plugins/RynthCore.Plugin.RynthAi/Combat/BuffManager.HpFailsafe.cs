@@ -90,7 +90,7 @@ public partial class BuffManager
     /// <summary>Once per heartbeat while the macro runs, before the pacing gate.</summary>
     private void TickHpFailsafe()
     {
-        int at = _settings.EmergencyHealAt;
+        int at = _settings.EmergencyHealLine;
         if (at <= 0 || _vitals.MaxHealth <= 0 || _recallPending || Portaling()) { ResetHpFailsafe(); return; }
         int hp = _vitals.HealthPct;
         DateTime now = Now;

@@ -34,6 +34,14 @@ internal sealed class DungeonDoorway
     public double Nx, Ny;
     /// <summary>Horizontal width of the opening.</summary>
     public double Width;
+    /// <summary>
+    /// What a body has to pass through (DungeonPathfinder.Tight.cs): the width of the whole opening, every portal
+    /// polygon that shares an edge with the one <see cref="Width"/> is of, whichever cell it belongs to (an opening
+    /// cut into two or more polygons is one opening), and its height from the doorway's foot (<see cref="Z"/>),
+    /// measured in the opening's plane (a hatch at the top of a stair leans). 0: not measured (a doorway made by
+    /// hand in a test).
+    /// </summary>
+    public double ClearWidth, ClearHeight;
 
     public bool IsWide => Width >= DungeonGeometry.WideOpeningMeters;
 
@@ -170,14 +178,18 @@ internal sealed class DungeonGeometry
             g.AddWallToGrid(seg);
         }
 
-        // Portal polygons per cell: centre, horizontal normal, width.
+        // Portal polygons per cell: centre, horizontal normal, width. And all of them by place, for the size of
+        // the whole opening one is part of (ClearSize).
         var portals = new Dictionary<uint, List<PortalPoly>>();
+        var allPortals = new PortalGrid();
         foreach (var (cell, v) in portalPolys)
         {
             if (v == null || v.Length < 3) continue;
             if (!TryPortalPoly(v, out var pp)) continue;
             if (!portals.TryGetValue(cell, out var list)) portals[cell] = list = new List<PortalPoly>();
+            pp = pp.Numbered(allPortals.Count);
             list.Add(pp);
+            allPortals.Add(pp);
         }
 
         foreach (var node in graph.Values)
@@ -187,7 +199,7 @@ internal sealed class DungeonGeometry
                 if (nb <= node.CellId) continue;                 // each edge once
                 if (!graph.TryGetValue(nb, out var other)) continue;
                 if (!portals.TryGetValue(node.CellId, out var aList) || !portals.TryGetValue(nb, out var bList)) continue;
-                if (TryMatch(g, node, other, aList, bList, out var door))
+                if (TryMatch(g, node, other, aList, bList, allPortals, out var door))
                     g._doorways[EdgeKey(node.CellId, nb)] = door;
             }
         }
@@ -197,8 +209,33 @@ internal sealed class DungeonGeometry
     private readonly struct PortalPoly
     {
         public readonly double X, Y, Z, CentreZ, Nx, Ny, Width;
-        public PortalPoly(double x, double y, double z, double cz, double nx, double ny, double w)
-        { X = x; Y = y; Z = z; CentreZ = cz; Nx = nx; Ny = ny; Width = w; }
+        /// <summary>Its highest vertex, and how upright it stands (1: a wall's opening; 0.5: leaning 60 degrees).</summary>
+        public readonly double Top, Upright;
+        /// <summary>The part of its unit normal that points up or down (0: a wall's opening).</summary>
+        public readonly double Nz;
+        /// <summary>Its vertices, and its number among the landblock's portal polygons (ClearSize).</summary>
+        public readonly Vector3[] V;
+        public readonly int Index;
+        public readonly float MinX, MaxX, MinY, MaxY;
+        public PortalPoly(double x, double y, double z, double cz, double nx, double ny, double w, double top, double upright, double nz, Vector3[] v, int index = -1)
+        {
+            X = x; Y = y; Z = z; CentreZ = cz; Nx = nx; Ny = ny; Width = w; Top = top; Upright = upright; Nz = nz; V = v; Index = index;
+            MinX = MinY = float.MaxValue; MaxX = MaxY = float.MinValue;
+            foreach (var p in v)
+            {
+                if (p.X < MinX) MinX = p.X;
+                if (p.X > MaxX) MaxX = p.X;
+                if (p.Y < MinY) MinY = p.Y;
+                if (p.Y > MaxY) MaxY = p.Y;
+            }
+        }
+        /// <summary>Their boxes come within <paramref name="gap"/> of each other (else they share no edge).</summary>
+        public bool BoxNear(in PortalPoly o, double gap)
+            => MinX <= o.MaxX + gap && o.MinX <= MaxX + gap && MinY <= o.MaxY + gap && o.MinY <= MaxY + gap
+               && Z <= o.Top + gap && o.Z <= Top + gap;
+        /// <summary>How nearly they lie in planes facing the same way, either side (1: the same; 0: square to each other).</summary>
+        public double Facing(in PortalPoly o) => Math.Abs((Nx * o.Nx + Ny * o.Ny) * Upright * o.Upright + Nz * o.Nz);
+        public PortalPoly Numbered(int index) => new(X, Y, Z, CentreZ, Nx, Ny, Width, Top, Upright, Nz, V, index);
     }
 
     private static bool TryPortalPoly(Vector3[] v, out PortalPoly pp)
@@ -216,7 +253,7 @@ internal sealed class DungeonGeometry
         // Width along the opening (perpendicular to the normal, horizontal); centre at the
         // middle of that span, the mean along the normal, at the lowest vertex.
         double px = -hy, py = hx;
-        double minS = double.MaxValue, maxS = double.MinValue, sumN = 0, minZ = double.MaxValue, sumZ = 0;
+        double minS = double.MaxValue, maxS = double.MinValue, sumN = 0, minZ = double.MaxValue, maxZ = double.MinValue, sumZ = 0;
         foreach (var p in v)
         {
             double s = p.X * px + p.Y * py;
@@ -224,10 +261,11 @@ internal sealed class DungeonGeometry
             if (s > maxS) maxS = s;
             sumN += p.X * hx + p.Y * hy;
             if (p.Z < minZ) minZ = p.Z;
+            if (p.Z > maxZ) maxZ = p.Z;
             sumZ += p.Z;
         }
         double midS = (minS + maxS) * 0.5, meanN = sumN / v.Length;
-        pp = new PortalPoly(px * midS + hx * meanN, py * midS + hy * meanN, minZ, sumZ / v.Length, hx, hy, maxS - minS);
+        pp = new PortalPoly(px * midS + hx * meanN, py * midS + hy * meanN, minZ, sumZ / v.Length, hx, hy, maxS - minS, maxZ, h, nz / len, v);
         return true;
     }
 
@@ -248,26 +286,37 @@ internal sealed class DungeonGeometry
     }
 
     private static bool TryMatch(DungeonGeometry g, DungeonNavNode a, DungeonNavNode b,
-                                 List<PortalPoly> aList, List<PortalPoly> bList, out DungeonDoorway door)
+                                 List<PortalPoly> aList, List<PortalPoly> bList, PortalGrid all, out DungeonDoorway door)
     {
         door = null!;
         double ax = NavToWorld(a.EW), ay = NavToWorld(a.NS), bx = NavToWorld(b.EW), by = NavToWorld(b.NS);
         double midX = (ax + bx) * 0.5, midY = (ay + by) * 0.5;
         double best = double.MaxValue;
         PortalPoly hit = default;
-        bool found = false;
+        bool found = false, twins = false;
         foreach (var pa in aList)
         {
             foreach (var pb in bList)
             {
                 double dx = pa.X - pb.X, dy = pa.Y - pb.Y, dz = pa.CentreZ - pb.CentreZ;
-                if (dx * dx + dy * dy + dz * dz > PairTolerance * PairTolerance) continue;
+                double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > PairTolerance * PairTolerance) continue;
+                // The same polygon seen from both cells (same place, same size) is the opening between these two.
+                // A polygon of each that merely lie near each other are two openings to other cells: 6245's hall
+                // 0124 and its side room 012A share a 5 x 4.5 m opening, and each also opens into the vault over
+                // it, 0.45 m away, which was taken for their doorway (2026-12-12). Those count only when the two
+                // cells have no polygon in common.
+                bool twin = TwinsFirst && d2 <= TwinTolerance * TwinTolerance && Math.Abs(pa.Width - pb.Width) <= TwinTolerance
+                            && Math.Abs(pa.Z - pb.Z) <= TwinTolerance && Math.Abs(pa.Top - pb.Top) <= TwinTolerance;
+                if (twins && !twin) continue;
+                if (twin && !twins) { twins = true; best = double.MaxValue; }
                 // If two cells share more than one opening, take the one nearest the line between them.
                 double dm = (pa.X - midX) * (pa.X - midX) + (pa.Y - midY) * (pa.Y - midY);
                 if (dm < best) { best = dm; hit = pa; found = true; }
             }
         }
         if (!found) return false;
+        ClearSize(hit, aList, bList, all, out double clearW, out double clearH, out double bottom);
 
         double nx = hit.Nx, ny = hit.Ny;
         // Orient A -> B. The floors decide when they can (a cell's origin isn't always its
@@ -281,11 +330,192 @@ internal sealed class DungeonGeometry
         door = new DungeonDoorway
         {
             CellA = a.CellId, CellB = b.CellId,
-            X = hit.X, Y = hit.Y, Z = hit.Z,
+            // The opening's foot, not that of the piece matched: Thread 0x0192's corridor cells are cut in two across
+            // their vault on one side only (a rectangle to 3 m and a trapezoid over it, against one polygon) and the
+            // doorway was the upper piece's, 3 m over the floor.
+            X = hit.X, Y = hit.Y, Z = TwinsFirst ? bottom : hit.Z,
             Nx = nx, Ny = ny,
             Width = hit.Width,
+            ClearWidth = clearW, ClearHeight = clearH,
         };
         return true;
+    }
+
+    /// <summary>Off: a doorway is any two portal polygons within PairTolerance, as before 2026-12-12 (tests compare).</summary>
+    internal static bool TwinsFirst = true;
+    // The same polygon in both cells: centres, width, lowest and highest vertex this near.
+    private const double TwinTolerance = 0.1;
+
+    // ── The whole opening a portal polygon is part of ───────────────────────
+
+    /// <summary>Every doorway portal polygon of the landblock, in each 4 m square its outline's box touches.</summary>
+    private sealed class PortalGrid
+    {
+        private const double Square = 4.0, Margin = 0.1;
+        private readonly Dictionary<(int, int), List<int>> _squares = new();
+        private readonly List<PortalPoly> _polys = new();
+        // One walk over an opening (ClearSize): the polygons done with, and those already listed for one member.
+        private int[] _done = Array.Empty<int>(), _listed = Array.Empty<int>();
+        private int _walk, _list;
+
+        public int Count => _polys.Count;
+
+        /// <summary><paramref name="p"/>'s Index is <see cref="Count"/> (PortalPoly.Numbered).</summary>
+        public void Add(PortalPoly p)
+        {
+            _polys.Add(p);
+            Squares(p, out int x0, out int x1, out int y0, out int y1);
+            for (int i = x0; i <= x1; i++)
+                for (int j = y0; j <= y1; j++)
+                {
+                    if (!_squares.TryGetValue((i, j), out var list)) _squares[(i, j)] = list = new List<int>();
+                    list.Add(p.Index);
+                }
+        }
+
+        private static void Squares(in PortalPoly p, out int x0, out int x1, out int y0, out int y1)
+        {
+            x0 = (int)Math.Floor((p.MinX - Margin) / Square); x1 = (int)Math.Floor((p.MaxX + Margin) / Square);
+            y0 = (int)Math.Floor((p.MinY - Margin) / Square); y1 = (int)Math.Floor((p.MaxY + Margin) / Square);
+        }
+
+        /// <summary>A new walk: no polygon is done with.</summary>
+        public void Begin()
+        {
+            if (_done.Length < _polys.Count) { _done = new int[_polys.Count]; _listed = new int[_polys.Count]; _walk = _list = 0; }
+            _walk++;
+        }
+
+        /// <summary>Leave <paramref name="index"/> out of the rest of this walk.</summary>
+        public void Done(int index) => _done[index] = _walk;
+
+        /// <summary>The polygons not done with whose box is beside <paramref name="p"/>'s, each once.</summary>
+        public void Beside(in PortalPoly p, List<PortalPoly> into)
+        {
+            into.Clear();
+            _list++;
+            Squares(p, out int x0, out int x1, out int y0, out int y1);
+            for (int i = x0; i <= x1; i++)
+                for (int j = y0; j <= y1; j++)
+                {
+                    if (!_squares.TryGetValue((i, j), out var list)) continue;
+                    foreach (int k in list)
+                    {
+                        if (_done[k] == _walk || _listed[k] == _list) continue;
+                        _listed[k] = _list;
+                        var q = _polys[k];
+                        if (q.BoxNear(p, OpeningTouch)) into.Add(q);
+                    }
+                }
+        }
+    }
+
+    // Two polygons of one opening lie in planes about the same way (25 degrees, lean and all) and share an edge:
+    // points of one on the other's outline (this near) that lie at least OpeningEdgeShared apart.
+    private const double OpeningFacing = 0.9, OpeningTouch = 0.05, OpeningEdgeShared = 0.3;
+    // An opening is followed through this many polygons at most.
+    private const int OpeningMaxPolys = 24;
+
+    /// <summary>
+    /// The size of the whole opening <paramref name="hit"/> is part of. A cell's portal polygon is the hole in that
+    /// cell's wall towards one neighbour; the hole a body goes through is often more than one of them: a corridor's
+    /// mouth cut in two across its vault on one side and in one piece on the other (Thread 0x0192), a hall's side
+    /// cut into strips towards the cells of the vault over it (6245). So: with it, every doorway portal polygon of
+    /// the landblock, whichever cell it is of, that faces the same way and shares an edge with it or with one
+    /// already taken. <paramref name="bottom"/> is the doorway's foot: the higher of the two cells' lowest pieces of
+    /// it (a body goes from one to the other only where both are open: a piece below that, leading from one of them
+    /// into a third cell, is that cell's doorway). Width along the opening; height from the foot to its top, in its
+    /// plane.
+    /// </summary>
+    private static void ClearSize(PortalPoly hit, List<PortalPoly> aList, List<PortalPoly> bList, PortalGrid all,
+                                  out double width, out double height, out double bottom)
+    {
+        double px = -hit.Ny, py = hit.Nx;
+        double lo = double.MaxValue, hi = double.MinValue, top = hit.Top;
+        double lowA = double.MaxValue, lowB = double.MaxValue;
+        var members = new List<PortalPoly>(4) { hit };
+        var beside = new List<PortalPoly>();
+        all.Begin();
+        all.Done(hit.Index);
+        for (int i = 0; i < members.Count && members.Count < OpeningMaxPolys; i++)
+        {
+            var m = members[i];
+            all.Beside(m, beside);
+            foreach (var p in beside)
+            {
+                // In the opening's plane: Thread 0x0278's corridor 012C ends under the air over a ramp, cell 0155, whose
+                // only piece of the mouth is the top 0.65 m of its vault; 0155's other side is a triangle leaning 42
+                // degrees over the ramp from that piece's foot, which is no part of the mouth.
+                if (p.Facing(hit) < OpeningFacing) { all.Done(p.Index); continue; }
+                bool same = false;   // the same hole, seen from the cell on its other side
+                foreach (var q in members)
+                    if (SamePolygon(p, q)) { same = true; break; }
+                if (same) { all.Done(p.Index); continue; }
+                if (!ShareAnEdge(p.V, m.V)) continue;   // a later member may still join it
+                all.Done(p.Index);
+                members.Add(p);
+                if (members.Count >= OpeningMaxPolys) break;
+            }
+        }
+        foreach (var m in members)
+        {
+            foreach (var v in m.V)
+            {
+                double t = (v.X - hit.X) * px + (v.Y - hit.Y) * py;
+                if (t < lo) lo = t;
+                if (t > hi) hi = t;
+            }
+            top = Math.Max(top, m.Top);
+            if (m.Z < lowA && Has(aList, m)) lowA = m.Z;
+            if (m.Z < lowB && Has(bList, m)) lowB = m.Z;
+        }
+        // Where both cells are open: no lower than either's lowest piece of it.
+        bottom = lowB == double.MaxValue ? hit.Z : Math.Max(lowA, lowB);
+        width = hi - lo;
+        height = (top - bottom) / Math.Max(0.5, hit.Upright);
+    }
+
+    private static bool Has(List<PortalPoly> list, in PortalPoly p)
+    {
+        foreach (var o in list)
+            if (o.Index == p.Index || SamePolygon(o, p)) return true;
+        return false;
+    }
+
+    private static bool SamePolygon(PortalPoly a, PortalPoly b)
+    {
+        double dx = a.X - b.X, dy = a.Y - b.Y, dz = a.CentreZ - b.CentreZ;
+        return dx * dx + dy * dy + dz * dz <= TwinTolerance * TwinTolerance && Math.Abs(a.Width - b.Width) <= TwinTolerance
+               && Math.Abs(a.Z - b.Z) <= TwinTolerance && Math.Abs(a.Top - b.Top) <= TwinTolerance;
+    }
+
+    // Vertices of each polygon that lie on the other's outline: two of them OpeningEdgeShared apart are a shared edge.
+    private static bool ShareAnEdge(Vector3[] a, Vector3[] b)
+    {
+        Span<Vector3> on = stackalloc Vector3[16];
+        int n = 0;
+        foreach (var v in a) if (n < on.Length && OnOutline(v, b)) on[n++] = v;
+        foreach (var v in b) if (n < on.Length && OnOutline(v, a)) on[n++] = v;
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++)
+            {
+                double dx = on[i].X - on[j].X, dy = on[i].Y - on[j].Y, dz = on[i].Z - on[j].Z;
+                if (dx * dx + dy * dy + dz * dz >= OpeningEdgeShared * OpeningEdgeShared) return true;
+            }
+        return false;
+    }
+
+    private static bool OnOutline(Vector3 p, Vector3[] poly)
+    {
+        for (int i = 0; i < poly.Length; i++)
+        {
+            var a = poly[i]; var b = poly[(i + 1) % poly.Length];
+            double ex = b.X - a.X, ey = b.Y - a.Y, ez = b.Z - a.Z, len2 = ex * ex + ey * ey + ez * ez;
+            double t = len2 < 1e-12 ? 0 : Math.Clamp(((p.X - a.X) * ex + (p.Y - a.Y) * ey + (p.Z - a.Z) * ez) / len2, 0, 1);
+            double dx = a.X + ex * t - p.X, dy = a.Y + ey * t - p.Y, dz = a.Z + ez * t - p.Z;
+            if (dx * dx + dy * dy + dz * dz <= OpeningTouch * OpeningTouch) return true;
+        }
+        return false;
     }
 
     private static bool TryWallFootprint(Vector3[] v, out WallSeg seg)
@@ -340,6 +570,37 @@ internal sealed class DungeonGeometry
     }
 
     public bool HasFloor(uint cell) => _floors.ContainsKey(cell);
+
+    private readonly Dictionary<uint, double> _standingSpan = new();
+    private static readonly (double X, double Y)[] StandingAxes = { (1, 0), (0, 1), (0.7071067811865476, 0.7071067811865476), (0.7071067811865476, -0.7071067811865476) };
+
+    /// <summary>
+    /// The cell's floor is at least <paramref name="width"/> across every way (along x, y and both diagonals): a body
+    /// can stand in it. A recess 0.5 m deep beside a door frame, or a strip that deep along a corridor's wall, is a
+    /// cell with a floor and no standing room (5C4D's corridors have four to each piece). False with no floor.
+    /// </summary>
+    public bool HasStandingRoom(uint cell, double width)
+    {
+        if (!_floors.TryGetValue(cell, out var polys)) return false;
+        double span;
+        lock (_standingSpan)
+            if (_standingSpan.TryGetValue(cell, out span)) return span >= width;
+        span = double.MaxValue;
+        foreach (var (ax, ay) in StandingAxes)
+        {
+            double lo = double.MaxValue, hi = double.MinValue;
+            foreach (var poly in polys)
+                foreach (var v in poly)
+                {
+                    double t = v.X * ax + v.Y * ay;
+                    if (t < lo) lo = t;
+                    if (t > hi) hi = t;
+                }
+            span = Math.Min(span, hi - lo);
+        }
+        lock (_standingSpan) _standingSpan[cell] = span;
+        return span >= width;
+    }
 
     /// <summary>True when (x, y) is on one of the cell's floor polygons, the floor at most 1 m
     /// above and 4 m below z. False when the cell has no floor data.</summary>
@@ -593,7 +854,7 @@ internal sealed class DungeonGeometry
     // ── Placed objects (2026-11-18) ─────────────────────────────────────────
     //
     // What a dungeon's cells place (an altar, a statue, a pillar: the EnvCells' stabs) isn't in the cells'
-    // walls and floors, so walks went through them. Thread 0x000A ("It also still doesn't see world
+    // walls and floors, so walks went through them. Thread 0x000A (Tom: "It also still doesn't see world
     // objects such as this altar it tried to run through"): an explore leg ran straight through a 1 m altar
     // in a hall, the character stuck there in a fight and died, four times in one run. Thread 0x00C1: a
     // room's middle (a look-in point) inside a 9 x 9 m statue.
@@ -935,6 +1196,362 @@ internal sealed class DungeonGeometry
         return false;
     }
 
+    // ── Stairs: a body's walk on what the cells place (2026-12-11) ───────────────────────────────────────────────
+    //
+    // A staircase or a ramp that is a placed object (a Connector) is walls on the map and no floor: the ledge it
+    // climbs to is closed, and the level it leads to can't be walked to. DreamWeave Thread 0x03A0: the boss stands
+    // on a platform 6 m over a hall, the one way up is the ramp 0x010000D6 (8 m long, placed in the hall's cell
+    // 03A0010B), and the hunt had no walk there in either of two runs; Tom took the character up by hand. Of 2,594
+    // dungeons 229 have floor cut off that way (8,744 floor cells).
+    //
+    // A StairFinder walks a body on the tops of connectors and step-overs, a step (StairStep) up or down at most from
+    // one spot to the next on a 0.2 m grid, its own height clear over each spot. The spots joined that way are one
+    // structure (a flight, a ramp, a platform with its steps), found once; where a spot's next one is the map's own
+    // floor is a way off it. From a ledge, the walk down is the cheapest line over the structure at the ledge to a
+    // way off onto the lower floor, kept off the structure's edges (a spot costs more the nearer an edge it is) and
+    // pulled straight. DungeonPathfinder.FindStairs turns each into two-way links.
+
+    /// <summary>A body on stairs steps this far at a time (the map's step-up).</summary>
+    internal const double StairStep = StepOverTop;
+    // The grid the spots are on, how many spots one structure may have, and how far from an edge still costs (spots).
+    private const double StairGrid = 0.2;
+    private const int StairMaxSpots = 80_000, StairEdgeFar = 15;
+    // The lower floor is the one within this of the height the ledge pass found under the opening.
+    private const double StairLowBand = 0.75;
+    // Both ends of the walk are moved this far off the stairs (onto the floors they join) when there is room.
+    private const double StairEndOut = 0.6;
+    // The high floor is looked for this far either side of the opening's line (it may run on past it a little).
+    private static readonly double[] StairSeedInsets = { 0.6, 0.4, 0.2, 0.0, -0.2, -0.4, -0.6, -0.8, -1.0 };
+    private static readonly int[] StairDx = { 1, -1, 0, 0, 1, 1, -1, -1 }, StairDy = { 0, 0, 1, -1, 1, -1, 1, -1 };
+
+    /// <summary>The cell whose floor is under (x, y) nearest zRef (within <paramref name="band"/>), and its height.</summary>
+    internal bool TryFloorCell(double x, double y, double zRef, double band, out double h, out uint cell)
+    {
+        h = 0; cell = 0;
+        if (!_floorGrid.TryGetValue(GridKey(GridOf(x), GridOf(y)), out var list)) return false;
+        double best = double.MaxValue;
+        foreach (int i in list)
+        {
+            var f = _floorAll[i];
+            if (x < f.MinX || x > f.MaxX || y < f.MinY || y > f.MaxY || !InsidePolygon2D(f.V, x, y)) continue;
+            double fh = f.HeightAt(x, y), dz = Math.Abs(fh - zRef);
+            if (dz > band || dz >= best) continue;
+            best = dz; h = fh; cell = f.Cell;
+        }
+        return best < double.MaxValue;
+    }
+
+    /// <summary>The stairs, ramps, platforms and steps the cells place, for walks over them (one per pass over a dungeon's ledges).</summary>
+    internal StairFinder Stairs() => new(this);
+
+    internal sealed class StairFinder
+    {
+        private readonly DungeonGeometry _g;
+        private readonly Dictionary<long, List<PlacedObj>> _near = new();
+        private readonly Dictionary<(int, int, int), (Structure S, int Spot)> _spotAt = new();
+        /// <summary>How many connectors and step-overs there are to stand on.</summary>
+        public int Count { get; }
+
+        private struct Spot
+        {
+            public int Ix, Iy;
+            public double H;
+            public uint Model;
+            public int Edge;   // spots to the nearest edge of the structure (0: at one), StairEdgeFar at most
+        }
+
+        private sealed class Structure
+        {
+            public readonly List<Spot> Spots = new();
+            /// <summary>Ways off onto the map's floor: from a spot, to (X, Y) on the floor at H.</summary>
+            public readonly List<(int Spot, double X, double Y, double H)> Exits = new();
+        }
+
+        internal StairFinder(DungeonGeometry g)
+        {
+            _g = g;
+            foreach (var layer in g.PlacedLayers())
+                foreach (var p in layer.All)
+                {
+                    if (p.Class is not (PlacedClass.Connector or PlacedClass.StepOver)) continue;
+                    Count++;
+                    var s = p.Shape;
+                    for (int gx = GridOf(s.MinX - 0.1); gx <= GridOf(s.MaxX + 0.1); gx++)
+                        for (int gy = GridOf(s.MinY - 0.1); gy <= GridOf(s.MaxY + 0.1); gy++)
+                        {
+                            long key = GridKey(gx, gy);
+                            if (!_near.TryGetValue(key, out var l)) _near[key] = l = new List<PlacedObj>();
+                            l.Add(p);
+                        }
+                }
+        }
+
+        private static int Level(double h) => (int)Math.Floor(h / 1.5);
+        private static double At(int i) => i * StairGrid;
+
+        // Standing on something placed at (x, y), a step at most from `feet`, the body's height clear over it.
+        private bool OnPlaced(double x, double y, double feet, out double h, out uint model)
+        {
+            h = double.NegativeInfinity; model = 0;
+            if (!_near.TryGetValue(GridKey(GridOf(x), GridOf(y)), out var objs)) return false;
+            foreach (var p in objs)
+            {
+                double t = p.Shape.TopAtMost(x, y, feet + StairStep);
+                if (t > h) { h = t; model = p.Setup; }
+            }
+            if (h < feet - StairStep) return false;
+            // The map's own floor there, as high: that is the floor, not the stairs.
+            if (_g.FloorUnder(x, y, feet, StairStep, StairStep, out double fh, out bool w) && w && fh >= h - 0.02) return false;
+            foreach (var p in objs) if (p.Shape.SolidIn(x, y, h + PlacedBandLow, h + PlacedBandHigh)) return false;
+            return !_g.InsidePlaced(x, y, h);
+        }
+
+        private bool Find(int ix, int iy, double h, out Structure s, out int spot)
+        {
+            int lv = Level(h);
+            for (int d = 0; d < 3; d++)
+            {
+                int l = d == 0 ? lv : d == 1 ? lv - 1 : lv + 1;
+                if (_spotAt.TryGetValue((ix, iy, l), out var e) && Math.Abs(e.S.Spots[e.Spot].H - h) <= StairStep) { s = e.S; spot = e.Spot; return true; }
+            }
+            s = null!; spot = -1;
+            return false;
+        }
+
+        // The structure the spot at grid (ix, iy), height h, is part of: every spot walked to from it, the ways off, the edges.
+        private Structure Flood(int ix, int iy, double h, uint model)
+        {
+            var st = new Structure();
+            var queue = new Queue<int>();
+            var atEdge = new Queue<int>();
+            void Add(int x, int y, double hh, uint m)
+            {
+                st.Spots.Add(new Spot { Ix = x, Iy = y, H = hh, Model = m, Edge = StairEdgeFar });
+                _spotAt[(x, y, Level(hh))] = (st, st.Spots.Count - 1);
+                queue.Enqueue(st.Spots.Count - 1);
+            }
+            Add(ix, iy, h, model);
+            while (queue.Count > 0)
+            {
+                int ci = queue.Dequeue();
+                var c = st.Spots[ci];
+                bool edge = false;
+                for (int k = 0; k < 8; k++)
+                {
+                    int nx = c.Ix + StairDx[k], ny = c.Iy + StairDy[k];
+                    if (Find(nx, ny, c.H, out var other, out _)) { if (!ReferenceEquals(other, st)) edge = true; continue; }
+                    double x = At(nx), y = At(ny);
+                    if (st.Spots.Count < StairMaxSpots && OnPlaced(x, y, c.H, out double nh, out uint m) && !_spotAt.ContainsKey((nx, ny, Level(nh))))
+                    {
+                        Add(nx, ny, nh, m);
+                        continue;
+                    }
+                    // Not the stairs: the map's floor (a way off), or nothing to stand on (an edge).
+                    if (_g.FloorUnder(x, y, c.H, StairStep, StairStep, out double fh, out bool w) && w && !_g.InsidePlaced(x, y, fh)
+                        && !_g.WallHit(At(c.Ix), At(c.Iy), x, y, Math.Max(fh, c.H) + ClearWallLow, Math.Max(fh, c.H) + ClearWallHigh, out _))
+                        st.Exits.Add((ci, x, y, fh));
+                    else edge = true;
+                }
+                if (edge)
+                {
+                    c.Edge = 0;
+                    st.Spots[ci] = c;
+                    atEdge.Enqueue(ci);
+                }
+            }
+            // How far each spot is from an edge.
+            while (atEdge.Count > 0)
+            {
+                int ci = atEdge.Dequeue();
+                var c = st.Spots[ci];
+                if (c.Edge >= StairEdgeFar) continue;
+                for (int k = 0; k < 8; k++)
+                {
+                    if (!Find(c.Ix + StairDx[k], c.Iy + StairDy[k], c.H, out var other, out int ni) || !ReferenceEquals(other, st)) continue;
+                    var n = st.Spots[ni];
+                    if (n.Edge <= c.Edge + 1) continue;
+                    n.Edge = c.Edge + 1;
+                    st.Spots[ni] = n;
+                    atEdge.Enqueue(ni);
+                }
+            }
+            return st;
+        }
+
+        /// <summary>
+        /// The walk down from a ledge. The opening is at (<paramref name="ox"/>, <paramref name="oy"/>), <paramref name="width"/>
+        /// wide, (<paramref name="nx"/>, <paramref name="ny"/>) pointing from its high side (floor <paramref name="topZ"/>) over
+        /// the edge; the floor under the low side is at <paramref name="lowZ"/>. <paramref name="walk"/>: the line from the high
+        /// floor beside the opening over what is placed to the lower floor, top first, foot last, its corners between;
+        /// <paramref name="setup"/>: the model stood on first.
+        /// </summary>
+        public bool TryWalk(double ox, double oy, double nx, double ny, double width, double topZ, double lowZ,
+                            out List<(double X, double Y, double Z)> walk, out uint setup)
+        {
+            walk = new List<(double, double, double)>();
+            setup = 0;
+            if (Count == 0) return false;
+            double tx = -ny, ty = nx, half = width / 2;
+            // From the high floor beside the opening onto something placed: the structures there, and where each is stepped onto.
+            var entries = new Dictionary<Structure, Dictionary<int, (double X, double Y, double H)>>();
+            var square = new Dictionary<(Structure, int), double>();   // how squarely over the edge each is stepped onto: the squarest stays
+            var tried = new HashSet<(int, int)>();
+            foreach (double inset in StairSeedInsets)
+                for (double t = -half + 0.3; t <= half - 0.3 + 1e-9; t += StairGrid)
+                {
+                    int sx = (int)Math.Round((ox + tx * t - nx * inset) / StairGrid), sy = (int)Math.Round((oy + ty * t - ny * inset) / StairGrid);
+                    if (!tried.Add((sx, sy))) continue;
+                    double x = At(sx), y = At(sy);
+                    if (!_near.ContainsKey(GridKey(GridOf(x), GridOf(y))) && !_near.ContainsKey(GridKey(GridOf(x + nx), GridOf(y + ny)))) continue;
+                    if (!_g.FloorUnder(x, y, topZ, 0.3, 0.3, out double h, out bool w) || !w || _g.InsidePlaced(x, y, h)) continue;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        int px = sx + StairDx[k], py = sy + StairDy[k];
+                        if (!Find(px, py, h, out var st, out int spot))
+                        {
+                            if (!OnPlaced(At(px), At(py), h, out double ph, out uint model) || _spotAt.ContainsKey((px, py, Level(ph)))) continue;
+                            st = Flood(px, py, ph, model);
+                            spot = 0;
+                        }
+                        if (!entries.TryGetValue(st, out var into)) entries[st] = into = new Dictionary<int, (double, double, double)>();
+                        double sq = (StairDx[k] * nx + StairDy[k] * ny) / (k < 4 ? 1 : 1.41421356);
+                        if (square.TryGetValue((st, spot), out double had) && had >= sq) continue;
+                        square[(st, spot)] = sq;
+                        into[spot] = (x, y, h);
+                    }
+                }
+            // The cheapest line over each to a way off onto the lower floor.
+            double best = double.MaxValue;
+            List<(double X, double Y, double Z)>? bestLine = null;
+            foreach (var (st, into) in entries)
+            {
+                bool any = false;
+                foreach (var e in st.Exits) if (e.H <= lowZ + StairLowBand) { any = true; break; }
+                if (!any) continue;
+                var cost = new double[st.Spots.Count];
+                var from = new int[st.Spots.Count];
+                Array.Fill(cost, double.MaxValue);
+                Array.Fill(from, -1);
+                var pq = new PriorityQueue<int, double>();
+                foreach (var (spot, _) in into) { cost[spot] = StepCost(st.Spots[spot], 1); pq.Enqueue(spot, cost[spot]); }
+                while (pq.TryDequeue(out int ci, out double cc))
+                {
+                    if (cc > cost[ci]) continue;
+                    var c = st.Spots[ci];
+                    for (int k = 0; k < 8; k++)
+                    {
+                        if (!Find(c.Ix + StairDx[k], c.Iy + StairDy[k], c.H, out var other, out int ni) || !ReferenceEquals(other, st)) continue;
+                        double nc = cc + StepCost(st.Spots[ni], k < 4 ? 1 : 1.41421356);
+                        if (nc >= cost[ni]) continue;
+                        cost[ni] = nc; from[ni] = ci;
+                        pq.Enqueue(ni, nc);
+                    }
+                }
+                int foot = -1;
+                double total = double.MaxValue;
+                for (int i = 0; i < st.Exits.Count; i++)
+                {
+                    var e = st.Exits[i];
+                    if (e.H > lowZ + StairLowBand || cost[e.Spot] == double.MaxValue) continue;
+                    if (cost[e.Spot] < total) { total = cost[e.Spot]; foot = i; }
+                }
+                if (foot < 0 || total >= best) continue;
+                var spots = new List<int>();
+                for (int i = st.Exits[foot].Spot; i >= 0; i = from[i]) spots.Add(i);
+                spots.Reverse();
+                var line = new List<(double X, double Y, double Z)> { into[spots[0]] };
+                foreach (int i in Pulled(st, spots)) line.Add((At(st.Spots[i].Ix), At(st.Spots[i].Iy), st.Spots[i].H));
+                line.Add((st.Exits[foot].X, st.Exits[foot].Y, st.Exits[foot].H));
+                best = total;
+                bestLine = line;
+                setup = st.Spots[spots[0]].Model;
+            }
+            if (bestLine == null) return false;
+
+            // The ends step off the stairs onto their floors when there is room.
+            int last = bestLine.Count - 1;
+            bestLine[0] = StepOff(bestLine[0], bestLine[1]);
+            bestLine[last] = StepOff(bestLine[last], bestLine[last - 1]);
+            // Straightened: the corners only (a straight flight is its top and its foot).
+            var keep = new bool[bestLine.Count];
+            keep[0] = keep[last] = true;
+            var stack = new Stack<(int, int)>();
+            stack.Push((0, last));
+            while (stack.Count > 0)
+            {
+                var (a, b) = stack.Pop();
+                double worst = 0; int at = -1;
+                double dx = bestLine[b].X - bestLine[a].X, dy = bestLine[b].Y - bestLine[a].Y, len = Math.Sqrt(dx * dx + dy * dy);
+                for (int i = a + 1; i < b; i++)
+                {
+                    double d = len < 1e-9 ? Math.Sqrt(Sq(bestLine[i].X - bestLine[a].X) + Sq(bestLine[i].Y - bestLine[a].Y))
+                                          : Math.Abs((bestLine[i].X - bestLine[a].X) * dy - (bestLine[i].Y - bestLine[a].Y) * dx) / len;
+                    if (d > worst) { worst = d; at = i; }
+                }
+                if (at < 0 || worst <= 0.3) continue;
+                keep[at] = true;
+                stack.Push((a, at));
+                stack.Push((at, b));
+            }
+            for (int i = 0; i < bestLine.Count; i++) if (keep[i]) walk.Add(bestLine[i]);
+            return walk.Count >= 2;
+        }
+
+        // A step onto a spot costs its length, and more the nearer an edge the spot is (twice as much again at one).
+        private static double StepCost(Spot s, double len) => len * (1 + 2.0 / (s.Edge + 1));
+
+        // The spots of a path that are corners once it is pulled straight: from each, the farthest one a straight line over
+        // the structure reaches, no nearer an edge than the path itself goes between them (2 spots, 0.4 m, is enough).
+        private List<int> Pulled(Structure st, List<int> path)
+        {
+            var kept = new List<int> { path[0] };
+            int i = 0;
+            while (i < path.Count - 1)
+            {
+                int j = path.Count - 1;
+                for (; j > i + 1; j--)
+                {
+                    int need = 2;
+                    for (int k = i; k <= j; k++) need = Math.Min(need, st.Spots[path[k]].Edge);
+                    if (Straight(st, st.Spots[path[i]], st.Spots[path[j]], need)) break;
+                }
+                kept.Add(path[j]);
+                i = j;
+            }
+            return kept;
+        }
+
+        private bool Straight(Structure st, Spot a, Spot b, int needEdge)
+        {
+            double ax = At(a.Ix), ay = At(a.Iy), bx = At(b.Ix), by = At(b.Iy);
+            double len = Math.Sqrt(Sq(bx - ax) + Sq(by - ay));
+            int n = Math.Max(1, (int)Math.Ceiling(len / (StairGrid / 2)));
+            double h = a.H;
+            for (int k = 1; k < n; k++)
+            {
+                double t = (double)k / n;
+                int ix = (int)Math.Round((ax + (bx - ax) * t) / StairGrid), iy = (int)Math.Round((ay + (by - ay) * t) / StairGrid);
+                if (!Find(ix, iy, h, out var other, out int si) || !ReferenceEquals(other, st) || st.Spots[si].Edge < needEdge) return false;
+                h = st.Spots[si].H;
+            }
+            return Math.Abs(h - b.H) <= StairStep;
+        }
+
+        // An end of the walk (on the map's floor), moved StairEndOut on from the spot before it when the floor there is free.
+        private (double X, double Y, double Z) StepOff((double X, double Y, double Z) end, (double X, double Y, double Z) before)
+        {
+            double dx = end.X - before.X, dy = end.Y - before.Y, len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-6) return end;
+            double qx = end.X + dx / len * StairEndOut, qy = end.Y + dy / len * StairEndOut;
+            if (_g.FloorUnder(qx, qy, end.Z, 0.3, 0.3, out double qh, out bool w) && w && !_g.InsidePlaced(qx, qy, qh)
+                && !_g.WallHit(end.X, end.Y, qx, qy, qh + ClearWallLow, qh + ClearWallHigh, out _))
+                return (qx, qy, qh);
+            return end;
+        }
+    }
+
+    private static double Sq(double v) => v * v;
+
     /// <summary>The placed objects on the map near (x, y) within r, for offline inspection: model, cell, box, floor.</summary>
     internal List<(uint Setup, uint Cell, double MinX, double MinY, double MaxX, double MaxY, double Floor)> PlacedNear(double x, double y, double r)
     {
@@ -1113,6 +1730,29 @@ internal sealed class DungeonGeometry
     /// <paramref name="band"/> above or below it.</summary>
     internal bool TryFloorHeight(double x, double y, double zRef, double band, out double h)
         => FloorUnder(x, y, zRef, band, band, out h, out _);
+
+    /// <summary>Steps (metres, along the line) the floor-crossing test looks between.</summary>
+    private const double FloorCrossStep = 0.25;
+
+    /// <summary>
+    /// True when the straight line (x0, y0, z0)-(x1, y1, z1) passes through a floor (any cell's): the sight line from a
+    /// walkway to a point on the floor under it goes through the walkway. Walls aren't looked at (<see cref="SightClear"/>).
+    /// Looked at every <see cref="FloorCrossStep"/> along the line: a floor between its heights at one step and the next.
+    /// </summary>
+    internal bool LineCrossesFloor(double x0, double y0, double z0, double x1, double y1, double z1)
+    {
+        double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+        int n = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(dx * dx + dy * dy + dz * dz) / FloorCrossStep));
+        double pz = z0;
+        for (int i = 1; i <= n; i++)
+        {
+            double t = (double)i / n, z = z0 + dz * t;
+            double lo = Math.Min(pz, z), hi = Math.Max(pz, z);
+            if (FloorUnder(x0 + dx * t, y0 + dy * t, hi, 0.0, hi - lo, out _, out _)) return true;
+            pz = z;
+        }
+        return false;
+    }
 
     // Distance along (dx, dy) from (x, y) to the first wall crossed or the first step off the
     // walkable floor, following the floor's height; maxR when nothing is hit.

@@ -180,7 +180,7 @@ public sealed partial class RynthAiPlugin
                     : FindNearestClosedDoor(settings.OpenDoorRange, now);
             if (doorId == 0) return false;
 
-            string why = _doorTargetRequested ? " (asked for by the nav detour)" : "";
+            string why = _doorTargetRequested ? $" (asked for by {_doorRequestedBy})" : "";
             Host.Log($"[RynthAi] Door: targeting 0x{(uint)doorId:X8}{why} (state={GetDoorStateDebug(doorId)}, busy={_busyCount})");
             _doorTargetId = doorId;
             _doorAttempts = 0;
@@ -444,7 +444,10 @@ public sealed partial class RynthAiPlugin
     /// </summary>
     private bool OnDoorLocked(LegacyUiSettings settings, long now)
     {
-        if (!settings.AutoUnlockDoors)
+        // A quest run's dungeon walk (RynthAiPlugin.QuestDungeon.cs) tries the carried keys, the quest's own first,
+        // with Auto Unlock Doors off too; lockpicks still only with it on.
+        bool keysToo = settings.AutoUnlockDoors || _questDungeonActive;
+        if (!keysToo)
         {
             Host.Log($"[RynthAi] Door: the server says 0x{(uint)_doorTargetId:X8} is locked; Auto Unlock Doors is off, cooldown");
             EnterDoorCooldown(now, locked: true);
@@ -458,6 +461,12 @@ public sealed partial class RynthAiPlugin
             _doorWantLockpick = false;
             Host.Log($"[RynthAi] Door: 0x{(uint)_doorTargetId:X8} is locked - trying the carried key {key.Name} ({_doorKeysTried.Count} of at most {DoorMaxKeyTries})");
             EnterDoorPending(now);
+            return true;
+        }
+        if (!settings.AutoUnlockDoors)
+        {
+            Host.Log($"[RynthAi] Door: 0x{(uint)_doorTargetId:X8} is locked and no carried key opened it; Auto Unlock Doors is off (no lockpick), cooldown");
+            EnterDoorCooldown(now, locked: true);
             return true;
         }
         if (_doorPicks >= DoorMaxPicks)
@@ -534,9 +543,16 @@ public sealed partial class RynthAiPlugin
         _doorKeysTried.Clear();
     }
 
-    /// <summary>The next carried key (never a lockpick) whose name hasn't been tried on this door, or null.</summary>
+    /// <summary>
+    /// The next carried key (never a lockpick) whose name hasn't been tried on this door, or null. On a quest run's
+    /// dungeon walk the quest's keys go first, by name (any item called so, a keyring too).
+    /// </summary>
     private WorldObject? NextDoorKey()
     {
+        if (_questDungeonActive && _questDungeonKeys.Count > 0)
+            foreach (string want in _questDungeonKeys)
+                foreach (WorldObject wo in GiveCandidates(n => QuestItemNameMatches(n, want)))
+                    if (!_doorKeysTried.Contains(wo.Name) && !IsLockpickObject(wo)) return wo;
         foreach (WorldObject wo in CarriedKeys())
             if (!_doorKeysTried.Contains(wo.Name)) return wo;
         return null;
@@ -546,10 +562,16 @@ public sealed partial class RynthAiPlugin
     /// Nav recovery: open this door on the next tick, whether or not OpenDoors is on.
     /// Ignored while another door is being handled (the detour asks again later).
     /// </summary>
-    private void RequestDoorOpen(int doorId)
+    private void RequestDoorOpen(int doorId) => RequestDoorOpen(doorId, "the nav detour");
+
+    /// <summary>As above, for another asker (<paramref name="by"/> goes in the log line).</summary>
+    private void RequestDoorOpen(int doorId, string by)
     {
-        if (doorId != 0 && _doorState == DoorState.None) _doorRequestedId = doorId;
+        if (doorId == 0 || _doorState != DoorState.None) return;
+        _doorRequestedId = doorId;
+        _doorRequestedBy = by;
     }
+    private string _doorRequestedBy = "the nav detour";
 
     /// <summary>
     /// Nav recovery: the closed door nearest the start of the leg (ax, ay) to (bx, by), in
@@ -752,4 +774,42 @@ public sealed partial class RynthAiPlugin
                 return pick;
         return null;
     }
-}
+
+    // ── The carried keys (PC branch: no Loot Nearby Chests here, so these live with the doors; on rc they're in
+    //    RynthAiPlugin.NearbyChests.cs, shared with the chests) ──
+
+    /// <summary>
+    /// The carried keys, one per name, for a locked door (Auto-Unlock Doors).
+    /// AC gives lockpicks the key item type too, so those are left out (<see cref="IsLockpickObject"/>).
+    /// </summary>
+    private System.Collections.Generic.List<WorldObject> CarriedKeys()
+    {
+        var keys = new System.Collections.Generic.List<WorldObject>();
+        var names = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var wo in NearbyCarried())
+            if (wo.ObjectClass == AcObjectClass.Key && !IsLockpickObject(wo) && names.Add(wo.Name))
+                keys.Add(wo);
+        return keys;
+    }
+
+    private const uint BitfieldLockpick = 0x20000;   // PublicWeenieDesc BF_LOCKPICK
+
+    /// <summary>A lockpick: BF_LOCKPICK when the bitfield reads, else "lockpick" in its name.</summary>
+    private bool IsLockpickObject(WorldObject wo)
+    {
+        if (Host.HasGetObjectBitfield && Host.TryGetObjectBitfield(unchecked((uint)wo.Id), out uint bf) && (bf & BitfieldLockpick) != 0)
+            return true;
+        return (wo.Name ?? string.Empty).IndexOf("lockpick", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    /// <summary>What the character carries (the pack walk, else the cache's inventory).</summary>
+    private System.Collections.Generic.IEnumerable<WorldObject> NearbyCarried()
+    {
+        var cache = _objectCache;
+        if (cache == null) yield break;
+        System.Collections.Generic.IReadOnlyList<WorldObject> direct = cache.GetDirectInventory();
+        System.Collections.Generic.IEnumerable<WorldObject> items = direct.Count > 0 ? direct : cache.GetInventory();
+        foreach (var wo in items)
+            if (wo != null && IsCarriedByPlayer(wo.Id) && !WorldObjectCache.IsWieldedByPlayer(Host, wo))
+                yield return wo;
+    }}

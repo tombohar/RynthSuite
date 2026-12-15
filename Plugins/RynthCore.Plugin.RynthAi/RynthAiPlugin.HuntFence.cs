@@ -3,20 +3,20 @@
 // DreamWeave's open-world Threads are a circle: 15 m inside its edge the server warns ("The Thread thins
 // here. Turn back toward its heart."), outside it the Unraveling hurts more every second, and the Thread's
 // monsters are held to the circle (a hit from a player outside it is refused). The hunt picked monsters by
-// distance alone and walked out past the edge after them ("In outdoor threads he is going outside of
-// the thread boundary"). A script reads the circle off the ring of wisps the server sets on its edge and
+// distance alone and walked out past the edge after them (Tom: "In outdoor threads he is going outside of
+// the thread boundary"). threads.lua reads the circle off the ring of wisps the server sets on its edge and
 // fences the hunt a margin inside it: /ra hunt fence <x> <y> <radius> (global metres: landblock x * 192 +
 // local x, as the hunt's own positions), /ra hunt fence off. Not saved: a script sets it for the place it
 // is in, and clears it when it leaves.
 //
-// A walk is fenced too (same day: "here and there nav takes him outside of the thread boundary"): to a
+// A walk is fenced too (Tom, same day: "here and there nav takes him outside of the thread boundary"): to a
 // monster inside the fence, the way round a building can swing out past the edge. An optional fourth number
 // is how far out a walk may go (default the fence and 15 m); a walk whose corners go out past it, farther
 // out than where the character stands, is no walk (the monster is left out a while, as one with no way to it).
 // From outside it a walk back in is still a walk.
 //
 // The hunt (OutdoorHunt.Fence) leaves a monster outside the fence out of its picks; combat
-// (CombatManager.SkipTarget) leaves one out of its targets, unless it is the one
+// (CombatManager.SkipTarget, beside Camp's leash) leaves one out of its targets, unless it is the one
 // being fought or the player's own target lock.
 
 using System;
@@ -67,7 +67,7 @@ public sealed partial class RynthAiPlugin
     /// the character or no farther out than the character stands (FenceFightOutM, up to the walk radius).
     /// 2026-11-17 16:40, DreamWeave Thread 32D9: the character stood 127 m from the middle of a 124 m fence,
     /// among the Thread's monsters, all outside it; combat took none of them ("possible=0"), and it stood
-    /// there being hit until it died ("he's just standing there not attacking").
+    /// there being hit until it died (Tom: "he's just standing there not attacking").
     /// </summary>
     internal bool FenceSkipsTarget(int id)
     {
@@ -95,7 +95,7 @@ public sealed partial class RynthAiPlugin
     /// The fence, for where the character is: null when there is none, and lifted when the character is in a
     /// dungeon or far past it (FenceForgetM). 2026-11-17 16:42, the fence of Thread 32D9 outlived the Thread
     /// (the script lost it with the Thread at a death): in the next Thread, a dungeon, every monster was
-    /// outside it, and combat fought none ("he died because he isn't fighting").
+    /// outside it, and combat fought none (Tom: "he died because he isn't fighting").
     /// </summary>
     internal (double X, double Y, double R)? FenceHere()
     {

@@ -45,6 +45,8 @@ internal static class Program
         // A sighted lava/acid hotspot is persisted under C:\Games\RynthSuite\RynthAi\DungeonHazards.
         LiveHazardFolder = RynthCore.Plugin.RynthAi.DungeonHazardStore.Folder;
         RynthCore.Plugin.RynthAi.DungeonHazardStore.Folder = Path.Combine(TempRoot, "DungeonHazards");
+        // Camp spots are saved under C:\Games\RynthSuite\RynthAi\CampSpots.
+        RynthCore.Plugin.RynthAi.Camp.CampSpotFile.Folder = Path.Combine(TempRoot, "CampSpots");
         // Detector C's flagged floor textures are persisted to C:\Games\RynthSuite\RynthAi\HazardTextures.txt.
         LiveHazardTextureFolder = RynthCore.Plugin.RynthAi.DungeonHazardSurfaces.Folder;
         RynthCore.Plugin.RynthAi.DungeonHazardSurfaces.Folder = Path.Combine(TempRoot, "HazardTextures");
@@ -57,6 +59,8 @@ internal static class Program
         RynthCore.Plugin.RynthAi.CreatureData.CreatureProfileStore.Folder = Path.Combine(TempRoot, "CreatureData");
         // /ub equip create writes an equipment profile into C:\Games\RynthSuite\RynthAi\LootProfiles.
         RynthCore.Plugin.RynthAi.RynthAiPlugin.UbEquipFolder = Path.Combine(TempRoot, "UbEquip");
+        // A quest run's loot profiles (questloot build|profile) are written into C:\Games\RynthSuite\RynthAi\LootProfiles\Quests.
+        RynthCore.Plugin.RynthAi.RynthAiPlugin.QuestLootFolder = Path.Combine(TempRoot, "QuestLoot");
 
         // Spell names (item spells, spell expiry by name) come from the plugin's embedded table.
         SpellDatabase.Load();
@@ -77,6 +81,7 @@ internal static class Program
         PropertyDumpTests.Register(runner);
         T11LootTests.Register(runner);
         MagItemDescriberTests.Register(runner);
+        WeaponTwinsTests.Register(runner);
         ExpressionTests.Register(runner);
         MetaTests.Register(runner);
         MetaCommandAuditTests.Register(runner);
@@ -91,6 +96,7 @@ internal static class Program
         PatrolPocketTests.Register(runner);
         PatrolPortalTests.Register(runner);
         LedgeTests.Register(runner);
+        TightOpeningTests.Register(runner);
         DunNavToTests.Register(runner);
         StraightenTests.Register(runner);
         HoleTests.Register(runner);
@@ -100,19 +106,22 @@ internal static class Program
         StaticCollisionTests.Register(runner);
         StackedStepTests.Register(runner);
         JumpDownTests.Register(runner);
+        StairsTests.Register(runner);
         NavJumpStepTests.Register(runner);
         StuckLogAndCornerTests.Register(runner);
         ObstacleMergeTests.Register(runner);
         PlacedObjectTests.Register(runner);
         PlacedBandTests.Register(runner);
         DunRouteTests.Register(runner);
+        CampTests.Register(runner);
         DunExploreTests.Register(runner);
+        LeverDoorLabelsTests.Register(runner);
+        DunHuntTests.Register(runner);
         BuffTests.Register(runner);
         BuffItemsTests.Register(runner);
         SpellCatalogTests.Register(runner);
         CombatMathTests.Register(runner);
         WeaponTests.Register(runner);
-        RuleMatchTests.Register(runner);
         RadarSnapshotTests.Register(runner);
         AmmoTests.Register(runner);
         MissileAmmoSwapTests.Register(runner);
@@ -131,14 +140,17 @@ internal static class Program
         LootCorpseTests.Register(runner);
         LootRetryTimingTests.Register(runner);
         LootClaimMismatchTests.Register(runner);
+        LootKillerHoldTests.Register(runner);
         BoostNavTests.Register(runner);
         NavHeadingTests.Register(runner);
         LootNothingLineTests.Register(runner);
+        ChatToggleTests.Register(runner);
         LootPerDayTests.Register(runner);
         ChestLootTests.Register(runner);
         ItemToolTests.Register(runner);
         TimedCommandsTests.Register(runner);
         CommandButtonsTests.Register(runner);
+        AutoContentTests.Register(runner);
         VanishedItemTests.Register(runner);
         KitUsedUpTests.Register(runner);
         VitalWandGateTests.Register(runner);
@@ -149,6 +161,7 @@ internal static class Program
         StanceHoldTests.Register(runner);
         CorpseKillerTests.Register(runner);
         VitalsTests.Register(runner);
+        HealOthersTests.Register(runner);   // Heal Others (2026-12-14)
         HandCastTests.Register(runner);
         MultiTargetTests.Register(runner);
         CastSafetyTests.Register(runner);
@@ -186,6 +199,7 @@ internal static class Program
         AutoVendorSplitTests.Register(runner);
         AutoVendorZeroRateTests.Register(runner);
         AutoVendorZeroPayTests.Register(runner);
+        AutoVendorFreeVendorKeepTests.Register(runner);
         AutoVendorFoldersTests.Register(runner);
         BackAwayTests.Register(runner);
         ServerPluginForwardTests.Register(runner);
@@ -193,14 +207,15 @@ internal static class Program
         WorldCacheTypedTests.Register(runner);
         VendorFlagTests.Register(runner);
         LootByNameTests.Register(runner);
-        NearbyChestTests.Register(runner);
         NavOverlayTests.Register(runner);
         ActionPacingTests.Register(runner);
         HazardEscapeTests.Register(runner);
         HazardFloorTests.Register(runner);
         ManaStoneChoiceTests.Register(runner);
         CustomDebuffTests.Register(runner);
+        DebuffSpellTests.Register(runner);
         DebuffRenewTests.Register(runner);
+        DebuffSwapTests.Register(runner);
         VoidDebuffTests.Register(runner);
         DebuffPassTests.Register(runner);
         ProfileLoadTests.Register(runner);
@@ -246,11 +261,19 @@ internal static class Program
         DoorTests.Register(runner);
         DoorLosTests.Register(runner);
         ServerPolicyTests.Register(runner);
+        ThreadHazardTests.Register(runner);
         PatrolModeTests.Register(runner);
         BlankLoadTests.Register(runner);
         CallStateRepairTests.Register(runner);
         ProfileButtonTests.Register(runner);
+        ActiveProfileMarkerTests.Register(runner);
+        CasterBlocksUnarmedTests.Register(runner);
+        WandDefenseTests.Register(runner);
+        ItemsUseForTests.Register(runner);
         MonsterProfileTests.Register(runner);
+        MonsterRuleMatchTests.Register(runner);
+        MonstersBridgeTests.Register(runner);
+        ServerFolderTests.Register(runner);
         ProfileStartTests.Register(runner);
         NamedLayoutRowTests.Register(runner);
         GiveProfileTests.Register(runner);
@@ -264,6 +287,7 @@ AmmoAutoPluginTests.Register(runner);
         ServerHubClientLookupTests.Register(runner);
         UbMtSafetyTests.Register(runner);
         DifficultyTierTests.Register(runner);
+        MobLocationTests.Register(runner);
         TickIsolationTests.Register(runner);
         ChoresInFightTests.Register(runner);
         AetheriaUnboxTests.Register(runner);
@@ -276,13 +300,17 @@ AmmoAutoPluginTests.Register(runner);
         FellowOpenTests.Register(runner);
         WieldBanTests.Register(runner);
         ActiveGearTests.Register(runner);
-        TradeShopPluginTests.Register(runner);
-        FeatureSearchTests.Register(runner);
-        FeatureCatalogTests.Register(runner);
         AcMapsTests.Register(runner);
+        TradeShopPluginTests.Register(runner);
         LootProfilePickerTests.Register(runner);
         RechargeHoldTests.Register(runner);
         LosLineTests.Register(runner);
+        QuestRunTests.Register(runner);
+        MonsterDecisionPinTests.Register(runner);
+        MonsterResolverTests.Register(runner);
+        LearningTests.Register(runner);
+        RuleInheritanceTests.Register(runner);
+        PickRuleTests.Register(runner);
         EditorWindowsTests.Register(runner);
         return runner.Run("RynthAi host tests", args.Length > 0 ? args[0] : null);
     }

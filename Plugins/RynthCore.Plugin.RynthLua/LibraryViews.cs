@@ -5,6 +5,9 @@ namespace RynthCore.Plugin.RynthLua;
 
 /// <summary>
 /// The views module (require("views")): views.Huds.CreateHud(name) -> hud; views.Available;
+/// views.OpLevel (the engine's script windows op level: 3 has tables, tabs, plots, the canvas);
+/// views.Icons.Name (the engine's baked Phosphor glyphs, IconGlyphs.cs; works on any engine);
+/// views.World (rings, lines, pillars and labels in the 3D world, LibraryWorld.cs);
 /// views.Huds.GetIconTexture / GetObjectIconTexture / GetSpellIconTexture (LibraryIcons.cs).
 /// The imgui module is in LibraryImGui.cs.
 ///
@@ -39,12 +42,22 @@ public sealed partial class RynthLuaPlugin
         });
         AddIconFunctions(s, huds);   // GetIconTexture & co. (LibraryIcons.cs)
         views["Huds"] = DynValue.NewTable(huds);
+        var icons = new Table(s);
+        foreach (var (name, glyph) in IconGlyphs.All) icons[name] = DynValue.NewString(glyph);
+        views["Icons"] = DynValue.NewTable(icons);
+        views["World"] = WorldTable(s, ctx);   // markers and labels in the 3D world (LibraryWorld.cs)
 
         var mt = new Table(s);
         mt["__index"] = DynValue.NewCallback((c, a) =>
         {
             string key = a.Count > 1 ? a[1].CastToString() ?? "" : "";
-            return key == "Available" ? DynValue.NewBoolean(UiAvailable) : DynValue.Nil;
+            return key switch
+            {
+                "Available" => DynValue.NewBoolean(UiAvailable),
+                "OpLevel" => DynValue.NewNumber(UiOpLevel),
+                "Motion" => DynValue.NewBoolean(UiMotion),   // op level 5: false = the player turned animation off
+                _ => DynValue.Nil,
+            };
         });
         views.MetaTable = mt;
 

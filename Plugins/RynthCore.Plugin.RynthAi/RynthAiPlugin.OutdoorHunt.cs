@@ -30,9 +30,7 @@ public sealed partial class RynthAiPlugin
     private long _huntPortalsAt;
     private string _huntNoteLogged = "";
     private bool _huntOnLoginPending;        // Hunt On Login: read at login, run once by TickLoginAutoStart
-    private bool _huntResumePending;         // the macro's stop ended the hunt: it starts again with the macro (HuntResume)
-    private NavRouteParser? _huntResumeRoute; // the empty route the stop left (another one loaded = the player moved on)
-    private const string HuntMacroStopped = "the macro stopped";
+    private OutdoorHunt.Vec? _huntLastCentre; // the Hunt Radius's centre when the hunt last stopped (OutdoorHunt.CentreToKeep)
     private const int HuntMaxCorners = 128;
     // Also the stuck recovery's outdoor detours (NavRecovery.PlanOutdoor) and a script's GoTo: one set of rules for every
     // walk RynthAi lays on RynthNav's map.
@@ -41,7 +39,8 @@ public sealed partial class RynthAiPlugin
     private const uint HuntItemTypePortal = 0x00010000;
     private const long HuntPortalRefreshMs = 1000;
 
-    internal bool HuntActive => _hunt.Active;
+    /// <summary>The outdoor hunt or, in a dungeon, the dungeon hunt (RynthAiPlugin.DunHunt.cs): the Hunt button shows either.</summary>
+    internal bool HuntActive => _hunt.Active || _dunHunt.Active;
 
     private void HandleHuntCommand(string[] parts)
     {
@@ -51,7 +50,9 @@ public sealed partial class RynthAiPlugin
         switch (arg)
         {
             case "start": case "on": StartHunt(); break;
-            case "stop": case "off": StopHunt("stopped", say: true); break;
+            case "stop": case "off":
+                if (_dunHunt.Active) StopDunHunt("stopped", say: true); else StopHunt("stopped", say: true);
+                break;
             case "status":
                 ChatLine(_hunt.Active
                     ? $"[RynthAi] Outdoor hunt: on, {(_hunt.WalkingOut ? "walking back out of a building" : _hunt.TargetId != 0 ? $"walking to 0x{(uint)_hunt.TargetId:X8}" : "waiting")}. {_hunt.Note}"
@@ -81,7 +82,7 @@ public sealed partial class RynthAiPlugin
                 ToggleHuntPanel();
                 break;
             case "":
-                if (_hunt.Active) StopHunt("stopped", say: true); else StartHunt();
+                ToggleHunt();
                 break;
             default:
                 ChatLine("[RynthAi] /ra hunt [start|stop|status|panel] | /ra hunt range <yd> | /ra hunt radius <yd, 0 = anywhere> | /ra hunt fence <x> <y> <radius> | off | " + HuntPickUsage + " | " + HuntLoginUsage + " | " + KeepHuntingUsage);
@@ -150,13 +151,17 @@ public sealed partial class RynthAiPlugin
         + (s.OutdoorHuntRadius > 0 ? $"and only within {s.OutdoorHuntRadius:0} yd of where it started (Hunt Radius)." : "anywhere it goes (Hunt Radius 0).")
         + $" Pick: {HuntPickWords(s.OutdoorHuntPick).Name}.";
 
-    // ── The Outdoor Hunt window (Tom 10-23: "we need a small panel to change the settings") ──
-    // Right-click the dashboard's Hunt button, or /ra hunt panel. Render thread: the sliders write the
+    // ── The hunt's controls (a small window since 10-23; Auto Content's Hunt tab since 2026-12-08) ──
+    // Right-click the dashboard's Hunt button, or /ra hunt panel. The small window below is only for an
+    // engine without plugin windows. Render thread: the sliders write the
     // two settings straight into the live settings (as the other RynthAi windows do; the autosave
     // picks them up), Start/Stop goes to the plugin tick.
     private volatile bool _huntPanelOpen;
 
-    public void ToggleHuntPanel() => _huntPanelOpen = !_huntPanelOpen;
+    public void ToggleHuntPanel()
+    {
+        if (!ToggleAutoContent(AutoContentHunt)) _huntPanelOpen = !_huntPanelOpen;
+    }
 
     private void RenderHuntPanel()
     {
@@ -225,7 +230,9 @@ public sealed partial class RynthAiPlugin
             if (HuntSlider("Hunt Radius", "##huntradius", ref radius, 0f, (float)OutdoorHuntRadiusMax,
                     radius < 1f ? "anywhere" : "%.0f yd", "Anywhere", 0f, k))
                 s.OutdoorHuntRadius = radius < 1f ? 0f : radius;
-            Wrapped("How far from where it started it may roam. Anywhere: no limit.", Ui.Text);
+            // A landblock is 192 yd: 2000 reads small, but it is about 10 landblocks every way (2026-12-10 report).
+            Wrapped("How far from where it started it may roam. Anywhere: no limit."
+                + (s.OutdoorHuntRadius >= 1f ? $" {s.OutdoorHuntRadius:0} yd is about {s.OutdoorHuntRadius / 192f:0.#} landblocks every way." : ""), Ui.Text);
             ImGui.Checkbox("Roam when nothing is in range##huntroam", ref s.OutdoorHuntRoam);
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("With no monster in range it walks round the parts of the Hunt Radius it hasn't looked at in\n"
@@ -241,7 +248,7 @@ public sealed partial class RynthAiPlugin
             {
                 if (i > 0) ImGui.SameLine();
                 bool chosen = pick == i;
-                if (chosen) ImGui.PushStyleColor(ImGuiCol.Button, Ui.Accent);
+                if (chosen) ImGui.PushStyleColor(ImGuiCol.Button, Ui.AccentFill);
                 if (ImGui.Button(HuntPickWords(i).Name + "##huntpick" + i, new Vector2(Math.Max(40 * k, third), 0))) s.OutdoorHuntPick = i;
                 if (chosen) ImGui.PopStyleColor();
             }
@@ -275,8 +282,9 @@ public sealed partial class RynthAiPlugin
     /// <summary>The dashboard's Hunt button (on the plugin tick).</summary>
     public void ToggleHunt()
     {
-        if (_hunt.Active) StopHunt("stopped", say: true);
-        else StartHunt();
+        if (_dunHunt.Active && !_dunHuntAsPatrol) StopDunHunt("stopped", say: true);
+        else if (_hunt.Active) StopHunt("stopped", say: true);
+        else StartHunt();   // (over a patrol making its rounds too: the hunt takes its place)
     }
 
     internal const string HuntOnLoginRefusedPrefix = "[RynthAi] Hunt On Login: the hunt didn't start. ";
@@ -285,17 +293,20 @@ public sealed partial class RynthAiPlugin
     /// The Hunt button, /ra hunt, Hunt On Login (<paramref name="onLogin"/>) and Keep Hunting After Death
     /// (<paramref name="afterDeath"/>): their lines say which.
     /// </summary>
-    internal void StartHunt(bool onLogin = false, bool afterDeath = false, bool resumed = false)
+    internal void StartHunt(bool onLogin = false, bool afterDeath = false)
     {
+        // Picked up again (the macro, a death): the same hunt, round the same centre. Any other start is a new one.
+        OutdoorHunt.Vec? lastCentre = afterDeath ? _huntLastCentre : null;
+        _huntLastCentre = null;
         _huntAfterDeath = false;   // started now, by whichever: nothing waits for the respawn any more
-        _huntResumePending = false;
-        _huntResumeRoute = null;
         var s = _dashboard?.Settings;
         uint cell = 0;
         OutdoorHunt.Vec me = default;
         bool hasPosition = s != null && TryHuntPosition(out cell, out me);
         uint at = cell;
         var from = me;
+        // In a dungeon (2026-11-28): the dungeon hunt, the same button and command (RynthAiPlugin.DunHunt.cs).
+        if (s != null && hasPosition && !onLogin && !afterDeath && InDungeon(at)) { StartDunHunt(); return; }
         // In a building: it can start when it knows the building's doors (and RynthNav plans from a doorstep).
         var block = OutdoorHunt.WhyNoStart(s != null, hasPosition,
             inDungeon: () => InDungeon(at),
@@ -305,14 +316,18 @@ public sealed partial class RynthAiPlugin
         {
             string why = OutdoorHunt.StartBlockText(block);
             if (onLogin) Host.Log("[RynthAi] Hunt On Login: not started (" + block + ").");
-            ChatLine((onLogin ? HuntOnLoginRefusedPrefix : afterDeath ? KeepHuntingRefusedPrefix : resumed ? HuntResumeRefusedPrefix : "[RynthAi] ") + why);
+            ChatLine((onLogin ? HuntOnLoginRefusedPrefix : afterDeath ? KeepHuntingRefusedPrefix : "[RynthAi] ") + why);
             return;
         }
         if (!s.IsMacroRunning && RefuseMacroStartForVTank()) return;   // one bot per client (Decal bridge)
 
         _dunPatrolActive = false;   // the hunt's route replaces the patrol's
         CopyHuntSettings(s);
-        _hunt.Start(RynthClock.Now, me);
+        var centre = OutdoorHunt.CentreToKeep(lastCentre, me, _hunt.RadiusYd);
+        _hunt.Start(RynthClock.Now, me, centre);
+        string whereFrom = centre is OutdoorHunt.Vec c
+            ? $"the Hunt Radius still round where it started ({me.FlatDistanceTo(c):0} yd from here): "
+            : "from here: ";
         _huntRoute = new NavRouteParser { RouteType = NavRouteType.Once, OutdoorHuntWalk = true, MadeBy = "the hunt" };
         s.CurrentNavPath = string.Empty;
         s.CurrentRoute = _huntRoute;
@@ -324,8 +339,7 @@ public sealed partial class RynthAiPlugin
             _macroWasRunning = true;   // no macro-start "nearest waypoint" pick: the hunt plans its own walks
         }
         ChatLine((onLogin ? "[RynthAi] Hunt On Login: outdoor hunt on: "
-                  : afterDeath ? "[RynthAi] Outdoor hunt on again after the death, from here (Keep Hunting After Death): "
-                  : resumed ? "[RynthAi] Outdoor hunt on again with the macro, from here: "
+                  : afterDeath ? "[RynthAi] Outdoor hunt on again after the death (Keep Hunting After Death), " + whereFrom
                   : "[RynthAi] Outdoor hunt on: ")
             + HuntSettingsText(s) + " /ra hunt range <yd> to change.");
     }
@@ -398,11 +412,8 @@ public sealed partial class RynthAiPlugin
 
     private void StopHunt(string why, bool say = false)
     {
-        // Only the macro's own stop is picked up again when the macro starts; any other stop (the
-        // Hunt button, /ra hunt stop, a route loaded, a dungeon, a death) is final.
-        _huntResumePending = false;
-        _huntResumeRoute = null;
         if (!_hunt.Active) { if (say) ChatLine("[RynthAi] Outdoor hunt is off."); return; }
+        _huntLastCentre = _hunt.Anchor;   // for the pick-up after a death (StartHunt afterDeath); a fresh start drops it
         _hunt.Stop();
         var s = _dashboard?.Settings;
         if (s != null && ReferenceEquals(s.CurrentRoute, _huntRoute))
@@ -412,54 +423,17 @@ public sealed partial class RynthAiPlugin
             _navigationEngine?.Stop();
         }
         _huntRoute = null;
-        if (why == HuntMacroStopped && s != null)
-        {
-            _huntResumePending = true;
-            _huntResumeRoute = s.CurrentRoute;
-            why += "; it starts again when the macro does";
-        }
         Host.Log($"[RynthAi] Hunt: off ({why})");
         if (say) ChatLine($"[RynthAi] Outdoor hunt off ({why}).");
-    }
-
-    internal const string HuntResumeRefusedPrefix = "[RynthAi] The outdoor hunt didn't start again with the macro: ";
-
-    /// <summary>
-    /// Each tick the hunt is off: a hunt the macro's stop ended starts again when the macro is started
-    /// again (R-20261205-211802-2eac: Pause to read scrolls, Pause again, and Hunt read as switched off).
-    /// </summary>
-    private void TickHuntResume()
-    {
-        if (!_huntResumePending) return;
-        var s = _dashboard?.Settings;
-        if (s == null) return;
-        bool replaced = !ReferenceEquals(s.CurrentRoute, _huntResumeRoute) || s.CurrentNavPath.Length > 0;
-        bool busy = _huntAfterDeath || _deathHolding || _deathRecall != null || _ownCorpseTravel != OwnCorpseTravelState.None;
-        bool portaling = Host.HasIsPortaling && Host.IsPortaling();
-        switch (HuntResume.Decide(s.IsMacroRunning, replaced, busy, portaling))
-        {
-            case HuntResume.Step.Wait:
-                return;
-            case HuntResume.Step.Start:
-                _huntResumePending = false;
-                _huntResumeRoute = null;
-                StartHunt(resumed: true);
-                return;
-            default:
-                _huntResumePending = false;
-                _huntResumeRoute = null;
-                Host.Log("[RynthAi] Hunt: not started again with the macro (another route was loaded while it was off).");
-                return;
-        }
     }
 
     /// <summary>Each plugin tick while logged in: the hunt's next walk, when nothing else wants the character.</summary>
     private void TickOutdoorHunt()
     {
-        if (!_hunt.Active) { TickHuntResume(); TickHuntAfterDeath(); return; }
+        if (!_hunt.Active) { TickHuntAfterDeath(); return; }
         var s = _dashboard?.Settings;
         if (s == null) return;
-        if (!s.IsMacroRunning) { StopHunt(HuntMacroStopped); return; }
+        if (!s.IsMacroRunning) { StopHunt("the macro stopped"); return; }
         if (!ReferenceEquals(s.CurrentRoute, _huntRoute) || s.CurrentNavPath.Length > 0)
         {
             StopHunt("another route was loaded", say: true);
@@ -582,11 +556,14 @@ public sealed partial class RynthAiPlugin
     }
 
     /// <summary>In a dungeon (not a building's rooms, which a walk outdoors may pass through).</summary>
-    private bool InDungeon(uint cell)
+    private bool InDungeon(uint cell) => InDungeonKnown(cell) ?? true;   // can't tell: an indoor cell counts as a dungeon
+
+    /// <summary>In a dungeon; null while the cell data that tells isn't loaded (an indoor cell only).</summary>
+    private bool? InDungeonKnown(uint cell)
     {
         if ((cell & 0xFFFF) < 0x0100) return false;
         var cellDat = _raycast?.GeometryLoader?.CellDat;
-        if (cellDat == null || !cellDat.IsLoaded) return true;   // can't tell: an indoor cell counts as a dungeon
+        if (cellDat == null || !cellDat.IsLoaded) return null;
         _huntDungeonCheck ??= new NavRecoveryPlanner(Host, () => _raycast, () => _objectCache?.GetHazardCells());
         return _huntDungeonCheck.IsDungeonLandblock(cell >> 16, cellDat);
     }
@@ -714,26 +691,5 @@ public sealed partial class RynthAiPlugin
                 return HuntRayUnavailable;
             return t->Raycast(ax, ay, az, bx, by, bz);
         }
-    }
-}
-
-/// <summary>The decision half of the hunt starting again with the macro (pure, for the tests).</summary>
-internal static class HuntResume
-{
-    internal enum Step
-    {
-        /// <summary>Not yet: the macro is still off, a death's steps run, or the character is in portal space.</summary>
-        Wait,
-        /// <summary>Start the hunt again from here.</summary>
-        Start,
-        /// <summary>Another route was loaded while it was off: forget it.</summary>
-        DropRoute,
-    }
-
-    internal static Step Decide(bool macroRunning, bool routeReplaced, bool deathStepsBusy, bool portaling)
-    {
-        if (routeReplaced) return Step.DropRoute;
-        if (!macroRunning || deathStepsBusy || portaling) return Step.Wait;
-        return Step.Start;
     }
 }

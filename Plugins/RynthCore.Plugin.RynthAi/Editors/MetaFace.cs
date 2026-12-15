@@ -500,7 +500,7 @@ internal sealed partial class MetaFace : IImGuiPanel
         Separator(w);
 
         UpdateApplyTimeout();
-        bool showMsg = _msg.Length > 0 && (_applySeqBefore != -2 || (DateTime.Now - _msgAt).TotalSeconds < 8);
+        bool showMsg = _msg.Length > 0 && (_applySeqBefore != -2 || (RynthClock.Now - _msgAt).TotalSeconds < 8);
         if (showMsg)
         {
             ImGuiNET.ImGui.PushTextWrapPos(ImGuiNET.ImGui.GetCursorPosX() + w);
@@ -538,7 +538,7 @@ internal sealed partial class MetaFace : IImGuiPanel
     {
         if (_editor == null) return;
         _applySeqBefore = _data.ApplyResult?.Seq ?? -1;
-        _applySentAt = DateTime.Now;
+        _applySentAt = RynthClock.Now;
         // Apply replaces every rule and re-enters the current state (RynthAi's set_source); it is
         // the one explicit "reload", never sent by autosave.
         SendEdit(new MetaCmd { Op = "set_source", Text = _editor.GetText() });
@@ -565,7 +565,7 @@ internal sealed partial class MetaFace : IImGuiPanel
 
     private void UpdateApplyTimeout()
     {
-        if (_applySeqBefore == -2 || (DateTime.Now - _applySentAt).TotalSeconds <= 3) return;
+        if (_applySeqBefore == -2 || (RynthClock.Now - _applySentAt).TotalSeconds <= 3) return;
         _applySeqBefore = -2;
         SetMsg("Sent. This RynthAi version reports the result in chat.", ok: true);
     }
@@ -574,7 +574,7 @@ internal sealed partial class MetaFace : IImGuiPanel
     {
         _msg = text;
         _msgOk = ok;
-        _msgAt = DateTime.Now;
+        _msgAt = RynthClock.Now;
     }
 
     // ── Completion ───────────────────────────────────────────────────────

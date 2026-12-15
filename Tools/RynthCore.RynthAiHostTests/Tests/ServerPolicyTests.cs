@@ -43,7 +43,8 @@ internal static class ServerPolicyTests
     private sealed class Rig
     {
         public readonly RynthAiPlugin P = new();
-        public readonly LegacyUiSettings S = new() { IsMacroRunning = true };
+        // The fixed lap (Patrol Follows Monsters off): the patrol's own rule. The rounds: DunHuntTests, PluginMonsterPatrolPolicy.
+        public readonly LegacyUiSettings S = new() { IsMacroRunning = true, PatrolFollowsMonsters = false };
         public readonly RynthCoreHost Host;
 
         public Rig(string world)

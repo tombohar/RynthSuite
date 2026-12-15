@@ -1,6 +1,6 @@
 // ============================================================================
 //  RynthSuite - RynthAiPlugin.RareCorpses.cs
-//  Loot Only Rare Corpses (2026-11-22: "we should know whether it's a rare corpse... vtank does
+//  Loot Only Rare Corpses (2026-11-22, Tom: "we should know whether it's a rare corpse... vtank does
 //  somehow"). Asked for on Discord for rare farming on Conquest: Rares loot mode opened every corpse,
 //  and kills per hour went down. The setting was kept only so profiles round-trip, read by nothing.
 //
@@ -19,7 +19,7 @@
 //  ID re-asks: since 2026-11-29 one in loot range is asked again (CorpseOpenController
 //  RareCorpseIdWaitInRange), or a dropped request left a rare corpse closed for good.
 //
-//  No rare is left on a corpse (2026-11-29), in every loot mode:
+//  No rare is left on a corpse (Tom, 2026-11-29: "we can't leave one on a corpse"), in every loot mode:
 //    * a rare is always kept, ahead of the loot profile (ClassifyLootItem), and needs no ID when its
 //      rare icon shows it (ItemNeedsAppraisalForLoot);
 //    * it is taken first on a corpse, and may use the slots kept free for weapon swaps;

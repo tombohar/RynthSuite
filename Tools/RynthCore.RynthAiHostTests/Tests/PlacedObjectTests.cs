@@ -9,7 +9,7 @@ using RynthCore.RynthAiTests.Harness;
 
 namespace RynthCore.RynthAiHostTests.Tests;
 
-// Placed objects on the dungeon map (DungeonGeometry.AddPlacedObjects, 2026-11-18). Thread 0x000A: "It also
+// Placed objects on the dungeon map (DungeonGeometry.AddPlacedObjects, 2026-11-18). Tom, Thread 0x000A: "It also
 // still doesn't see world objects such as this altar it tried to run through", and "It tries to navigate over an
 // opening in the floor which is impossible". The altars (1 m pedestals the hall's cells place) were nowhere on the
 // map: an explore leg ran through one, the character stuck there in a fight and died, four times. The hall's

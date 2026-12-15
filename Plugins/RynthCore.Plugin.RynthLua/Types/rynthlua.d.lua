@@ -2644,6 +2644,83 @@ function IconTexture.Release() end
 ---@class RynthLua.ViewsModule
 ---@field Huds RynthLua.HudManager
 ---@field Available boolean   Script windows can show (engine API v71, ImGui on).
+---@field OpLevel integer      The engine's script windows level (5: overlays, drag and drop, animation, richer canvas; 4: tooltips, popups, menus, world labels; 3: tables, tabs, plots, canvas); 0 when windows can't show.
+---@field Motion boolean       False when the player turned script window animation off ("ScriptWindowMotion": false): animations rest.
+---@field Icons table<string, string>   The engine's Phosphor icons by name (views.Icons.Coins); unknown names are nil.
+---@field World RynthLua.World  Rings, lines, pillars and labels in the 3D world, kept until removed.
+
+---Where a world marker is: a world object or its id (followed), wo.Position, { landblock =, x =, y = [, z =] } or { ns =, ew = [, z =] }.
+---@alias RynthLua.WorldPlace RynthLua.WorldObject|integer|{ ns: number, ew: number, z?: number }|{ landblock: integer, x: number, y: number, z?: number }|{ Landcell: integer, X: number, Y: number, Z: number }
+
+---views.World marker options (metres).
+---@class RynthLua.WorldOpts
+---@field thickness? number    A ring's band, a line's width, a pillar's wall.
+---@field height? number       A ring's wall, a pillar's height; a label: how far above its anchor.
+---@field lift? number         Metres above the anchor a ring, pillar or line starts.
+---@field radius? number       A pillar's radius (0.12).
+---@field maxDistance? number  Not drawn farther than this from you (250; labels 60).
+---@field background? boolean  A label's dark plate (true).
+
+---views.World: markers kept until removed, the script stops, or the same id is put up again.
+---@class RynthLua.World
+---@field Available boolean        Rings, lines and pillars can show (the engine takes 3D markers).
+---@field LabelsAvailable boolean  Labels can show (engine op level 4).
+---@field Count integer            This script's markers.
+local World = {}
+
+---A ring on the ground (a low wall) around a place or an object.
+---@param id string|number
+---@param where RynthLua.WorldPlace
+---@param radius number   Metres.
+---@param col? RynthLua.Color
+---@param opts? RynthLua.WorldOpts
+---@return boolean
+function World.Ring(id, where, radius, col, opts) end
+
+---A thin upright beam (3 m by default).
+---@param id string|number
+---@param where RynthLua.WorldPlace
+---@param col? RynthLua.Color
+---@param opts? RynthLua.WorldOpts|number  Options, or the height.
+---@return boolean
+function World.Pillar(id, where, col, opts) end
+
+---A line on the ground between two places or objects.
+---@param id string|number
+---@param from RynthLua.WorldPlace
+---@param to RynthLua.WorldPlace
+---@param col? RynthLua.Color
+---@param opts? RynthLua.WorldOpts|number  Options, or the thickness.
+---@return boolean
+function World.Line(id, from, to, col, opts) end
+
+---Text (icons too) over an object or a place; the engine keeps it there every frame. Engine op level 4.
+---@param id string|number
+---@param where RynthLua.WorldPlace
+---@param text string
+---@param col? RynthLua.Color
+---@param opts? RynthLua.WorldOpts
+---@return boolean
+function World.Label(id, where, text, col, opts) end
+
+---@param id string|number
+---@return boolean removed
+function World.Remove(id) end
+
+function World.Clear() end
+
+---@param id string|number
+---@return boolean
+function World.Has(id) end
+
+---ImGui.TableGetSortSpecs() (one sort column).
+---@class RynthLua.TableSortSpecs
+---@field ColumnIndex integer        0-based; -1 when nothing is sorted.
+---@field SortDirection integer      ImGuiSortDirection: 1 ascending, 2 descending, 0 none.
+---@field Ascending boolean
+---@field SpecsDirty boolean         True once after each change.
+---@field SpecsCount integer         1, or 0 when nothing is sorted.
+---@field Specs { ColumnIndex: integer, SortDirection: integer, SortOrder: integer, ColumnUserID: integer }[]
 
 ---ImGui.GetStyle(): only these two fields; any other is an error.
 ---@class RynthLua.ImGuiStyle
@@ -2931,6 +3008,449 @@ function ImGui.SetClipboardText(text) end
 ---@return string
 function ImGui.GetClipboardText() end
 
+---A radio button. Op level 3. Also RadioButton(label, v, vButton) -> changed, v.
+---@param label string
+---@param active boolean|integer   true when selected; or v (with vButton).
+---@param vButton? integer
+---@return boolean clicked
+---@return integer? v
+function ImGui.RadioButton(label, active, vButton) end
+
+---A line graph. Op level 3. The last 512 values are kept.
+---@param label string
+---@param values number[]
+---@param offset? integer    The value drawn first (a ring buffer). Default 0.
+---@param overlay? string
+---@param min? number        nil: automatic.
+---@param max? number        nil: automatic.
+---@param size? RynthLua.Vec2Like
+function ImGui.PlotLines(label, values, offset, overlay, min, max, size) end
+
+---A bar graph. Op level 3. The arguments are PlotLines'.
+---@param label string
+---@param values number[]
+---@param offset? integer
+---@param overlay? string
+---@param min? number
+---@param max? number
+---@param size? RynthLua.Vec2Like
+function ImGui.PlotHistogram(label, values, offset, overlay, min, max, size) end
+
+---A table. Op level 3. Always returns true; always call EndTable().
+---@param id string
+---@param columns integer   1 to 32.
+---@param flags? ImGuiTableFlags|integer
+---@param outerSize? RynthLua.Vec2Like
+---@param innerWidth? number
+---@return boolean visible
+function ImGui.BeginTable(id, columns, flags, outerSize, innerWidth) end
+
+---Before the first row, at most once per column. Op level 3.
+---@param label string
+---@param flags? ImGuiTableColumnFlags|integer
+---@param width? number   Pixels (WidthFixed) or a weight (WidthStretch).
+function ImGui.TableSetupColumn(label, flags, width) end
+
+---A row of the column labels (click one to sort a Sortable table). Op level 3.
+function ImGui.TableHeadersRow() end
+
+---Op level 3. rowFlags is accepted and ignored.
+---@param rowFlags? integer
+---@param minHeight? number
+function ImGui.TableNextRow(rowFlags, minHeight) end
+
+---The next cell. Op level 3.
+---@return boolean visible
+function ImGui.TableNextColumn() end
+
+---Jump to a cell in this row (0-based). Op level 3.
+---@param column integer
+---@return boolean visible
+function ImGui.TableSetColumnIndex(column) end
+
+---A Sortable table's sort, one pass late; nil until the engine reports it. Op level 3.
+---@return RynthLua.TableSortSpecs?
+function ImGui.TableGetSortSpecs() end
+
+function ImGui.EndTable() end
+
+---A tab bar: only BeginTabItem goes directly inside. Op level 3. Always returns true; always call EndTabBar().
+---@param id string
+---@param flags? ImGuiTabBarFlags|integer
+---@return boolean visible
+function ImGui.BeginTabBar(id, flags) end
+
+---True for the selected tab only; call EndTabItem() only then. Op level 3.
+---@param label string
+---@param flags? ImGuiTabItemFlags|integer
+---@return boolean selected
+function ImGui.BeginTabItem(label, flags) end
+
+function ImGui.EndTabItem() end
+
+function ImGui.EndTabBar() end
+
+---Op level 3. A number for a float var, a Vector2 for a Vector2 var; only some vars (RYNTHLUA.md).
+---@param var ImGuiStyleVar|integer|string
+---@param value number|RynthLua.Vec2Like
+function ImGui.PushStyleVar(var, value) end
+
+---@param count? integer   Default 1.
+function ImGui.PopStyleVar(count) end
+
+---The engine's faces by name. Op level 3. Another name: the window's font (PopFont still needed).
+---@param name "Small"|"Normal"|"Medium"|"Large"|"Bold"|"BoldLarge"|"Mono"|"Narrow"|"NarrowBold"|"Huge"|string
+function ImGui.PushFont(name) end
+
+function ImGui.PopFont() end
+
+---The next widget's width (less than 0: that far from the right edge). Op level 3.
+---@param width number
+function ImGui.SetNextItemWidth(width) end
+
+---Op level 3.
+---@param disabled? boolean   Default true.
+function ImGui.BeginDisabled(disabled) end
+
+function ImGui.EndDisabled() end
+
+---Reserves w x h at the cursor for the Canvas* shapes (its own units, from its top-left). Op level 3.
+---w or h 0 or less: the free width or height as of last frame. Always call EndCanvas().
+---With an id (op level 4) the canvas can be clicked: GetCanvasClick(id), GetCanvasHover(id).
+---@param w number|RynthLua.Vec2Like
+---@param h? number|string  The height, or (with a size first) the id.
+---@param id? string
+---@return boolean visible
+---@return number w
+---@return number h
+function ImGui.BeginCanvas(w, h, id) end
+
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param col RynthLua.Color
+---@param thickness? number   Default 1.
+function ImGui.CanvasLine(x0, y0, x1, y1, col, thickness) end
+
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param col RynthLua.Color
+---@param rounding? number
+---@param thickness? number   Default 1.
+---@param flags? integer      Op level 5: ImDrawFlags.RoundCorners* (only those corners rounded).
+function ImGui.CanvasRect(x0, y0, x1, y1, col, rounding, thickness, flags) end
+
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param col RynthLua.Color
+---@param rounding? number
+---@param flags? integer      Op level 5: ImDrawFlags.RoundCorners*.
+function ImGui.CanvasRectFilled(x0, y0, x1, y1, col, rounding, flags) end
+
+---@param x number
+---@param y number
+---@param r number
+---@param col RynthLua.Color
+---@param thickness? number   Default 1.
+function ImGui.CanvasCircle(x, y, r, col, thickness) end
+
+---@param x number
+---@param y number
+---@param r number
+---@param col RynthLua.Color
+function ImGui.CanvasCircleFilled(x, y, r, col) end
+
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param x2 number
+---@param y2 number
+---@param col RynthLua.Color
+function ImGui.CanvasTriangleFilled(x0, y0, x1, y1, x2, y2, col) end
+
+---The arguments after col are joined, as Text does.
+---@param x number
+---@param y number
+---@param col RynthLua.Color
+---@param ... any
+function ImGui.CanvasText(x, y, col, ...) end
+
+function ImGui.EndCanvas() end
+
+-- Op level 4 (an engine from 2026-11-26 or later; views.OpLevel >= 4).
+
+---One pass late: a click on the canvas BeginCanvas(w, h, id) drew (canvas units; button 0 left, 1 right, 2 middle), one per call; nil when none.
+---@param id string
+---@return number? x
+---@return number? y
+---@return integer? button
+function ImGui.GetCanvasClick(id) end
+
+---One pass late: where the mouse is over that canvas (canvas units); nil when it isn't. The first call turns the report on.
+---@param id string
+---@return number? x
+---@return number? y
+function ImGui.GetCanvasHover(id) end
+
+---A rich tooltip for the item before it: display items only, until EndTooltip; shown while that item is hovered. Always true.
+---@return boolean
+function ImGui.BeginItemTooltip() end
+
+---A tooltip at the mouse, shown now (guard it with IsItemHovered). Always true; always call EndTooltip.
+---@return boolean
+function ImGui.BeginTooltip() end
+
+function ImGui.EndTooltip() end
+
+---A text tooltip at the mouse, shown now (the arguments joined, as Text does).
+---@param ... any
+function ImGui.SetTooltip(...) end
+
+---One pass late: the mouse is over the item before it (a widget with an ID; text and images: false).
+---@param flags? integer  Accepted and ignored.
+---@return boolean
+function ImGui.IsItemHovered(flags) end
+
+---One pass late: the item before it was clicked (0 left, 1 right, 2 middle). True once per click.
+---@param button? integer
+---@return boolean
+function ImGui.IsItemClicked(button) end
+
+---One pass late (RynthLua extra): the item before it was double-clicked. True once per double click.
+---@return boolean
+function ImGui.IsItemDoubleClicked() end
+
+---A menu on a right-click of the item before it (id may be left out after a widget with an ID). Always true; always call EndPopup.
+---@param id? string
+---@param flags? integer  ImGuiPopupFlags (MouseButtonRight by default, NoOpenOverExistingPopup).
+---@return boolean
+function ImGui.BeginPopupContextItem(id, flags) end
+
+---A menu on a right-click in the window. Always true; always call EndPopup.
+---@param id? string
+---@param flags? integer  ImGuiPopupFlags (NoOpenOverItems: only on empty space).
+---@return boolean
+function ImGui.BeginPopupContextWindow(id, flags) end
+
+---A popup opened with OpenPopup(id). Always true; always call EndPopup.
+---@param id string
+---@param flags? integer  ImGuiWindowFlags
+---@return boolean
+function ImGui.BeginPopup(id, flags) end
+
+---A modal opened with OpenPopup(name); closed by CloseCurrentPopup. No close button. Always true; always call EndPopup.
+---@param name string
+---@param p_open? nil
+---@param flags? integer  ImGuiWindowFlags (AlwaysAutoResize is usual).
+---@return boolean
+function ImGui.BeginPopupModal(name, p_open, flags) end
+
+function ImGui.EndPopup() end
+
+---Opens BeginPopup(id) / BeginPopupModal(id); call it at the popup's ID level.
+---@param id string
+function ImGui.OpenPopup(id) end
+
+---Inside a popup: closes it.
+function ImGui.CloseCurrentPopup() end
+
+---One pass late: the popup is open.
+---@param id string
+---@return boolean
+function ImGui.IsPopupOpen(id) end
+
+---A combo whose list is anything until EndCombo. Always true; always call EndCombo.
+---@param label string
+---@param preview string
+---@param flags? integer  ImGuiComboFlags
+---@return boolean
+function ImGui.BeginCombo(label, preview, flags) end
+
+function ImGui.EndCombo() end
+
+---A submenu, only inside a popup, a combo or another menu. Always true; always call EndMenu.
+---@param label string
+---@param enabled? boolean
+---@return boolean
+function ImGui.BeginMenu(label, enabled) end
+
+function ImGui.EndMenu() end
+
+---A menu entry; clicked one pass late (picking it closes its popup).
+---@param label string
+---@param shortcut? string  Only shown.
+---@param selected? boolean A tick.
+---@param enabled? boolean
+---@return boolean clicked
+---@return boolean selected  Toggled by the click.
+function ImGui.MenuItem(label, shortcut, selected, enabled) end
+
+-- Op level 5 (an engine from 2026-11-26 or later; views.OpLevel >= 5).
+
+---A button that draws nothing (a drawn tile's input); clicked one pass late. size can't be 0.
+---@param id string
+---@param size RynthLua.Vec2Like
+---@param flags? integer  ImGuiButtonFlags.MouseButtonLeft (default) / Right / Middle.
+---@return boolean clicked
+function ImGui.InvisibleButton(id, size, flags) end
+
+---Canvas* shapes on the item before it, in canvas units from an anchor of its rectangle. Always true; always call EndItemOverlay.
+---@param anchor? string|integer  "TopLeft" (default), "Top", "TopRight", "Left", "Center", "Right", "BottomLeft", "Bottom", "BottomRight", or 0..8.
+---@param layer? string|integer   "item" (default: right after the item) or "front" (when its window ends, over everything in it).
+---@param pad? number             How far outside the item it may draw (default 8, at most 64).
+---@return boolean
+function ImGui.BeginItemOverlay(anchor, layer, pad) end
+
+function ImGui.EndItemOverlay() end
+
+---A rectangle shaded between its four corner colours.
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param colTopLeft RynthLua.Color
+---@param colTopRight RynthLua.Color
+---@param colBottomRight RynthLua.Color
+---@param colBottomLeft RynthLua.Color
+function ImGui.CanvasRectFilledMultiColor(x0, y0, x1, y1, colTopLeft, colTopRight, colBottomRight, colBottomLeft) end
+
+---The frame's own rectangle (the canvas's, an overlay's item, a group's) grown by grow (less than 0 shrinks).
+---@param grow number
+---@param col RynthLua.Color
+---@param rounding? number
+---@param thickness? number  Default 1.
+---@param flags? integer     ImDrawFlags.RoundCorners*.
+function ImGui.CanvasFrame(grow, col, rounding, thickness, flags) end
+
+---@param grow number
+---@param col RynthLua.Color
+---@param rounding? number
+---@param flags? integer     ImDrawFlags.RoundCorners*.
+function ImGui.CanvasFrameFilled(grow, col, rounding, flags) end
+
+---@param grow number
+---@param colTopLeft RynthLua.Color
+---@param colTopRight RynthLua.Color
+---@param colBottomRight RynthLua.Color
+---@param colBottomLeft RynthLua.Color
+function ImGui.CanvasFrameMultiColor(grow, colTopLeft, colTopRight, colBottomRight, colBottomLeft) end
+
+---A line through 2..64 points: {x1, y1, x2, y2, ...} or {{x, y}, ...}.
+---@param points number[]|number[][]
+---@param col RynthLua.Color
+---@param thickness? number  Default 1.
+---@param closed? boolean
+function ImGui.CanvasPolyline(points, col, thickness, closed) end
+
+---A filled convex polygon, 3..64 points.
+---@param points number[]|number[][]
+---@param col RynthLua.Color
+function ImGui.CanvasConvexPolyFilled(points, col) end
+
+---A ring segment round (x, y) from a0 to a1 (radians, clockwise from the right; two turns at most).
+---@param x number
+---@param y number
+---@param r number
+---@param a0 number
+---@param a1 number
+---@param col RynthLua.Color
+---@param thickness? number  Default 1.
+function ImGui.CanvasArc(x, y, r, a0, a1, col, thickness) end
+
+---An icon in a rectangle (a texture from views.Huds.Get*IconTexture, or an icon id).
+---@param texture RynthLua.IconTexture|integer
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param tint? RynthLua.Color
+---@param rounding? number
+function ImGui.CanvasImage(texture, x0, y0, x1, y1, tint, rounding) end
+
+---CanvasText placed by align: "center", "left", "right", "top", "middle", "bottom", two of them, or the bits 1/2/4/8.
+---@param x number
+---@param y number
+---@param align string|integer
+---@param col RynthLua.Color
+---@param ... any
+function ImGui.CanvasTextAligned(x, y, align, col, ...) end
+
+---A group of Canvas* shapes (8 deep at most) an Animate before it moves as one; clip: nothing outside its rectangle. Always true.
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param clip? boolean
+---@return boolean
+function ImGui.BeginCanvasGroup(x0, y0, x1, y1, clip) end
+
+function ImGui.EndCanvasGroup() end
+
+---A clipped BeginCanvasGroup.
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+function ImGui.CanvasPushClipRect(x0, y0, x1, y1) end
+
+function ImGui.CanvasPopClipRect() end
+
+---The item before it can be dragged (with id: an image or a canvas too). Always true; always call EndDragDropSource.
+---@param flags? integer  ImGuiDragDropFlags.SourceNoDisableHover, SourceNoHoldToOpenOthers.
+---@param id? string
+---@return boolean
+function ImGui.BeginDragDropSource(flags, id) end
+
+---Directly in a source, once: type 1..32 characters (not starting with "_"), data at most 256 bytes.
+---@param type string
+---@param data? string
+---@return boolean
+function ImGui.SetDragDropPayload(type, data) end
+
+function ImGui.EndDragDropSource() end
+
+---One pass late: the payload of a drag this window started that is under way, or nil.
+---@return { DataType: string, Data: string, SourceId: integer, IsPreview: boolean, IsDelivery: boolean }?
+function ImGui.GetDragDropPayload() end
+
+---The item before it takes drops (id after text, an image or a canvas). highlight: nil (ImGui's), a colour, or { color, fill, rounding }. Always true.
+---@param id? string
+---@param highlight? RynthLua.Color|{ color?: RynthLua.Color, fill?: RynthLua.Color, rounding?: number }
+---@return boolean
+function ImGui.BeginDragDropTarget(id, highlight) end
+
+---A drop target over a rectangle of a canvas, an overlay or a group (canvas units). Always true.
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param id string
+---@param highlight? RynthLua.Color|{ color?: RynthLua.Color, fill?: RynthLua.Color, rounding?: number }
+---@return boolean
+function ImGui.BeginDragDropTargetRect(x0, y0, x1, y1, id, highlight) end
+
+---One pass late: a payload of type dropped here (X, Y from the target's top-left; a rectangle target: canvas units), once; nil otherwise.
+---@param type string
+---@param flags? integer  ImGuiDragDropFlags.AcceptNoDrawDefaultRect, AcceptNoPreviewTooltip.
+---@return { DataType: string, Data: string, X: number, Y: number, SourceId: integer, SourceWindow: integer, SameWindow: boolean, IsDelivery: boolean, IsPreview: boolean }?
+function ImGui.AcceptDragDropPayload(type, flags) end
+
+function ImGui.EndDragDropTarget() end
+
+---The engine animates the next item or shape every frame (4 at most on one). id keys it; a new id or opts.start restarts it.
+---kind: "pulse" {period, alpha, scale}, "lift" {period, height}, "fadein" {duration, alpha, scale}, "spin" {period, reverse},
+---"progress" {to, from, duration}, "blend" {color, style, period | once + duration, amount}; all take start.
+---@param id string|number
+---@param kind "pulse"|"lift"|"fadein"|"spin"|"progress"|"blend"
+---@param opts? table
+function ImGui.Animate(id, kind, opts) end
+
 ------------------------------------------------------------------------------
 -- ImGui enums (globals). Plain two-way tables like the other enums:
 -- ImGuiCond.FirstUseEver == 4 and ImGuiWindowFlags[43] == "NoDecoration".
@@ -3124,6 +3644,241 @@ ImGuiSliderFlags = {
     ClampOnInput = 512,
     ClampZeroRange = 1024,
     AlwaysClamp = 1536,
+}
+
+---BeginTable flags (ImGui.NET 1.91.6.1). Op level 3; RYNTHLUA.md lists the ones drawn.
+---@enum ImGuiTableFlags
+ImGuiTableFlags = {
+    None = 0,
+    Resizable = 1,
+    Reorderable = 2,
+    Hideable = 4,
+    Sortable = 8,
+    NoSavedSettings = 16,
+    ContextMenuInBody = 32,
+    RowBg = 64,
+    BordersInnerH = 128,
+    BordersOuterH = 256,
+    BordersH = 384,
+    BordersInnerV = 512,
+    BordersInner = 640,
+    BordersOuterV = 1024,
+    BordersOuter = 1280,
+    BordersV = 1536,
+    Borders = 1920,
+    NoBordersInBody = 2048,
+    NoBordersInBodyUntilResize = 4096,
+    SizingFixedFit = 8192,
+    SizingFixedSame = 16384,
+    SizingStretchProp = 24576,
+    SizingStretchSame = 32768,
+    SizingMask = 57344,
+    NoHostExtendX = 65536,
+    NoHostExtendY = 131072,
+    NoKeepColumnsVisible = 262144,
+    PreciseWidths = 524288,
+    NoClip = 1048576,
+    PadOuterX = 2097152,
+    NoPadOuterX = 4194304,
+    NoPadInnerX = 8388608,
+    ScrollX = 16777216,
+    ScrollY = 33554432,
+    SortMulti = 67108864,
+    SortTristate = 134217728,
+    HighlightHoveredColumn = 268435456,
+}
+
+---TableSetupColumn flags (ImGui.NET 1.91.6.1). Op level 3.
+---@enum ImGuiTableColumnFlags
+ImGuiTableColumnFlags = {
+    None = 0,
+    Disabled = 1,
+    DefaultHide = 2,
+    DefaultSort = 4,
+    WidthStretch = 8,
+    WidthFixed = 16,
+    WidthMask = 24,
+    NoResize = 32,
+    NoReorder = 64,
+    NoHide = 128,
+    NoClip = 256,
+    NoSort = 512,
+    NoSortAscending = 1024,
+    NoSortDescending = 2048,
+    NoHeaderLabel = 4096,
+    NoHeaderWidth = 8192,
+    PreferSortAscending = 16384,
+    PreferSortDescending = 32768,
+    IndentEnable = 65536,
+    IndentDisable = 131072,
+    IndentMask = 196608,
+    AngledHeader = 262144,
+    IsEnabled = 16777216,
+    IsVisible = 33554432,
+    IsSorted = 67108864,
+    IsHovered = 134217728,
+    StatusMask = 251658240,
+    NoDirectResize = 1073741824,
+}
+
+---BeginTabBar flags (ImGui.NET 1.91.6.1). Op level 3.
+---@enum ImGuiTabBarFlags
+ImGuiTabBarFlags = {
+    None = 0,
+    Reorderable = 1,
+    AutoSelectNewTabs = 2,
+    TabListPopupButton = 4,
+    NoCloseWithMiddleMouseButton = 8,
+    NoTabListScrollingButtons = 16,
+    NoTooltip = 32,
+    DrawSelectedOverline = 64,
+    FittingPolicyResizeDown = 128,
+    FittingPolicyDefault = 128,
+    FittingPolicyScroll = 256,
+    FittingPolicyMask = 384,
+}
+
+---BeginTabItem flags (ImGui.NET 1.91.6.1). Op level 3.
+---@enum ImGuiTabItemFlags
+ImGuiTabItemFlags = {
+    None = 0,
+    UnsavedDocument = 1,
+    SetSelected = 2,
+    NoCloseWithMiddleMouseButton = 4,
+    NoPushId = 8,
+    NoTooltip = 16,
+    NoReorder = 32,
+    Leading = 64,
+    Trailing = 128,
+    NoAssumedClosure = 256,
+}
+
+---PushStyleVar ids (ImGui.NET 1.91.6.1). Op level 3; only some may be pushed (RYNTHLUA.md).
+---@enum ImGuiStyleVar
+ImGuiStyleVar = {
+    Alpha = 0,
+    DisabledAlpha = 1,
+    WindowPadding = 2,
+    WindowRounding = 3,
+    WindowBorderSize = 4,
+    WindowMinSize = 5,
+    WindowTitleAlign = 6,
+    ChildRounding = 7,
+    ChildBorderSize = 8,
+    PopupRounding = 9,
+    PopupBorderSize = 10,
+    FramePadding = 11,
+    FrameRounding = 12,
+    FrameBorderSize = 13,
+    ItemSpacing = 14,
+    ItemInnerSpacing = 15,
+    IndentSpacing = 16,
+    CellPadding = 17,
+    ScrollbarSize = 18,
+    ScrollbarRounding = 19,
+    GrabMinSize = 20,
+    GrabRounding = 21,
+    TabRounding = 22,
+    TabBorderSize = 23,
+    TabBarBorderSize = 24,
+    TabBarOverlineSize = 25,
+    TableAngledHeadersAngle = 26,
+    TableAngledHeadersTextAlign = 27,
+    ButtonTextAlign = 28,
+    SelectableTextAlign = 29,
+    SeparatorTextBorderSize = 30,
+    SeparatorTextAlign = 31,
+    SeparatorTextPadding = 32,
+    DockingSeparatorSize = 33,
+    COUNT = 34,
+}
+
+---TableGetSortSpecs().SortDirection (ImGui.NET 1.91.6.1).
+---@enum ImGuiSortDirection
+ImGuiSortDirection = {
+    None = 0,
+    Ascending = 1,
+    Descending = 2,
+}
+
+---Popup flags (op level 4): BeginPopupContextItem / BeginPopupContextWindow's mouse button and rules.
+---@enum ImGuiPopupFlags
+ImGuiPopupFlags = {
+    None = 0,
+    MouseButtonLeft = 0,
+    MouseButtonRight = 1,
+    MouseButtonMiddle = 2,
+    MouseButtonMask = 31,
+    MouseButtonDefault = 1,
+    NoReopen = 32,
+    NoOpenOverExistingPopup = 128,
+    NoOpenOverItems = 256,
+    AnyPopupId = 1024,
+    AnyPopupLevel = 2048,
+    AnyPopup = 3072,
+}
+
+---Combo flags (op level 4): BeginCombo.
+---@enum ImGuiComboFlags
+ImGuiComboFlags = {
+    None = 0,
+    PopupAlignLeft = 1,
+    HeightSmall = 2,
+    HeightRegular = 4,
+    HeightLarge = 8,
+    HeightLargest = 16,
+    NoArrowButton = 32,
+    NoPreview = 64,
+    WidthFitPreview = 128,
+    HeightMask = 30,
+}
+
+---Draw flags (op level 5): CanvasRect / CanvasRectFilled / CanvasFrame corners, a polyline's Closed.
+---@enum ImDrawFlags
+ImDrawFlags = {
+    None = 0,
+    Closed = 1,
+    RoundCornersTopLeft = 16,
+    RoundCornersTopRight = 32,
+    RoundCornersTop = 48,
+    RoundCornersBottomLeft = 64,
+    RoundCornersLeft = 80,
+    RoundCornersBottomRight = 128,
+    RoundCornersRight = 160,
+    RoundCornersBottom = 192,
+    RoundCornersAll = 240,
+    RoundCornersDefault = 240,
+    RoundCornersNone = 256,
+    RoundCornersMask = 496,
+}
+
+---Drag and drop flags (op level 5): BeginDragDropSource, AcceptDragDropPayload (the engine sets the rest itself).
+---@enum ImGuiDragDropFlags
+ImGuiDragDropFlags = {
+    None = 0,
+    SourceNoPreviewTooltip = 1,
+    SourceNoDisableHover = 2,
+    SourceNoHoldToOpenOthers = 4,
+    SourceAllowNullID = 8,
+    SourceExtern = 16,
+    PayloadAutoExpire = 32,
+    PayloadNoCrossContext = 64,
+    PayloadNoCrossProcess = 128,
+    AcceptBeforeDelivery = 1024,
+    AcceptNoDrawDefaultRect = 2048,
+    AcceptPeekOnly = 3072,
+    AcceptNoPreviewTooltip = 4096,
+}
+
+---Button flags (op level 5): InvisibleButton's mouse buttons.
+---@enum ImGuiButtonFlags
+ImGuiButtonFlags = {
+    None = 0,
+    MouseButtonLeft = 1,
+    MouseButtonRight = 2,
+    MouseButtonMiddle = 4,
+    MouseButtonMask = 7,
+    EnableNav = 8,
 }
 
 -- UtilityBelt's other enums (LuaEnumData.cs).

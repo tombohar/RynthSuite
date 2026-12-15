@@ -19,10 +19,21 @@ internal sealed record WeaponCandidate(int Id, string Name, int Kind, string Ele
 /// debuff with, and why.</summary>
 /// <param name="ForThisMonster">The player set this weapon for this monster: its own Damage tab
 /// pick or Monsters rule weapon (step 1), or the wand of its Monsters rule's damage type (step 4).
-/// Not a weakness, slayer or DEFAULT row pick. The swap tracker's window cap lets such a weapon in
-/// for a new target (R-20261107-141028-b33e, WeaponSwapTracker).</param>
-/// <param name="Slayer">The weapon was chosen as a slayer of the monster (step 2).</param>
-internal readonly record struct WeaponPlan(int WeaponId, string Element, string Source, bool ForThisMonster = false, bool Slayer = false);
+/// Not a weakness or DEFAULT row pick, nor a slayer unless Slayer Must Match Element chose it. The
+/// swap tracker's window cap lets such a weapon in for a new target (R-20261107-141028-b33e,
+/// WeaponSwapTracker).</param>
+internal readonly record struct WeaponPlan(int WeaponId, string Element, string Source, bool ForThisMonster = false)
+{
+    /// <summary>The step of <see cref="WeaponPlanner"/> the weapon came from.</summary>
+    public WeaponBasis Basis { get; init; }
+}
+
+/// <summary>Which step of <see cref="WeaponPlanner"/> gave the weapon.</summary>
+/// <remarks>Fixed: the weapon passed in as set by the player. RuleElement: the listed weapon of the
+/// rule's damage type. RuleElementUnlisted: no listed weapon of that type, one kept. Weakness: picked
+/// (or held within the swap gain) for the monster's weakness. InHand, Learned, ListOrder: nothing
+/// better to go on. None: no weapon.</remarks>
+internal enum WeaponBasis { None, Fixed, Slayer, RuleElement, RuleElementUnlisted, Weakness, InHand, Learned, ListOrder }
 
 /// <summary>The kind of damage a character prefers to fight with (a Monsters rule's PreferredDamage).</summary>
 internal enum DamageStyle { Auto, Melee, Missile, War, Void }
@@ -92,9 +103,10 @@ internal static class DamageStyles
 ///      weapon of the wanted element exists at all (a slayer beats keeping what's in hand). Such a
 ///      slayer counts as the player's pick for this monster (ForThisMonster: past the swap cap).
 ///   3. The Damage tab DEFAULT row's weapon (listed only), else the Monsters tab Default row's:
-///      above the element steps, below a slayer. Not above the monster's OWN Monsters rule damage
-///      type (2026-12-08, ruleIsOwn): a listed weapon of that element wins over a DEFAULT weapon
-///      (step 4 first); with none of it, the DEFAULT weapon still comes before step 4's fallback.
+///      above the element steps, below a slayer. Not above a damage type the monster's own or a
+///      name Monsters rule sets (2026-12-08, ruleIsOwn; not one only the DEFAULT row gives): a
+///      listed weapon of that element wins over a DEFAULT weapon (step 4 first); with none of it,
+///      the DEFAULT weapon still comes before step 4's fallback.
 ///   4. A Monsters rule damage type (not Auto) is the element; wield the listed weapon of that
 ///      element (a matching rending first, then the one in hand, then list order).
 ///   Whatever is chosen, a wand casts its own element when it has one (owner's rule,
@@ -185,7 +197,7 @@ internal static class WeaponPlanner
         if (fixedPick != null && !fixedIsDefault)
             return FixedPlan(fixedPick, Slays(fixedPick, creatureType)
                 ? fixedSource + ", " + SlayerSource(creatureType, fixedPick.SlayerBonus) : fixedSource, rule, weak, canCast)
-                with { ForThisMonster = true };
+                with { ForThisMonster = true, Basis = WeaponBasis.Fixed };
 
         if (listed.Count == 0)
         {
@@ -226,33 +238,34 @@ internal static class WeaponPlanner
                     ?? (s.Kind != CombatMode.Magic && s.Element.Length > 0 ? s.Element
                         : ruleSet ? rule
                         : WeakestCastable(weak, canCast, s) ?? ElementOrFallback(s, canCast));
-                return new WeaponPlan(s.Id, elem, SlayerSource(creatureType, s.SlayerBonus),
-                    ForThisMonster: slayerMatchesElement, Slayer: true);
+                return new WeaponPlan(s.Id, elem, SlayerSource(creatureType, s.SlayerBonus), ForThisMonster: slayerMatchesElement)
+                    { Basis = WeaponBasis.Slayer };
             }
         }
 
-        // The monster's own Monsters rule damage type before a DEFAULT weapon (2026-12-08): the
+        // The damage type a rule covering the monster sets, before a DEFAULT weapon (2026-12-08): the
         // DEFAULT row is every monster's, the rule's element a choice for this one.
         if (ruleSet && ruleIsOwn && fixedPick != null)
         {
             var own = BestOf(pool, rule, null) ?? (styled ? null : BestOf(listed, rule, null));
-            if (own != null) return new WeaponPlan(own.Id, rule, "Monsters rule " + rule, ForThisMonster: true);
+            if (own != null) return new WeaponPlan(own.Id, rule, "Monsters rule " + rule, ForThisMonster: true) { Basis = WeaponBasis.RuleElement };
         }
 
         // 3. The Damage tab DEFAULT row's weapon, else the Monsters Default row's:
         //    no slayer of this monster is listed.
         if (fixedPick != null && (!styled || pool.Contains(fixedPick)))
-            return FixedPlan(fixedPick, fixedSource, rule, weak, canCast);
+            return FixedPlan(fixedPick, fixedSource, rule, weak, canCast) with { Basis = WeaponBasis.Fixed };
 
         // 4. An explicit damage type: the listed weapon of that element (main kind first).
         if (ruleSet)
         {
             var w = BestOf(pool, rule, null) ?? (styled ? null : BestOf(listed, rule, null));
-            if (w != null) return new WeaponPlan(w.Id, rule, "Monsters rule " + rule, ForThisMonster: true);
+            if (w != null) return new WeaponPlan(w.Id, rule, "Monsters rule " + rule, ForThisMonster: true) { Basis = WeaponBasis.RuleElement };
             var keep = InHand(pool) ?? pool[0];
             // A wand casts its own element: the rule's element only when the weapon has none.
             string keepElem = WandElement(keep, canCast) ?? rule;
-            return new WeaponPlan(keep.Id, keepElem, keep.InHand ? "Monsters rule " + rule + " (none listed; in hand)" : "Monsters rule " + rule + " (none listed)");
+            return new WeaponPlan(keep.Id, keepElem, keep.InHand ? "Monsters rule " + rule + " (none listed; in hand)" : "Monsters rule " + rule + " (none listed)")
+                { Basis = WeaponBasis.RuleElementUnlisted };
         }
 
         // 5. Auto, weakness known: weakest element a listed weapon has.
@@ -285,8 +298,9 @@ internal static class WeaponPlanner
                     var held = KeepInHand(pool, best, weak, canCast, minSwapGain);
                     if (held != null)
                         return new WeaponPlan(held.Id, held.Element,
-                            $"weak to {best.Element} ({weak.Source}); {held.Element} in hand is within {minSwapGain * 100:0}%");
-                    return new WeaponPlan(best.Id, best.Element, $"weak to {best.Element} ({weak.Source})");
+                            $"weak to {best.Element} ({weak.Source}); {held.Element} in hand is within {minSwapGain * 100:0}%")
+                            { Basis = WeaponBasis.Weakness };
+                    return new WeaponPlan(best.Id, best.Element, $"weak to {best.Element} ({weak.Source})") { Basis = WeaponBasis.Weakness };
                 }
             }
 
@@ -299,17 +313,18 @@ internal static class WeaponPlanner
                 ?? (keep.Element.Length == 0 || keep.Kind == CombatMode.Magic
                     ? WeakestCastable(weak, canCast, keep) ?? Fallback(canCast)
                     : keep.Element);
-            return new WeaponPlan(keep.Id, elem, $"weak to {elem} ({weak.Source}); no listed weapon of it");
+            return new WeaponPlan(keep.Id, elem, $"weak to {elem} ({weak.Source}); no listed weapon of it")
+                { Basis = keep.InHand ? WeaponBasis.InHand : keep.Id == learnedBestId ? WeaponBasis.Learned : WeaponBasis.ListOrder };
         }
 
         // 6. Weakness unknown: the weapon in hand and its element.
         var hand = InHand(pool);
         if (hand != null)
-            return new WeaponPlan(hand.Id, ElementOrFallback(hand, canCast), "in hand (weakness unknown)");
+            return new WeaponPlan(hand.Id, ElementOrFallback(hand, canCast), "in hand (weakness unknown)") { Basis = WeaponBasis.InHand };
         var learned = Find(pool, learnedBestId);
         if (learned != null)
-            return new WeaponPlan(learned.Id, ElementOrFallback(learned, canCast), "Damage tab learned");
-        return new WeaponPlan(pool[0].Id, ElementOrFallback(pool[0], canCast), "ItemRules");
+            return new WeaponPlan(learned.Id, ElementOrFallback(learned, canCast), "Damage tab learned") { Basis = WeaponBasis.Learned };
+        return new WeaponPlan(pool[0].Id, ElementOrFallback(pool[0], canCast), "ItemRules") { Basis = WeaponBasis.ListOrder };
     }
 
     /// <summary>

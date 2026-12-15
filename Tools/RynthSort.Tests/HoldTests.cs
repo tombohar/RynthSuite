@@ -250,10 +250,10 @@ namespace RynthSort.Tests
 
             // The Lua script's file has no hold: the default.
             SortStore imp = TempStore("hold-import");
-            string lua = imp.LuaPathFor("DreamWeave", "Tester");
+            string lua = imp.LuaPathFor("DreamWeave", "Drakkon");
             Directory.CreateDirectory(Path.GetDirectoryName(lua)!);
             File.WriteAllText(lua, LuaFile);
-            Eq(imp.Load("DreamWeave", "Tester", out _).Settings.HoldMin, SortSettings.HoldMinDefault, "a Lua import: the default hold");
+            Eq(imp.Load("DreamWeave", "Drakkon", out _).Settings.HoldMin, SortSettings.HoldMinDefault, "a Lua import: the default hold");
         }
     }
 }

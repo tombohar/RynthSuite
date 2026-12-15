@@ -138,17 +138,28 @@ internal static class WeaponList
     {
         var list = new List<ItemRule>();
         foreach (var r in rules)
+        {
+            string k = kind?.Invoke(r) ?? "";
+            var use = WandRanking.UseOf(r);
             list.Add(new ItemRule
             {
                 Id = r.Id, Name = fullName(r), Action = r.Action, KeepBuffed = r.KeepBuffed,
                 NoBuff = !r.KeepBuffed,   // the face's "No buff" toggle (drawn on shield rows only)
-                Kind = kind?.Invoke(r) ?? "",
+                Kind = k,
                 // A shield shows "Shield" in the element column (it has no element).
                 Element = IsShieldRule(r) ? ShieldAction : r.Element.Length > 0 ? r.Element : UnknownLabel,
                 ElementSource = r.ElementSource,
+                // The face's "Use for" picker: sent (Any, Buffs or Debuffs) for a caster row, and for a row set to
+                // a use whose item isn't known right now (not carried), so it can be put back; none on the rest.
+                UseFor = IsCasterKind(k) || use != WandRanking.Use.Any ? WandRanking.Label(use) : null,
             });
+        }
         return list;
     }
+
+    /// <summary>The Items panel's kind of a caster row (LegacyDashboardRenderer.WeaponKindLabel).</summary>
+    public static bool IsCasterKind(string? kind)
+        => string.Equals(kind, "War Magic", StringComparison.OrdinalIgnoreCase) || string.Equals(kind, "Void Magic", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Appended to a listed item's name in the pickers when it isn't carried (<see cref="MissingIds"/>).</summary>
     public const string MissingSuffix = " (missing)";
@@ -184,7 +195,8 @@ internal static class WeaponList
     /// user changed becomes theirs ("set"), and "Unknown" stays unknown. Order and deletions
     /// follow the panel. The face's "noBuff" (<see cref="ItemRule.NoBuff"/>) sets KeepBuffed on a
     /// shield entry only; on a weapon it is ignored, and absent (an older engine) it changes
-    /// nothing.
+    /// nothing. The face's "useFor" (Any, Buffs, Debuffs) is the row's Use for; absent (an older
+    /// engine, a row without the picker) or a value this build doesn't know, the saved one stays.
     /// </summary>
     public static List<ItemRule> MergeEdited(IReadOnlyList<ItemRule> saved, IEnumerable<ItemRule> edited)
     {
@@ -200,11 +212,12 @@ internal static class WeaponList
                 bool changed = !elem.Equals(old.Element, StringComparison.OrdinalIgnoreCase);
                 list.Add(new ItemRule
                 {
-                    // The panel carries id, name, element and (shields) noBuff: the rest stays as saved.
+                    // The panel carries id, name, element, (shields) noBuff and (casters) useFor: the rest stays as saved.
                     Id = old.Id, Name = old.Name, Action = old.Action,
                     KeepBuffed = IsShieldRule(old) && e.NoBuff is bool noBuff ? !noBuff : old.KeepBuffed,
                     Element = changed ? elem : old.Element,
                     ElementSource = changed ? (elem.Length > 0 ? SourceSet : "") : old.ElementSource,
+                    UseFor = EditedUseFor(e.UseFor, old.UseFor),
                 });
             }
             else
@@ -212,6 +225,7 @@ internal static class WeaponList
                 e.Element = elem;
                 if (IsShieldRule(e) && e.NoBuff is bool noBuff) e.KeepBuffed = !noBuff;
                 e.NoBuff = null;   // wire only: never saved
+                e.UseFor = EditedUseFor(e.UseFor, null);
                 list.Add(e);
             }
         }
@@ -226,7 +240,8 @@ internal static class WeaponList
     /// </summary>
     public static int FindWand(IEnumerable<ItemRule> rules, Func<int, WorldObject?> lookup, Func<WorldObject, bool> isWielded,
         IEnumerable<WorldObject> inventory, bool allowUnlisted, out bool unlisted, Func<WorldObject, bool>? skip = null,
-        Func<WorldObject, int>? rank = null)
+        Func<WorldObject, int>? rank = null, Func<WorldObject, double>? meleeDefense = null,
+        WandRanking.Use use = WandRanking.Use.Any)
     {
         // 2026-10-18 deep dive (Drakkon): the wand is the caster in hand, else a listed caster that is
         // carried and not skipped (lowest rank first, then list order). Any other caster from the pack
@@ -234,37 +249,82 @@ internal static class WeaponList
         // dropped or lost (owner, 2026-10-18), and allowUnlisted. A listed caster that is carried but
         // can't be wielded never opens the pack: the old fallback had Drakkon trying casters he never
         // listed, and the same-name stand-in took any pack item named "Wand" for his lost one.
+        // The order among the candidates is WandRanking's (2026-11-29): with meleeDefense given (Buff
+        // with the best melee-defense wand) the highest melee defense bonus first; then the rank, then
+        // list order. Without it the order is the old one exactly (rank, then list order).
+        // "Use for" (2026-11-29, ItemRule.UseFor): with use Buff or Debuff the rows set for that use come
+        // first, then the Any rows, then the rows set for the other use (only when none of the first two is
+        // carried and wieldable). use Any (attacks, recalls) ignores the rows' Use for: same as before.
         unlisted = false;
         var pack = inventory as ICollection<WorldObject> ?? new List<WorldObject>(inventory);
         var carried = new HashSet<int>();
         foreach (var wo in pack) carried.Add(wo.Id);
+        bool roles = use != WandRanking.Use.Any;
+        IEnumerable<ItemRule> ruleList = roles ? rules as ICollection<ItemRule> ?? new List<ItemRule>(rules) : rules;
         // A caster already in hand is the one to use, listed or not: it is wielded, so it can be.
+        // That holds with meleeDefense too: a caster in hand is never swapped for another one. One
+        // exception: its row is set for the other use (Use for) and a caster for this use or Any is
+        // carried and wieldable; then that one is taken out. Kept as the last resort otherwise.
+        int inHandOther = 0;
         foreach (var wo in pack)
-            if (IsWand(wo) && isWielded(wo)) return wo.Id;
-        bool anyListedCarried = false;
-        int best = 0, bestRank = int.MaxValue;
-        foreach (var r in rules)
         {
+            if (!IsWand(wo) || !isWielded(wo)) continue;
+            if (roles && WandRanking.IsOtherUse(RuleFor(ruleList, wo.Id), use)) { if (inHandOther == 0) inHandOther = wo.Id; continue; }
+            return wo.Id;
+        }
+        bool preferDefense = meleeDefense != null;
+        bool anyListedCarried = false;
+        var cands = new List<WandRanking.Candidate>();
+        int index = 0;
+        foreach (var r in ruleList)
+        {
+            int at = index++;
             var wo = lookup(r.Id);
             if (wo == null || !IsWand(wo)) continue;
-            if (isWielded(wo)) return r.Id;
+            if (isWielded(wo))
+            {
+                if (roles && WandRanking.IsOtherUse(r, use)) { if (inHandOther == 0) inHandOther = r.Id; continue; }
+                return r.Id;
+            }
             // Only a wand the character still carries: a listed wand that left the pack (sold, given,
             // on a mule) gets no answer from the server (2026-10-11, wand 0x8000EF07 shown as '?').
             if (!carried.Contains(wo.Id)) continue;
             anyListedCarried = true;
             if (skip != null && skip(wo)) continue;   // can't be wielded (requirement, not identified yet, refused)
-            int k = rank?.Invoke(wo) ?? 0;
-            if (k < bestRank) { best = r.Id; bestRank = k; }
+            cands.Add(WandRanking.Make(r.Id, at, rank?.Invoke(wo) ?? 0, preferDefense ? meleeDefense!(wo) : 1.0,
+                WandRanking.RolePreference(r, use)));
+        }
+        int best = WandRanking.Best(cands, preferDefense);
+        if (inHandOther != 0)
+        {
+            // In hand but set for the other use: kept unless a caster for this use or Any can come out.
+            bool better = false;
+            foreach (var c in cands) if (c.Id == best) { better = c.RolePreference <= 0; break; }
+            return better ? best : inHandOther;
         }
         if (best != 0 || anyListedCarried || !allowUnlisted) return best;
+        cands.Clear();
+        index = 0;
         foreach (var wo in pack)
         {
+            int at = index++;
             if (wo.ObjectClass != AcObjectClass.WandStaffOrb || (skip != null && skip(wo))) continue;
-            int k = rank?.Invoke(wo) ?? 0;
-            if (k < bestRank) { best = wo.Id; bestRank = k; }
+            cands.Add(WandRanking.Make(wo.Id, at, rank?.Invoke(wo) ?? 0, preferDefense ? meleeDefense!(wo) : 1.0, 0));
         }
+        best = WandRanking.Best(cands, preferDefense);
         unlisted = best != 0;
         return best;
+    }
+
+    /// <summary>ItemRule.UseFor after an edit: the face's value saved (Any as none), else <paramref name="saved"/>.</summary>
+    private static string? EditedUseFor(string? edited, string? saved)
+        => edited != null && WandRanking.ParseUse(edited) is WandRanking.Use use ? WandRanking.SavedValue(use) : saved;
+
+    /// <summary>The first row for <paramref name="id"/>, or null (an unlisted item: Use for Any).</summary>
+    private static ItemRule? RuleFor(IEnumerable<ItemRule> rules, int id)
+    {
+        foreach (var r in rules) if (r.Id == id) return r;
+        return null;
     }
 
     /// <summary>

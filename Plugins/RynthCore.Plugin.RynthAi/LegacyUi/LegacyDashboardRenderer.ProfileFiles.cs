@@ -47,10 +47,7 @@ internal sealed partial class LegacyDashboardRenderer
     /// Files in the character's folder that aren't settings profiles (RefreshProfilesList skips
     /// them): a settings profile can't take one of these names.
     /// </summary>
-    internal static bool IsReservedSettingsName(string name) =>
-        name.Equals("settings", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("monsters", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("metamanager", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsReservedSettingsName(string name) => ActiveProfileMarker.IsReservedName(name);
 
     internal static string KindWord(ProfileKind k) => k switch
     {

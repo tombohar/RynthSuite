@@ -48,7 +48,7 @@ internal static class UiFormat
     public const byte OpChild = 0x40;
     public const byte OpCollapsingHeader = 0x41;
 
-    // Op level 3 (a newer engine, not released yet; Docs/RYNTHLUA_WINDOWS_DESIGN.md §10.2 on
+    // Op level 3 (engine pc/lua-rich-1125, not released yet; Docs/RYNTHLUA_WINDOWS_DESIGN.md §10.2 on
     // feature/lua-rich-windows). Only recorded when UiGetInfo says OpLevel >= 3: an older engine
     // would skip them by length, which would leave a table's rows out.
     public const int OpLevelRich = 3;

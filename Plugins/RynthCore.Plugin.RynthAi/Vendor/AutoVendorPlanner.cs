@@ -178,6 +178,9 @@ internal static class AutoVendorPlanner
 
     // ── Prices (ACE Vendor.GetSellCost / GetBuyCost, as the engine checks them) ──────────
 
+    /// <summary>A vendor whose sell rate is exactly 0 (a free storage vendor): everything it hands over costs 0.</summary>
+    public static bool ChargesNothing(VendorView v) => v.SellRate == 0f;
+
     /// <summary>What you pay for one created stack worth <paramref name="stackValue"/>.</summary>
     public static long PlayerPays(VendorView v, bool isNote, long stackValue)
     {
@@ -367,10 +370,15 @@ internal static class AutoVendorPlanner
         {
             Listing item = want.Item;
             long price = UnitPrice(v, item);
-            if (price <= 0)
+            // A price of 0 is a misread (UB's stop), except at a vendor that charges nothing: a free
+            // storage vendor prices everything at 0, as the engine does. Every Keep or Keep # rule that
+            // matched something such a vendor holds ended the session here, before anything was handed
+            // over, so one Keep rule in a storage vendor's profile stopped AutoVendor there (2026-11-28).
+            if (price <= 0 && !ChargesNothing(v))
                 return VendorPlan.Fatal(string.Format(CultureInfo.InvariantCulture,
                     "AutoVendor Fatal - No vendor price found while adding {0:n0}x {1}[0x{2:X8}] Value: {3:n}",
                     want.Amount, item.Name, item.Id, (double)price));
+            price = Math.Max(0, price);
 
             bool fits;
             if (item.NeedsContainerSlot)
@@ -380,7 +388,7 @@ internal static class AutoVendorPlanner
 
             if (totalCost + price <= p.Funds && fits)
             {
-                long affordable = (p.Funds - totalCost) / price;
+                long affordable = price > 0 ? (p.Funds - totalCost) / price : long.MaxValue;
                 long count = Math.Min(affordable, want.Amount);
                 count = Math.Min(count, MaxVendorBuyCount);
                 if (!item.Unlimited) count = Math.Min(count, item.Amount);
@@ -423,8 +431,9 @@ internal static class AutoVendorPlanner
 
         // ── Then sell ──
         // nextBuy: the item we want but couldn't afford (notes are sold only to pay for it).
-        // An alt-currency vendor isn't paid in pyreals, so selling can't fund its items.
-        Listing? nextBuy = !v.UsesAltCurrency && wants.Count > 0 ? wants[0].Item : null;
+        // An alt-currency vendor isn't paid in pyreals, so selling can't fund its items; a vendor that
+        // charges nothing needs no funding (what stops a free buy is room, not money).
+        Listing? nextBuy = !v.UsesAltCurrency && !ChargesNothing(v) && wants.Count > 0 ? wants[0].Item : null;
 
         var chosen = new List<SellItem>();
         long totalValue = 0;

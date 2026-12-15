@@ -27,6 +27,8 @@ public class SpellManager
     // ReadKnownSpells. Empty = snapshot cold → TryGetId degrades to the
     // legacy path (no regression).
     private readonly HashSet<int> _knownSpellIds = new();
+    /// <summary>Test seam: calls of <see cref="TryResolveKnownSpellId"/>.</summary>
+    internal long KnownSpellLookups { get; private set; }
     private DateTime _lastKnownRefreshUtc = DateTime.MinValue;
     private const double KnownRefreshThrottleMs = 3000;
 
@@ -62,6 +64,10 @@ public class SpellManager
         { "Rejuvenation", new[] { "Unflinching Persistence", "Unfinching Persistance" } },
         { "Heal", new[] { "Adja's Intervention" } },
         { "Revitalize", new[] { "Robustification" } },
+        // Heal Others (BuffManager.HealOthers.cs): level 7 of the Other vitals.
+        { "Heal Other", new[] { "Adja's Gift" } },
+        { "Revitalize Other", new[] { "Replenish" } },
+        { "Infuse Mana Other", new[] { "Gift of Essence" } },
         { "Stamina to Mana", new[] { "Meditative Trance" } },
         { "Stamina to Health", new[] { "Rushed Recovery" } },
         { "Monster Attunement", new[] { "Topheron's Blessing" } },
@@ -122,7 +128,7 @@ public class SpellManager
             _nameToIds = SpellDatabase.BuildNameToIdsMap();
             // ACECustom catalog: school/level/target for the Spells window and buff profiles.
             SpellCatalog.EnsureLoaded(msg => _host.WriteToChat(msg, 2));
-            _host.WriteToChat($"[RynthAi] Magic System Online: {SpellDictionary.Count} spells loaded.", 1);
+            RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi] Magic System Online: {SpellDictionary.Count} spells loaded.", 1);
         }
         catch (Exception ex)
         {
@@ -333,6 +339,7 @@ public class SpellManager
     /// </summary>
     public bool TryResolveKnownSpellId(string exactName, out int spellId)
     {
+        KnownSpellLookups++;
         spellId = 0;
         if (!SpellDictionary.TryGetValue(exactName, out int id)) return false;
         if (_knownSpellIds.Count == 0) return false;     // cold — don't guess

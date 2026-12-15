@@ -564,9 +564,9 @@ public sealed partial class RynthAiPlugin
         /// <summary>
         /// No room for the chest's loot anywhere. With the main pack full the looter puts the loot
         /// straight into a side pack (the raw move, FindLootDestination; 2026-11-30), so a full main
-        /// pack alone holds no key (it stopped with room left in the side packs). Held: the main pack
-        /// full and no side pack with a free slot (or an engine with no raw move), or fewer free slots
-        /// in all packs than the looter keeps for weapon
+        /// pack alone holds no key ("it stops working when the main pack is full even if there is room
+        /// in the side packs"). Held: the main pack full and no side pack with a free slot (or an
+        /// engine with no raw move), or fewer free slots in all packs than the looter keeps for weapon
         /// swaps (it would leave everything).
         /// </summary>
         public string? NoRoomReason()
@@ -640,8 +640,13 @@ public sealed partial class RynthAiPlugin
         public void Log(string text) => Host.Log(text);
     }
 
-    /// <summary>Why the Item Tool may not send now (null = free): combat, portal space, an unanswered action, a busy client.</summary>
-    private string? ItemToolHoldReason(bool yieldToLooter)
+    /// <summary>
+    /// Why the Item Tool may not send now (null = free): combat, portal space, an unanswered action, a busy client.
+    /// <paramref name="give"/>: Quick give, which skips the pacer's movement-settle and animation checks. The server
+    /// turns the giver toward the target on every give, so those checks held each next give 150-600 ms after the
+    /// last had landed; a give starts no motion of ours, and the /ub give queue never had them (2026-12-10).
+    /// </summary>
+    private string? ItemToolHoldReason(bool yieldToLooter, bool give = false)
     {
         if (ActionPacer.IsPortaling(Host)) return "portal space";
         var settings = _dashboard?.Settings;
@@ -650,7 +655,7 @@ public sealed partial class RynthAiPlugin
         // Another loot session (a corpse) is open: let it finish.
         if (yieldToLooter && (_openedContainerId != 0 || _targetCorpseId != 0) && !IsChestLoot(_openedContainerId != 0 ? _openedContainerId : _targetCorpseId))
             return "the corpse looter is busy";
-        if (!ActionPacer.MayStart(Host, "ItemTool", HealNeed.None, out string why))
+        if (!ActionPacer.MayStart(Host, "ItemTool", HealNeed.None, out string why, animationGate: !give, settleGate: !give))
             return why.Length > 0 ? why : "the server owes an answer";
         long now = ItemToolClock();
         if (_busyCount > 0)
@@ -690,7 +695,7 @@ public sealed partial class RynthAiPlugin
             return settings != null && settings.IsMacroRunning && settings.EnableCombat && _p._combatManager?.HasTargets == true;
         }
 
-        public string? HoldReason() => _p.ItemToolHoldReason(yieldToLooter: false);
+        public string? HoldReason() => _p.ItemToolHoldReason(yieldToLooter: false, give: true);
 
         /// <summary>The carried stacks (never worn or wielded) that are exactly the picked item.</summary>
         private IEnumerable<WorldObject> Matching(GiveItemKey key)

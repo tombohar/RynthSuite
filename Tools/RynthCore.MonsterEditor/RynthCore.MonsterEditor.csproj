@@ -28,6 +28,8 @@
     <Compile Include="..\..\Plugins\Shared\RynthInstallPaths.cs" Link="Shared\RynthInstallPaths.cs" />
     <!-- UB damage-insights seed schema, shared with the RynthAi plugin. -->
     <Compile Include="..\..\Shared\UbMobSeed.cs" Link="Shared\UbMobSeed.cs" />
+    <!-- The settings profile marker reader, shared with the RynthAi plugin (same fallbacks). -->
+    <Compile Include="..\..\Plugins\Shared\ActiveProfileMarker.cs" Link="Shared\ActiveProfileMarker.cs" />
   </ItemGroup>
 
 </Project>

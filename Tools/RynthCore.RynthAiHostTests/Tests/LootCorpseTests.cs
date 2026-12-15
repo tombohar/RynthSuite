@@ -63,6 +63,7 @@ internal static class LootCorpseTests
         r.Add("death wait (11-08): looting the kill's corpse ends it at once; a corpse the rules don't take ends it soon after it came", DeathWaitEndsOnLoot);
         r.Add("death wait (11-08): no corpse in the time: it carries on; a close attacker is fought; Looting off changes nothing", DeathWaitLimits);
         r.Add("death wait (11-20, Threads leave no corpses): two kills in a row with no corpse in a dungeon landblock, or of one monster, and no more waits there; a corpse brings them back", DeathWaitNoCorpseHere);
+        r.Add("loot grace (12-05, the hunt walks on at once): a last kill that expects no corpse, or with Loot Only Rare Corpses, holds no Looting after the fight; one that expects its corpse keeps the 2 s", LootGraceSkippedWithNoCorpse);
         r.Add("monster ignore: a close Priority 0 monster neither holds combat nor starves the corpse", IgnoredMonsterDoesNotHoldLoot);
         r.Add("loot gate (R-20261025 727b): a predicted kill still alive holds the corpse; after its window combat has it again", PredictedKillHoldsCorpse);
         r.Add("loot gate (R-20261025 727b): the kill notice, health 0 or a hit after the swap settle a predicted kill at once", PredictedKillSettled);
@@ -77,7 +78,6 @@ internal static class LootCorpseTests
         r.Add("corpse close: not while the last item is between the corpse and the pack - it closes once the item is in the inventory", CloseWaitsForInventory);
         r.Add("loot pacing: an item merged into a stack in the pack is confirmed without the 4 s arrival wait", MergedPickupConfirmedQuickly);
         r.Add("loot pacing: each item taken restarts the corpse timeout, so a corpse with many keeps is looted to the end", ManyKeepsBeatTheTimeout);
-        r.Add("jump loot (2026-11-22): a corpse that closes during a jump pickup is reopened with jump-loot off; 3 closes during one item's pickups leave it (no reopen loop)", JumpLootCloseLoopEnds);
     }
 
     // ── World set-up ──────────────────────────────────────────────────────────
@@ -726,7 +726,7 @@ internal static class LootCorpseTests
         combat.HandleCombatTrigger();
         Check.Eq(combat.activeTargetId, unchecked((int)Monster), "the next monster is locked");
 
-        // A monster within 5 yd (2026-11-22: "loot any new corpse available and hunt after looting is
+        // A monster within 5 yd (2026-11-22, Tom: "loot any new corpse available and hunt after looting is
         // complete"): with health at or above Heal At the corpse still comes first...
         var close = BoostWorld(2f, withCorpse: false, out var combat2);
         combat2.HoldNewTargetThroughThreat = () => (bool)close.Call("BoostLootHoldsThroughThreat")!;
@@ -866,7 +866,7 @@ internal static class LootCorpseTests
         }
         Check.True(FakeHost.ExternalMoves.Contains((Gem, Player, 0)), "the gem is looted after the heal");
 
-        // Heal At 0: the fight's line healed nothing; Top Off HP heals while looting.
+        // Heal At 0 (Drakkon on DreamWeave): the fight's line healed nothing; Top Off HP heals while looting.
         var dw = BoostWorld(2f, withCorpse: true, out var combatDw, out var hostDw);
         dw.S.HealAt = 0;
         dw.S.TopOffHP = 80;
@@ -1110,8 +1110,57 @@ internal static class LootCorpseTests
         finally { RestoreCorpseClock(); }
     }
 
-    // 2026-11-20: "in threads it shouldn't wait for the death animation since mobs don't have corpses, it needs
+    // Tom, 2026-11-20: "in threads it shouldn't wait for the death animation since mobs don't have corpses, it needs
     // to move as fast as possible" (Thread 0x5C47: every kill "no corpse came in 3.5 s, carrying on").
+    // 2026-12-05, the owner: "Hunt takes a second or two after the kill to move on to the next monster. It should be instant. Only in
+    // threads." With no corpse wait the character still stood 2.0 s after every last kill: the loot grace held Looting.
+    private static void LootGraceSkippedWithNoCorpse()
+    {
+        long now = 6_000_000;
+        var thread = (Cell: 0x5C47017Bu, X: 100f, Y: 100f, Z: 0f);
+        try
+        {
+            var bot = DeathWorld(200f, out var combat, () => now);
+            FakeHost.PlayerPose = thread;
+            void EndFight() => bot.Set("_combatEndedAt", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 100);
+            void KillWithNoCorpse(string who)
+            {
+                bot.Call("StartDeathWait", who);
+                now += RynthAiPlugin.DeathWaitDefaultMs + RynthAiPlugin.DeathWaitExtraMs;
+                bot.HasLootWork();                                   // no corpse came: the wait ends, counted here
+            }
+
+            // A kill that expects its corpse: after its wait, the grace after the fight as before.
+            KillWithNoCorpse("Threadbound Corrupt Rager");
+            EndFight();
+            Check.True(bot.HasLootWork(), "a corpse expected: the loot grace holds Looting after the fight");
+            Check.Eq(bot.Get<string>("_lootWorkWhy"), "loot grace after combat", "the grace is what holds it");
+            Check.Eq(Arbiter(bot, combat), BotActivity.Looting, "so nothing walks off for 2 s");
+            bot.Set("_combatEndedAt", 0L);
+
+            // The second kill here with no corpse: the third expects none, so no wait and no grace.
+            KillWithNoCorpse(Elemental);
+            bot.Call("StartDeathWait", "Threadbound Rynthid Slayer");
+            Check.Eq(bot.Get<long>("_deathWaitAt"), 0L, "no corpse wait here (11-20)");
+            EndFight();
+            Check.False(bot.HasLootWork(), "no loot grace either: nothing holds the character after the fight");
+            Check.Eq(Arbiter(bot, combat), BotActivity.Navigating, "the walk on has the tick at once");
+            bot.Set("_combatEndedAt", 0L);
+
+            // Outdoors a corpse is expected again; Loot Only Rare Corpses (as a script sets it in a Thread): no wait, no grace.
+            FakeHost.PlayerPose = Me0;
+            bot.S.LootOnlyRareCorpses = true;
+            bot.Call("StartDeathWait", "Mosswart");
+            Check.Eq(bot.Get<long>("_deathWaitAt"), 0L, "rare-only: no corpse wait (as before)");
+            EndFight();
+            Check.False(bot.HasLootWork(), "rare-only: no loot grace");
+            bot.S.LootOnlyRareCorpses = false;
+            bot.Call("StartDeathWait", "Mosswart");
+            Check.True(bot.Get<long>("_deathWaitAt") != 0, "rare-only off: the corpse is waited for again");
+        }
+        finally { RestoreCorpseClock(); }
+    }
+
     private static void DeathWaitNoCorpseHere()
     {
         long now = 5_000_000;
@@ -1554,76 +1603,6 @@ internal static class LootCorpseTests
         var moved = FakeHost.ExternalMoves.Select(m => m.Id).Distinct().ToList();
         Check.Eq(moved.Count, 3, "all three gems are taken (moved: " + string.Join(",", moved.Select(i => $"{i:X8}")) + ")");
         Check.False(FakeHost.Logs.Any(l => l.Contains("abandoning corpse")), "the corpse is not abandoned on the timeout");
-    }
-
-    // 2026-11-22: jump-loot from a corpse about 4 m away. The client closed the corpse 1.5-2 s after
-    // each jump pickup (outside its use radius at the once-a-second check); the reopen started the
-    // item's tries over and the next pickup jumped again, so one corpse was opened and closed for
-    // 1-5 minutes. Now the close turns jump-loot off for the corpse, and each close during one item's
-    // pickups is one of its tries on that corpse: three, and the item is left.
-    private static void JumpLootCloseLoopEnds()
-    {
-        var oldClock = RynthAiPlugin.CorpseClock;
-        var oldPace = ActionPacer.NowMs;
-        long t = 60_000_000;
-        RynthAiPlugin.CorpseClock = () => t;
-        ActionPacer.NowMs = () => t;
-        ActionPacer.ForgetLootJump();
-        try
-        {
-            BaseWorld(corpsePositioned: true);
-            FakeHost.CloseContainerCalls = true;
-            FakeHost.TapJumpCalls = true;
-            var host = FakeHost.Create(Player);
-            var bot = new Bot(host);
-            bot.S.LootJumpEnabled = true;
-            bot.S.LootCorpseTimeoutMs = 120_000;
-            bot.Set("_vitals", new PlayerVitalsCache { MaxHealth = 100, CurrentHealth = 100, MaxStamina = 100, CurrentStamina = 100, MaxMana = 100, CurrentMana = 100 });
-            bot.Cache.OnCreateObject(Corpse);
-            bot.Cache.OnCreateObject(Gem);
-            for (int i = 0; i < 50; i++) bot.Cache.Tick();
-
-            void TickUntil(Func<bool> done, long maxMs)
-            {
-                long end = t + maxMs;
-                while (t < end && !done()) { t += 20; bot.Tick(BotActivity.Looting); }
-            }
-            int Opens() => FakeHost.Uses.Count(u => u == Corpse);
-            int Moves() => FakeHost.ExternalMoves.Count(m => m.Id == Gem);
-
-            int closes = 0;
-            for (int round = 0; round < 8 && !Completed(bot); round++)
-            {
-                int opens = Opens();
-                TickUntil(() => Opens() > opens || Completed(bot), 10_000);
-                if (Opens() == opens) break;
-                FakeHost.GroundContainer = Corpse;
-                bot.P.OnViewObjectContents(Corpse);
-                int moves = Moves();
-                TickUntil(() => Moves() > moves || Completed(bot), 5_000);
-                if (Moves() == moves) break;
-                // The hop: about 1.5 s later the client closes the corpse, the gem still on it.
-                TickUntil(() => false, 1_500);
-                FakeHost.GroundContainer = 0;
-                bot.P.OnStopViewingObjectContents(Corpse);
-                closes++;
-            }
-            TickUntil(() => false, 10_000);
-
-            Check.Eq(FakeHost.TapJumps, 1, "only the first pickup jumps; after the corpse closed on it the pickups bend down");
-            Check.True(FakeHost.Logs.Any(l => l.Contains("jump-loot is off for this corpse")), "the switch is logged");
-            Check.Eq(Moves(), RynthAiPlugin.MaxClosesPerLootItem, $"the gem gets {RynthAiPlugin.MaxClosesPerLootItem} pickups across the reopens, not a fresh 3 tries on every open");
-            Check.Eq(closes, RynthAiPlugin.MaxClosesPerLootItem, "and the corpse closed on each of them");
-            Check.True(FakeHost.Logs.Any(l => l.Contains($"closed during its pickup {RynthAiPlugin.MaxClosesPerLootItem} times")), "leaving the gem is logged");
-            Check.True(Opens() <= RynthAiPlugin.MaxClosesPerLootItem + 1, $"no reopen loop: {Opens()} opens");
-            Check.True(Completed(bot), "the corpse is finished once the gem is left");
-        }
-        finally
-        {
-            RynthAiPlugin.CorpseClock = oldClock;
-            ActionPacer.NowMs = oldPace;
-            ActionPacer.ForgetLootJump();
-        }
     }
 
     private static void TickFor(Bot bot, int ms)

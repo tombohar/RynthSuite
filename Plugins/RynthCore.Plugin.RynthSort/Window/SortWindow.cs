@@ -149,10 +149,11 @@ internal sealed unsafe partial class SortWindow
     // ── The frame ────────────────────────────────────────────────────────
 
     /// <summary>Draws the window into the host's frameless window; returns the height it drew. Render thread.</summary>
-    public float Draw(ScreenModel model, bool popped)
+    public float Draw(ScreenModel model, bool popped, bool hosted = false)
     {
         _m = model;
         _popped = popped;
+        _hosted = hosted;
         _now = ImGui.GetTime();
         Scale();
         NewModel();
@@ -206,6 +207,8 @@ internal sealed unsafe partial class SortWindow
     }
 
     private Vector2 _winMin, _winSize;
+    // Drawn inside another window (the engine's Loot & Items): no pop-out or close button of its own.
+    private bool _hosted;
     private bool _popupLastFrame;
 
     /// <summary>
@@ -272,7 +275,7 @@ internal sealed unsafe partial class SortWindow
         float pad = D(16), gap = D(14), rowH = D(36);
         ImFontPtr markF = Font(RynthUiFont.NarrowBold13), whoF = Font(RynthUiFont.Ui10);
         float markW = TrackedWidth(markF, Fs(markF) * 1.25f, "RYNTHSORT", 0.12f * Fs(markF)) + D(10) + Measure(whoF, _m.Who).X;
-        float winBtns = 2 * D(28) + D(4);
+        float winBtns = _hosted ? 0f : 2 * D(28) + D(4);
         bool narrow = w < D(740);
 
         // What goes where: the first row has the mark and the window's buttons, then each block in turn.
@@ -460,6 +463,7 @@ internal sealed unsafe partial class SortWindow
 
     private void WindowButtons(Vector2 p)
     {
+        if (_hosted) return;
         Vector2 s = new(D(28), D(28));
         if (IconButton("##rs_pop", _popped ? RynthIcons.ArrowSquareIn : RynthIcons.ArrowSquareOut, p, s,
                 _popped ? "Dock it back into the game window" : "Pop out into its own window", quiet: true))

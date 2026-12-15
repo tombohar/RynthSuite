@@ -21,6 +21,10 @@ namespace RynthCore.Plugin.RynthLua;
 /// - GetWindowSize/Pos and GetContentRegionAvail return last frame's geometry (inside a pass);
 ///   GetTextLineHeight, GetFrameHeight, GetStyle and CalcTextSize use UiGetInfo's metrics and
 ///   work any time, with defaults until the engine has reported them.
+/// - Op level 3 (§10, 2026-11-25): tables (sort specs one pass late), tab bars (the selected tab is
+///   the engine's, as a header's open state), PushStyleVar, PushFont by name, SetNextItemWidth,
+///   BeginDisabled, RadioButton, PlotLines / PlotHistogram and a canvas (BeginCanvas + Canvas*). They
+///   need an engine reporting OpLevel 3; views.OpLevel says which level a script has.
 /// - Unknown names raise "ImGui.X isn't supported by RynthLua windows yet".
 /// </summary>
 public sealed partial class RynthLuaPlugin
@@ -34,6 +38,45 @@ public sealed partial class RynthLuaPlugin
         ("SliderGrab", 19), ("Button", 21), ("ButtonHovered", 22), ("ButtonActive", 23), ("Header", 24),
         ("HeaderHovered", 25), ("PlotHistogram", 44),
     };
+
+    /// <summary>The colours op level 3 adds to the whitelist (an older engine drops them).</summary>
+    private static readonly (string Name, int Id)[] StyleColorWhitelist3 =
+    {
+        ("FrameBgHovered", 8), ("FrameBgActive", 9), ("SliderGrabActive", 20), ("HeaderActive", 26),
+        ("Separator", 27), ("TabHovered", 33), ("Tab", 34), ("TabSelected", 35), ("PlotLines", 42),
+        ("PlotLinesHovered", 43), ("PlotHistogramHovered", 45), ("TableHeaderBg", 46), ("TableBorderStrong", 47),
+        ("TableBorderLight", 48), ("TableRowBg", 49), ("TableRowBgAlt", 50),
+    };
+
+    /// <summary>The colour op level 5 adds to the whitelist: the drop target's highlight.</summary>
+    private static readonly (string Name, int Id)[] StyleColorWhitelist5 =
+    {
+        ("DragDropTarget", 53),
+    };
+
+    /// <summary>The style vars PushStyleVar takes (op level 3), ImGui.NET 1.91.6.1 values; Vec2 = a Vector2 var.</summary>
+    private static readonly (string Name, int Id, bool Vec2)[] StyleVarWhitelist =
+    {
+        ("Alpha", 0, false), ("ChildRounding", 7, false), ("FramePadding", 11, true), ("FrameRounding", 12, false),
+        ("FrameBorderSize", 13, false), ("ItemSpacing", 14, true), ("ItemInnerSpacing", 15, true),
+        ("IndentSpacing", 16, false), ("CellPadding", 17, true), ("GrabRounding", 21, false),
+        ("TabRounding", 22, false), ("ButtonTextAlign", 28, true), ("SeparatorTextAlign", 31, true),
+    };
+
+    /// <summary>PushFont's names (the engine's ScriptFont numbers): its baked faces.</summary>
+    private static readonly string[] FontNames =
+    {
+        "Small", "Normal", "Medium", "Large", "Bold", "BoldLarge", "Mono", "Narrow", "NarrowBold", "Huge",
+    };
+
+    /// <summary>A PushFont the engine draws in the window's font (an unknown name): the engine drops it, and its pop.</summary>
+    private const byte FontUnknown = 255;
+
+    private const uint TabItemSetSelected = 2;
+    private const uint TableSortable = 8;
+
+    // CanvasShapeKind (the engine's)
+    private const byte ShapeLine = 0, ShapeRect = 1, ShapeRectFilled = 2, ShapeCircle = 3, ShapeCircleFilled = 4, ShapeTriangleFilled = 5;
 
     private const uint TreeNodeNoTreePushOnOpen = 8;
     private const uint TreeNodeDefaultOpen = 32;
@@ -478,6 +521,10 @@ public sealed partial class RynthLuaPlugin
         });
         Fn("GetClipboardText", args => DynValue.NewString(WinClipboard.GetText()));
 
+        AddLevelThreeFunctions(s, Fn);
+        AddLevelFourFunctions(s, Fn);   // tooltips, item state, popups and menus (LibraryImGuiLevel4.cs)
+        AddLevelFiveFunctions(s, Fn);   // richer canvas, item overlays, drag and drop, animation (LibraryImGuiLevel5.cs)
+
         im["ImGui"] = DynValue.NewTable(im);   // require("imgui").ImGui works too
 
         var mt = new Table(s);
@@ -641,23 +688,56 @@ public sealed partial class RynthLuaPlugin
         return true;
     }
 
-    /// <summary>An ImGuiCol id (number, or a whitelisted name) that the engine replays; others are an error.</summary>
-    private static int StyleColorId(DynValue v)
+    /// <summary>
+    /// An ImGuiCol id (number, or a whitelisted name) that the engine replays; others are an error.
+    /// The op level 3 colours need an engine at level 3 (an older one would drop them silently).
+    /// </summary>
+    private int StyleColorId(DynValue v)
     {
+        bool three = _uiOpLevel >= 3;
         if (v.Type == DataType.Number && double.IsFinite(v.Number))
         {
             foreach (var (_, id) in StyleColorWhitelist)
                 if (id == v.Number) return id;
+            foreach (var (_, id) in StyleColorWhitelist3)
+                if (id == v.Number) { RequireOpLevel("PushStyleColor(" + id + ")", 3); return id; }
+            foreach (var (_, id) in StyleColorWhitelist5)
+                if (id == v.Number) { RequireOpLevel("PushStyleColor(" + id + ")", 5); return id; }
         }
         else if (v.Type == DataType.String)
         {
             foreach (var (name, id) in StyleColorWhitelist)
                 if (string.Equals(name, v.String, StringComparison.OrdinalIgnoreCase)) return id;
+            foreach (var (name, id) in StyleColorWhitelist3)
+                if (string.Equals(name, v.String, StringComparison.OrdinalIgnoreCase)) { RequireOpLevel("PushStyleColor(" + name + ")", 3); return id; }
+            foreach (var (name, id) in StyleColorWhitelist5)
+                if (string.Equals(name, v.String, StringComparison.OrdinalIgnoreCase)) { RequireOpLevel("PushStyleColor(" + name + ")", 5); return id; }
         }
-        var names = new string[StyleColorWhitelist.Length];
-        for (int i = 0; i < names.Length; i++) names[i] = StyleColorWhitelist[i].Name;
+        var names = new List<string>();
+        foreach (var (name, _) in StyleColorWhitelist) names.Add(name);
+        if (three) foreach (var (name, _) in StyleColorWhitelist3) names.Add(name);
+        if (_uiOpLevel >= 5) foreach (var (name, _) in StyleColorWhitelist5) names.Add(name);
         throw new ScriptRuntimeException(
             $"ImGui.PushStyleColor: colour {v.ToPrintString()} isn't supported; use ImGuiCol.{string.Join(", ", names)}");
+    }
+
+    /// <summary>A PushStyleVar id (number or whitelisted name) and whether it takes a Vector2; others are an error.</summary>
+    private static (int Id, bool Vec2) StyleVarId(DynValue v)
+    {
+        if (v.Type == DataType.Number && double.IsFinite(v.Number))
+        {
+            foreach (var (_, id, vec2) in StyleVarWhitelist)
+                if (id == v.Number) return (id, vec2);
+        }
+        else if (v.Type == DataType.String)
+        {
+            foreach (var (name, id, vec2) in StyleVarWhitelist)
+                if (string.Equals(name, v.String, StringComparison.OrdinalIgnoreCase)) return (id, vec2);
+        }
+        var names = new string[StyleVarWhitelist.Length];
+        for (int i = 0; i < names.Length; i++) names[i] = StyleVarWhitelist[i].Name;
+        throw new ScriptRuntimeException(
+            $"ImGui.PushStyleVar: style var {v.ToPrintString()} isn't supported; use ImGuiStyleVar.{string.Join(", ", names)}");
     }
 
     /// <summary>

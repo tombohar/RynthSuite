@@ -51,6 +51,7 @@ public partial class CombatManager
 
     internal const string PassedOverLos = "line of sight blocked";
     internal const string PassedOverWindow = "in a building (or outside it) seen through a window: melee goes in by a door";
+    internal const string PassedOverDoor = "behind a closed door and not at it: the door is opened first";
     internal const string PassedOverOtherLevel = "too far above or below for melee";
     internal const string PassedOverBlacklisted = "blacklisted";
     internal const string PassedOverNeverAttack = "on the never-attack list";
@@ -61,6 +62,25 @@ public partial class CombatManager
 
     /// <summary>Tests: the LOS verdict per monster instead of the ray test (true = blocked).</summary>
     internal Func<int, bool>? LosBlockedOverride { get; set; }
+
+    /// <summary>
+    /// In a dungeon: the monster's cell is walked to only through a door that is closed now, and it doesn't stand at
+    /// that door (the plugin's door gate, RynthAiPlugin.DoorGate.cs). Null: no door is ever in the way.
+    /// </summary>
+    internal Func<int, bool>? BehindClosedDoor { get; set; }
+
+    /// <summary>
+    /// Attack Through Doors (RynthAiPlugin.AttackThroughDoors.cs): true while the door opener has the fight's turn.
+    /// Nothing is attacked meanwhile (OnHeartbeat). Null: never.
+    /// </summary>
+    internal Func<bool>? DoorHold { get; set; }
+    private bool _doorHeld;
+    /// <summary>Host tests: combat is holding for a door.</summary>
+    internal bool DoorHeld => _doorHeld;
+
+    /// <summary>Since the last swing, shot or cast that hit or missed (ms); a very large number when none yet.</summary>
+    internal double MsSinceSwingEvidence
+        => _lastSwingEvidenceAt == DateTime.MinValue ? double.MaxValue : (RynthClock.Now - _lastSwingEvidenceAt).TotalMilliseconds;
 
     private void NotePassedOver(int id, double distance, string why)
         => _passedOver.Add(new PassedOverMonster { Id = id, Distance = distance, Why = why });

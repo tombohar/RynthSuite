@@ -61,6 +61,7 @@ internal static class PetElementTests
         r.Add("pet element: a monster's own pick or rule beats the setting; the setting beats the Default row", Precedence);
         r.Add("pet element: no essence of the chosen element: Auto as before, and the reason says so", NoneOfIt);
         r.Add("pet element: setting choices round-trip (Any = \"\"); the default is Any", SettingRoundTrip);
+        r.Add("pet element: the pet follows the Monsters rule combat applies (most specific name; an expression only while true)", SummonerUsesCombatRule);
         r.Add("pet element: Cold set: the holder with a Cold pet is summoned before a listed Acid essence (before: the Acid one)", SummonerUsesHolder);
         r.Add("pet element: a listed holder that holds 1 of 2 is skipped, logged once; the next essence is summoned (before: refused, parked 45 s)", SummonerSkipsUnboundHolder);
         r.Add("pet element: after a reload, a pet named for a holder's held item counts as yours; no resummon (before: summoned over it)", HolderPetHoldsSlot);
@@ -311,6 +312,28 @@ internal static class PetElementTests
 
     private static int UsesOf(uint id) => FakeHost.Uses.Count(u => u == id);
     private static bool Logged(string text) => FakeHost.Logs.Any(l => l.Contains(text, StringComparison.OrdinalIgnoreCase));
+
+    // The monster is a "Practice Dummy". Acid: the plain essence; Fire: the holder (its first pet).
+    private static void SummonerUsesCombatRule()
+    {
+        static MonsterRule Pet(string name, string element, string expression = "") =>
+            new() { Name = name, PetDamage = element, MatchExpression = expression };
+
+        using (var exact = new Rig(BoundDesc, duoCharges: true))
+        {
+            exact.S.MonsterRules.Add(Pet("Dummy", "Acid"));
+            exact.S.MonsterRules.Add(Pet("Practice Dummy", "Fire"));
+            exact.Run(1_500);
+            Check.Eq(UsesOf(Duo), 1, "the exact rule's Fire, though the shorter rule is listed first (before: Acid)");
+            Check.Eq(UsesOf(Acid), 0, "not the shorter rule's");
+        }
+        using var conditional = new Rig(BoundDesc, duoCharges: true);
+        conditional.S.MonsterRules.Add(Pet("Practice Dummy", "Fire", "false"));
+        conditional.S.MonsterRules.Add(Pet("Dummy", "Acid"));
+        conditional.Run(1_500);
+        Check.Eq(UsesOf(Acid), 1, "an expression that is false: the next rule's Acid (before: the expression was ignored)");
+        Check.Eq(UsesOf(Duo), 0, "not the false rule's Fire");
+    }
 
     private static void SummonerUsesHolder()
     {

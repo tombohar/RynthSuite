@@ -53,7 +53,7 @@
     level 2, the released engine). To check the op level 3 lists (tables, fonts) against an engine
     that has them, point it at that engine's parser:
       dotnet run -c Release -p:EngineParser=<path>\DisplayListParser.cs
-    (in that engine's src\RynthCore.Engine\UI\ScriptWindows\).
+    (2026-11-26: RynthCore pc/lua-rich-1125 69ced89, src\RynthCore.Engine\UI\ScriptWindows\).
   -->
   <PropertyGroup>
     <EngineParser Condition="'$(EngineParser)' == ''">..\..\..\RynthCore\src\RynthCore.Engine\UI\ScriptWindows\DisplayListParser.cs</EngineParser>

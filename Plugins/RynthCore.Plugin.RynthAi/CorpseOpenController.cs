@@ -165,10 +165,6 @@ public sealed partial class RynthAiPlugin
     private bool _currentLootItemPipelined;   // sent while the last pickup's Return played (ACE queues it)
     private bool _currentLootItemJumped;      // jump-loot: sent in the air, its own jump or the last one's (not a resend)
     private bool _currentLootItemSentInAirWindow; // sent on the strength of the last no-bend-down pickup (JumpPickupInAir)
-    // 2026-11-22: a corpse that closed while a jump-loot pickup was under way (the hop took the
-    // character outside its use radius at the client's once-a-second check). Its later pickups
-    // bend down; jumping again closed it again, every time, for minutes (NoteCorpseClosedMidPickup).
-    private int _noJumpLootCorpseId;
     private int _currentLootItemErrSeqAtSend; // TryGetLastWeenieError seq at the send (0 = unknown)
     private int _currentLootItemFreeRetries;  // resends after a too-busy answer (not counted as attempts)
     // 2026-10-29 (R-20261029-122319-321f): what the server said to the last send, and what the
@@ -530,24 +526,6 @@ public sealed partial class RynthAiPlugin
             _corpseCooldownUntil.Remove(id);
     }
 
-    /// <summary>
-    /// The "[RynthAi] Looted [Keep] ..." line of a pickup. Chat Messages > Show Loot Pickups off
-    /// (2026-12-09): chat doesn't get it; the log and the meta engine still do, so a meta's chat
-    /// rule on "Looted [Keep]" keeps working.
-    /// </summary>
-    private void SayLooted(string line, int chatType, bool described)
-    {
-        if (_dashboard?.Settings.ChatLootPickups ?? true)
-        {
-            if (described) WriteItemInfoLine(line, chatType);
-            else ChatLine(line);
-            return;
-        }
-        Host.Log(line);
-        try { _metaManager?.HandleChat(line, chatType); }
-        catch (Exception ex) { Host.Log($"[RynthAi] Looted line to the meta failed: {ex.Message}"); }
-    }
-
     public override void OnViewObjectContents(uint objectId)
     {
         int sid = unchecked((int)objectId);
@@ -561,7 +539,6 @@ public sealed partial class RynthAiPlugin
             NoteContainerOpened(sid);
             NoteChestKeyOpened(sid);   // the Item Tool's chest looter waits for this
             NoteManualChestOpened(sid); // Pickup with macro off (RynthAiPlugin.ChestLoot.cs)
-            NoteNearbyChestOpened(sid); // Loot Nearby Chests waits for this (RynthAiPlugin.NearbyChests.cs)
             return;
         }
 
@@ -580,6 +557,25 @@ public sealed partial class RynthAiPlugin
         {
             LootDiag($"[RynthAi] Corpse loot: ignoring reopen of completed corpse 0x{objectId:X8}.");
             return;
+        }
+
+        // The server's answer to an open the looter sent for a corpse that has turned out not to be
+        // ours (the claim was dropped when the killer's name landed): let it go, don't loot it. A
+        // corpse the player opened by hand has no recent open of ours and is looted as before.
+        if (_lastOpenAttemptCorpseId == sid && CorpseNowMs - _lastOpenSentAt < LateOpenAnswerMs
+            && _objectCache?[sid] is { } lateCorpse)
+        {
+            CorpseLootDecision late = EvaluateCorpseLootDecision(lateCorpse);
+            if (!late.ShouldLoot && !string.IsNullOrWhiteSpace(late.KillerName))
+            {
+                Host.Log($"[RynthAi] Corpse loot: 0x{objectId:X8} opened late but killer='{late.KillerName}' is not ours ({late.Reason}); released, not looted (R-20261209-172633-ab6a).");
+                _completedCorpses[sid] = CorpseNowMs;
+                _corpseCooldownUntil.Remove(sid);
+                if (_targetCorpseId == sid)
+                    ResetCorpseTarget();
+                CloseCorpseContainer(sid, "not our corpse");
+                return;
+            }
         }
 
         _corpseCooldownUntil.Remove(sid);
@@ -684,7 +680,6 @@ public sealed partial class RynthAiPlugin
 
             if (wasOpenCorpse)
             {
-                NoteCorpseClosedMidPickup(sid);
                 _lastCorpseOpenAttemptAt = 0;
                 _lastLootActionAt = CorpseNowMs;
                 bool freshClock = RestartCorpseClockAfterClose(sid, CorpseNowMs);
@@ -728,32 +723,6 @@ public sealed partial class RynthAiPlugin
         return true;
     }
 
-    /// <summary>Most closes of a corpse during one item's pickups before the item is left (with the unanswered-try limit, 3).</summary>
-    internal const int MaxClosesPerLootItem = 3;
-
-    /// <summary>
-    /// The open corpse closed while an item's move was out (2026-11-22). A reopen starts the item's
-    /// tries over (ResetCurrentLootItem), so a corpse that closes on every pickup was opened again
-    /// and again for minutes. Each such close is one of the item's tries on this corpse
-    /// (_corpseItemAttempts survives a reopen of the same corpse): after
-    /// <see cref="MaxClosesPerLootItem"/> it is left. A close during a jump-loot pickup turns
-    /// jump-loot off for the corpse: the hop is what takes the character outside its use radius.
-    /// </summary>
-    private void NoteCorpseClosedMidPickup(int corpseId)
-    {
-        int itemId = _currentLootItemId;
-        if (itemId == 0 || !_currentLootItemMovePending)
-            return;
-        if (_currentLootItemJumped && _noJumpLootCorpseId != corpseId)
-        {
-            _noJumpLootCorpseId = corpseId;
-            LootDiag($"[RynthAi] {LootTag}: corpse 0x{(uint)corpseId:X8} closed during a jump-loot pickup of 0x{(uint)itemId:X8}; jump-loot is off for this corpse, its pickups bend down.");
-        }
-        int closes = IncrementCorpseItemAttempt(itemId);
-        if (closes >= MaxClosesPerLootItem && _processedCorpseItems.Add(itemId))
-            LootDiag($"[RynthAi] {LootTag}: leaving 0x{(uint)itemId:X8}{(_currentLootItemName.Length > 0 ? $" '{_currentLootItemName}'" : "")}: corpse 0x{(uint)corpseId:X8} closed during its pickup {closes} times.");
-    }
-
     public override void OnVendorOpen(uint vendorId)
     {
         CancelManualChestReopen(unchecked((int)vendorId), "a vendor was opened");
@@ -769,7 +738,7 @@ public sealed partial class RynthAiPlugin
             return;
         }
         string label = Host.TryGetObjectName(vendorId, out string name) ? name : $"0x{vendorId:X8}";
-        Host.WriteToChat($"[RynthAi] Vendor open: {label}", 1);
+        StatusLine($"[RynthAi] Vendor open: {label}");
     }
 
     public override void OnVendorClose(uint vendorId)
@@ -785,7 +754,7 @@ public sealed partial class RynthAiPlugin
             return;
         }
         string label = Host.TryGetObjectName(vendorId, out string name) ? name : $"0x{vendorId:X8}";
-        Host.WriteToChat($"[RynthAi] Vendor closed: {label}", 1);
+        StatusLine($"[RynthAi] Vendor closed: {label}");
     }
 
     // -- Loot stall watch (R-20261031-203155-cea0) ---------------------------------------
@@ -846,10 +815,11 @@ public sealed partial class RynthAiPlugin
     /// (R-20261031-203155-cea0). Owner's corrected rule (2026-11-02, R-20261103-000159-a65e):
     /// only while a nav route runs (BoostNavRule.Active); with no route, a Once route at its end,
     /// or the Outdoor Hunt, corpses are looted as with the flag off. A forced loot (/ra lootthis)
-    /// always goes.
+    /// always goes. On a camp spot (BoostNavRule, a one-spot route) it fights but still doesn't
+    /// loot: a corpse off the spot would walk it off, Boost Nav would walk it back, and again.
     /// </summary>
     private static bool BoostNavHoldsLoot(LegacyUiSettings settings)
-        => BoostNavRule.Active(settings);
+        => BoostNavRule.Active(settings) || (settings.BoostNavPriority && settings.BoostNavAtCampSpot);
 
     private void TickCorpseOpeningCore()
     {
@@ -878,12 +848,9 @@ public sealed partial class RynthAiPlugin
             _lootSkipWhy = !settings.IsMacroRunning ? "the macro is off"
                 : !settings.EnableLooting ? "looting is off" : "Boost Nav Priority is on and a nav route runs (RynthAi only follows it)";
             ResetCorpseTarget();
-            StandDownNearbyChests(_lootSkipWhy);   // Loot Nearby Chests (RynthAiPlugin.NearbyChests.cs)
             return;
         }
         NoteLootSettings(settings);
-        // Loot Nearby Chests reads its answers every tick, a fight's included (RynthAiPlugin.NearbyChests.cs).
-        TickNearbyChests(settings);
 
         // Wedge halt: AC's item-action state is locked (consecutive open
         // timeouts). Stop firing opens into a dead client until the halt window
@@ -971,14 +938,6 @@ public sealed partial class RynthAiPlugin
         if (_targetCorpseId == 0 && _lootNameTargetId != 0 && TryLootByName(settings, CorpseNowMs))
             return;
 
-        // Loot Nearby Chests is unlocking or opening a chest: no corpse is claimed meanwhile (its open
-        // would close the chest; RynthAiPlugin.NearbyChests.cs).
-        if (_targetCorpseId == 0 && NearbyChestHoldsTick())
-        {
-            _lootSkipWhy = "Loot Nearby Chests is on a chest";
-            return;
-        }
-
         double maxMeters = GetCorpseApproachRangeMaxMeters(settings);
         double minMeters = GetCorpseApproachRangeMinMeters(settings, maxMeters);
         if (maxMeters <= 0.25)
@@ -1013,9 +972,6 @@ public sealed partial class RynthAiPlugin
                 // No corpses in range. Loose ground items that match the loot profile
                 // get their turn here; HasLootWork keeps Looting while any remain.
                 TickGroundLoot(settings, maxMeters);
-                // Then a chest in loot range (Loot Nearby Chests, RynthAiPlugin.NearbyChests.cs).
-                if (_groundTargetId == 0)
-                    TryStartNearbyChest(settings);
                 return;
             }
 
@@ -1170,6 +1126,9 @@ public sealed partial class RynthAiPlugin
         }
         _openHeldBySalvageLogged = false;
         _corpseHoldFrozenAge = -1;
+        // The killer isn't known yet: the open waits for the ID (R-20261209-172633-ab6a).
+        if (HoldOpenForKiller(targetCorpse, now))
+            return;
 
         // One server action at a time (2026-10-06, ActionPacer): no open while the server is still
         // answering another action - a kit, a cast, a stance change, or the last open itself (a
@@ -1189,7 +1148,7 @@ public sealed partial class RynthAiPlugin
         // server's walk/turn to a corpse being opened), so the character looted in combat
         // stance (2026-10-09). Here no open is out yet, so the swap can't cancel anything.
         // The player's manual stance hold ends as the looter goes to open a corpse, so the peace
-        // before this open applies as usual (2026-12-09).
+        // before this open applies as usual (Tom's request 12-09).
         EndStanceHoldForOpen();
         if (WantsPeaceBeforeOpen(settings, now))
             return;
@@ -1387,6 +1346,9 @@ public sealed partial class RynthAiPlugin
             double dist = _objectCache.Distance(playerId, candidate.Id);
             if (dist > maxMeters)
                 continue;
+            // Camp holding a spot: only corpses within its loot reach of the spot (RynthAiPlugin.Camp.cs).
+            if (!CampAllowsLootAt(candidate.Id))
+                continue;
 
             // Your own corpse beats any other corpse in range, whatever the distances.
             if (decision.IsOwnDeathCorpse)
@@ -1507,7 +1469,7 @@ public sealed partial class RynthAiPlugin
         TryRequestCorpseId(corpse, longDesc);
         string killerName = ExtractCorpseKillerName(longDesc) ?? string.Empty;
         string myName = GetPlayerNameForLootOwnership();
-        bool inFellowship = _fellowshipTracker?.IsInFellowship == true;
+        bool inFellowship = InFellowshipOverride?.Invoke() ?? _fellowshipTracker?.IsInFellowship == true;
         bool killerIsFellow = !string.IsNullOrWhiteSpace(killerName) && _fellowshipTracker?.IsMember(killerName) == true;
 
         if (settings == null)
@@ -2081,7 +2043,11 @@ public sealed partial class RynthAiPlugin
             bool classified = ClassifyItemAgainstProfile(item, settings, out string actionLabel, out bool isSalvage, out string ruleLabel);
             // Nothing to salvage with: an item only a Salvage rule wants stays on the corpse.
             bool noUst = classified && isSalvage && _salvageManager != null && !_salvageManager.HasUst();
-            if (noUst) { classified = false; NoteNoUstLeft(item.Name); }
+            // Loot Salvage Without A UST (R-20261210-161434-5396): taken all the same and kept in the pack,
+            // not queued for salvage here (another character salvages it).
+            bool noUstKept = noUst && settings.LootSalvageWithoutUst;
+            if (noUstKept) { noUst = false; isSalvage = false; }
+            else if (noUst) { classified = false; NoteNoUstLeft(item.Name); }
 
             // Per-item decision to the LOG, not just chat. The "Loot rule:" line
             // below uses ChatLine (Host.WriteToChat), so nothing about WHY an item
@@ -2098,7 +2064,8 @@ public sealed partial class RynthAiPlugin
             // is the cause.
             // Once per item per open, and again only if the verdict changes (a matched item was
             // re-printed before every pickup: ~200 lines for a 20-keeper chest).
-            string verdict = classified ? $"KEEP [{actionLabel}] rule='{ruleLabel}'" : noUst ? $"leave (Salvage rule '{ruleLabel}', no UST carried)" : "leave";
+            string verdict = noUstKept ? $"KEEP [{actionLabel}] rule='{ruleLabel}' (Salvage rule, no UST carried: kept in the pack, not salvaged)"
+                : classified ? $"KEEP [{actionLabel}] rule='{ruleLabel}'" : noUst ? $"leave (Salvage rule '{ruleLabel}', no UST carried)" : "leave";
             if (!_lootEvalLogged.TryGetValue(item.Id, out string? loggedVerdict) || loggedVerdict != verdict)
             {
                 _lootEvalLogged[item.Id] = verdict;
@@ -2228,7 +2195,7 @@ public sealed partial class RynthAiPlugin
             if (HoldForItemMove(firstMatchId, matchItemName))
                 return;
 
-            ChatLine($"[RynthAi] Loot rule: {matchItemName} -> [{matchActionLabel}] {matchRuleLabel}");
+            LootDetailLine($"[RynthAi] Loot rule: {matchItemName} -> [{matchActionLabel}] {matchRuleLabel}");
             _currentLootItemId = firstMatchId;
             RynthCore.Plugin.RynthAi.ItemInfo.SelfSelect.Mark(unchecked((uint)firstMatchId));
             Host.SelectItem(unchecked((uint)firstMatchId));
@@ -2845,7 +2812,6 @@ public sealed partial class RynthAiPlugin
     private bool ShouldJumpLoot(LegacyUiSettings settings) =>
         settings.LootJumpEnabled
         && !IsChestLoot(_openedContainerId)
-        && !(_noJumpLootCorpseId != 0 && _noJumpLootCorpseId == _openedContainerId)
         && Host.HasTapJump
         && Host.HasMoveItemExternal
         && _vitals.CurrentStamina > 5
@@ -3467,9 +3433,10 @@ public sealed partial class RynthAiPlugin
         if (_openedContainerId != 0 && _openedContainerId == _ownRecoveryCorpseId)
             NoteOwnCorpseItemRecovered(now);
         if (_currentLootItemChat is { } described)
-            SayLooted(described.Line, described.ChatType, described: true);
+            LootPickupLine(described.Line, described.ChatType);
         else if (!string.IsNullOrWhiteSpace(_currentLootItemName))
-            SayLooted($"[RynthAi] Looted [{_currentLootItemActionLabel}] {_currentLootItemName}", CommandReply.OkColor, described: false);
+            LootPickupLine($"[RynthAi] Looted [{_currentLootItemActionLabel}] {_currentLootItemName}", null);
+        NoteQuestItemGot(_currentLootItemName);   // a quest run's item step ends on it (RynthAiPlugin.QuestNpc.cs)
 
         if (_currentLootItemIsSalvage)
             _salvageManager?.EnqueueItem(unchecked((uint)_currentLootItemId));
@@ -3639,17 +3606,11 @@ public sealed partial class RynthAiPlugin
             return true;
         }
 
-        // Loot Nearby Chests is unlocking or opening a chest (RynthAiPlugin.NearbyChests.cs).
-        if (NearbyChestBusy(settings))
-        {
-            _lootWorkWhy = "Loot Nearby Chests is on a chest";
-            return true;
-        }
-
         // Loot grace: combat just ended and the corpse CreateObject has not
         // arrived yet. Hold Looting across that gap so nav doesn't walk away
-        // from a body that is about to exist.
-        if (_combatEndedAt != 0 && (nowMs - _combatEndedAt) < LootGraceMs)
+        // from a body that is about to exist. Not after a kill that expects no
+        // corpse to loot (2026-12-05, RynthAiPlugin.DeathWait.cs): the hunt walks on at once.
+        if (_combatEndedAt != 0 && (nowMs - _combatEndedAt) < LootGraceMs && !_lastKillNoGrace)
         {
             _lootWorkWhy = "loot grace after combat";
             return true;
@@ -3692,12 +3653,6 @@ public sealed partial class RynthAiPlugin
         if (HasGroundLootWork(settings))
         {
             _lootWorkWhy = "ground loot";
-            return true;
-        }
-        // A chest in loot range (Loot Nearby Chests), after corpses; never while fighting.
-        if (HasNearbyChestWork(settings))
-        {
-            _lootWorkWhy = "a chest in loot range (Loot Nearby Chests)";
             return true;
         }
         return false;
@@ -3785,7 +3740,7 @@ public sealed partial class RynthAiPlugin
                 continue;
 
             double dist = _objectCache.Distance(playerId, candidate.Id);
-            if (dist <= maxMeters)
+            if (dist <= maxMeters && CampAllowsLootAt(candidate.Id))   // Camp: within its loot reach of the spot
             {
                 _lootableInRange.Add(candidate.Id);
                 if (!_corpseWaitingSince.ContainsKey(candidate.Id))
@@ -3931,7 +3886,7 @@ public sealed partial class RynthAiPlugin
         long now = Environment.TickCount64;
         if (now - _noUstLeftSaidAt < 5 * 60_000) return;
         _noUstLeftSaidAt = now;
-        ChatLine($"[RynthAi] No UST in your pack: leaving salvage items on corpses (first: {name}). Carry a Ust to salvage.");
+        ChatLine($"[RynthAi] No UST in your pack: leaving salvage items on corpses (first: {name}). Carry a Ust to salvage, or turn on Loot Salvage Without A UST to take them anyway.");
     }
 
     private bool ClassifyItemAgainstProfile(WorldObject item, LegacyUiSettings settings, out string actionLabel, out bool isSalvage, out string ruleLabel) =>
@@ -3953,13 +3908,24 @@ public sealed partial class RynthAiPlugin
         ruleLabel   = string.Empty;
         builtIn     = string.Empty;
 
+        // A quest run's items (the quest loot list, RynthAiPlugin.QuestRun.cs): taken by name, first, in every
+        // Loot Mode. Empty unless a quest run or /ra questloot filled it.
+        if (QuestLootList.Wants(item.Name))
+        {
+            if (!preview) { _corpseItemsEvaluated++; _corpseMatchedIds.Add(item.Id); }
+            actionLabel = "Keep";
+            ruleLabel   = QuestLootList.RuleLabel;
+            builtIn     = "the quest loot list (a quest run's items) - /ra questloot remove <name> or clear";
+            return true;
+        }
+
         // Loot Mode "Rares and needed mana stones only": the loot profile and the other built-in
         // keeps are not used (ClassifyRaresMode).
         if (LootModes.IsRares(settings.LootMode))
             return ClassifyRaresMode(item, settings, preview, out actionLabel, out ruleLabel, out builtIn);
 
-        // A rare is always kept, ahead of the loot profile and every other built-in keep (2026-11-29: no
-        // rare may be left on a corpse). A profile with no rule for rares left it on the corpse, a
+        // A rare is always kept, ahead of the loot profile and every other built-in keep (Tom, 2026-11-29:
+        // "we can't leave one on a corpse"). A profile with no rule for rares left it on the corpse, a
         // Salvage rule that matched it salvaged it, and Mana Tap drained one no rule wanted.
         if (RareItems.IsRare(Host, item, out string rareHow))
         {
@@ -4185,7 +4151,7 @@ public sealed partial class RynthAiPlugin
             ruleLabel   = stoneRule;
             builtIn     = stoneWhy;
             if (preview) return true;
-            ChatLine($"[RynthAi] Mana stone match: '{item.Name}' (have {haveCount}/{settings.ManaStoneKeepCount}, +1) — looting.");
+            LootDetailLine($"[RynthAi] Mana stone match: '{item.Name}' (have {haveCount}/{settings.ManaStoneKeepCount}, +1) — looting.");
             _pendingManaStoneIds.Add(item.Id);
             return true;
         }
@@ -4196,7 +4162,7 @@ public sealed partial class RynthAiPlugin
         if (!preview)
         {
             _corpseCappedIds.Add(item.Id);
-            ChatLine($"[RynthAi] Mana stone match: '{item.Name}' (have {haveCount}/{settings.ManaStoneKeepCount}) — at cap, leaving.");
+            LootDetailLine($"[RynthAi] Mana stone match: '{item.Name}' (have {haveCount}/{settings.ManaStoneKeepCount}) — at cap, leaving.");
         }
         return false;
     }
@@ -4283,11 +4249,11 @@ public sealed partial class RynthAiPlugin
         if (!LootKeepCap.UnderCap(have, cap))
         {
             _corpseCappedIds.Add(item.Id);
-            ChatLine($"[RynthAi] Keep # '{ruleLabel}': have {have}/{cap} — leaving {item.Name}.");
+            LootDetailLine($"[RynthAi] Keep # '{ruleLabel}': have {have}/{cap} — leaving {item.Name}.");
             return false;
         }
         pending[item.Id] = stack;
-        ChatLine($"[RynthAi] Keep # '{ruleLabel}': have {have}/{cap} — looting {item.Name}{(stack > 1 ? " x" + stack : "")}.");
+        LootDetailLine($"[RynthAi] Keep # '{ruleLabel}': have {have}/{cap} — looting {item.Name}{(stack > 1 ? " x" + stack : "")}.");
         return true;
     }
 
@@ -4390,7 +4356,7 @@ public sealed partial class RynthAiPlugin
         ruleLabel   = $"ManaTap (mana={curMana} ≥ {threshold})";
         builtIn     = tapWhy;
         if (preview) return true;
-        ChatLine($"[RynthAi] Mana tap candidate: '{item.Name}' (mana {curMana}, slot {_pendingManaTapIds.Count + 1}) — looting to drain.");
+        LootDetailLine($"[RynthAi] Mana tap candidate: '{item.Name}' (mana {curMana}, slot {_pendingManaTapIds.Count + 1}) — looting to drain.");
         _pendingManaTapIds.Add(item.Id);
         return true;
     }
@@ -4408,6 +4374,9 @@ public sealed partial class RynthAiPlugin
         // The ManaTap fallback (run when no rule matches) reads CurrentMana, which only
         // the appraisal carries, so with tapping on every item waits for its ID.
         var tapSettings = _dashboard?.Settings;
+        // A quest run's item is taken by its name (ClassifyLootItem's first rule): no ID to wait for.
+        if (QuestLootList.Wants(item.Name))
+            return false;
         // Rares mode needs no ID: a rare shows by its rare icon (in the create message), a mana
         // stone by its name, and Mana Tap is off there. (RareId, sent only with an ID, still
         // counts for an item that has one.)
@@ -4559,7 +4528,7 @@ public sealed partial class RynthAiPlugin
         string corpseName = doneCorpse?.Name is { Length: > 0 } cn ? cn : $"0x{(uint)corpseId:X8}";
         if (!rareLeft && (doneCorpse == null || !EvaluateCorpseLootDecision(doneCorpse).IsOwnDeathCorpse)
             && NothingLootedLine(corpseName) is { } nothingLine)
-            ChatLine(nothingLine);
+            LootDetailLine(nothingLine);
         LootDiag($"[RynthAi] Corpse loot: completed 0x{(uint)corpseId:X8}, releasing container.");
 
         // Lightweight target reset — deliberately NOT ResetCorpseTarget(), so the
@@ -4710,6 +4679,62 @@ public sealed partial class RynthAiPlugin
     // Last corpse an open was sent for (AbandonCurrentCorpse: was this a failed open,
     // or a corpse the bot never reached?).
     private int _lastOpenAttemptCorpseId;
+    private long _lastOpenSentAt;
+
+    /// <summary>Test seam: stands in for the fellowship tracker's in-fellowship read.</summary>
+    internal Func<bool>? InFellowshipOverride;
+
+    /// <summary>How long a claimed corpse's open waits for its killer's name (the ID answer takes
+    /// well under a second; 43 ms in R-20261209-172633-ab6a).</summary>
+    internal const long KillerIdWaitMs = 1800;
+
+    /// <summary>A late open answer for a corpse the looter sent an open for counts as the looter's own
+    /// for this long; later than that it is the player's open.</summary>
+    internal const long LateOpenAnswerMs = 15_000;
+
+    internal enum KillerOpenHold { Open, Wait, Skip }
+
+    /// <summary>
+    /// Loot From = My Kills Only or Fellowship Kills: a corpse whose killer is unknown is claimed
+    /// tentatively, but its open waits for the ID. Opening it at once opened a fellow's corpse whose
+    /// killer name landed 43 ms later (R-20261209-172633-ab6a). Past the wait: Skip in a fellowship,
+    /// Open outside one (the server refuses others' corpses there). Own death corpses never wait.
+    /// </summary>
+    internal static KillerOpenHold KillerOpenHoldFor(int lootOwnership, bool ownDeathCorpse, string? killerName, bool inFellowship, long waitedMs)
+    {
+        if (lootOwnership >= 2 || ownDeathCorpse || !string.IsNullOrWhiteSpace(killerName))
+            return KillerOpenHold.Open;
+        if (waitedMs < KillerIdWaitMs)
+            return KillerOpenHold.Wait;
+        return inFellowship ? KillerOpenHold.Skip : KillerOpenHold.Open;
+    }
+
+    private int _killerWaitFor;
+    private long _killerWaitSince;
+
+    /// <summary>True while the open of the claimed corpse waits for its killer's name.</summary>
+    private bool HoldOpenForKiller(WorldObject corpse, long now)
+    {
+        CorpseLootDecision d = EvaluateCorpseLootDecision(corpse);
+        if (_killerWaitFor != corpse.Id)
+        {
+            _killerWaitFor = corpse.Id;
+            _killerWaitSince = now;
+        }
+        int ownership = _dashboard?.Settings?.LootOwnership ?? 0;
+        switch (KillerOpenHoldFor(ownership, d.IsOwnDeathCorpse, d.KillerName, d.InFellowship, now - _killerWaitSince))
+        {
+            case KillerOpenHold.Wait:
+                return true;
+            case KillerOpenHold.Skip:
+                LootDiag($"[RynthAi] Corpse loot: 0x{(uint)corpse.Id:X8} has no killer after {KillerIdWaitMs} ms; in a fellowship it is skipped (R-20261209-172633-ab6a).");
+                MarkCorpseCooldown(corpse.Id, 10_000);
+                ResetCorpseTarget();
+                return true;
+            default:
+                return false;
+        }
+    }
 
     /// <summary>Sends one open. False when the use-refusal watch acted instead (nothing sent).</summary>
     private bool AttemptOpenCorpse(int corpseId)
@@ -4742,6 +4767,7 @@ public sealed partial class RynthAiPlugin
         }
 
         _lastOpenAttemptCorpseId = corpseId;
+        _lastOpenSentAt = now;
         StopCorpseMovement();
         int seqBefore = watch ? Host.GetUseDoneSeq() : 0;
         RynthCore.Plugin.RynthAi.ItemInfo.SelfSelect.SelectAsBot(Host, unchecked((uint)corpseId));
@@ -4982,7 +5008,6 @@ public sealed partial class RynthAiPlugin
                     return;
                 }
 
-                NoteCorpseClosedMidPickup(previousOpen);
                 ResetCurrentLootItem();
                 _lastCorpseOpenAttemptAt = 0;
                 _lastLootActionAt = now;

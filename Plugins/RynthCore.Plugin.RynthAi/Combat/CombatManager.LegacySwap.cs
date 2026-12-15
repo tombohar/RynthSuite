@@ -25,7 +25,7 @@ public partial class CombatManager
             var prep = ClearOffhandFor(_fightMainId, OffhandMode.Auto, gateHeld: true);
             if (prep == OffPrep.Busy) return true;
             if (prep == OffPrep.Blocked) { _rearmedFor = vital; return false; }
-            SendWield(_fightMainId, inHand, "weapons back after heals");
+            SendWield(_fightMainId, inHand, RearmWhy);
             return true;
         }
 
@@ -48,7 +48,7 @@ public partial class CombatManager
                     _weaponSwapGate?.NoteMove(_fightOffId, wieldedNow: false);
                     _offhandSentId = _fightOffId;
                     _lastEquipTime = now;
-                    _host.Log($"[EquipDiag] weapons back after heals: off hand 0x{(uint)_fightOffId:X8} '{wo.Name}'");
+                    _host.Log($"[EquipDiag] {RearmWhy}: off hand 0x{(uint)_fightOffId:X8} '{wo.Name}'");
                     return true;
                 }
                 if (stepOff == WeaponSwapTracker.Step.Wait) return true;
@@ -58,7 +58,7 @@ public partial class CombatManager
         }
 
         _rearmedFor = vital;
-        _host.Log($"[EquipDiag] weapons back after heals: 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}'" +
+        _host.Log($"[EquipDiag] {RearmWhy}: 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}'" +
                   (_fightOffId != 0 ? $" and 0x{(uint)_fightOffId:X8} '{WeaponName(_fightOffId)}'" : "") + " in hand");
         return false;
     }

@@ -91,7 +91,7 @@ public sealed partial class RynthAiPlugin
             Log($"RynthAi: hot reload - the meta carries on in state '{s.State}' (macro {(s.MacroRunning ? "on" : "off")}, " +
                 $"{s.Variables.Count} variable(s), {s.FiredRules.Count} rule(s) already fired, call depth {s.CallStack.Count}, " +
                 $"route {(s.RouteLines.Count > 0 ? $"at [{s.NavIndex}]" : "none")}).");
-            Host.WriteToChat($"[RynthAi] Reloaded: the meta carries on in state '{s.State}'.", 1);
+            StatusLine($"[RynthAi] Reloaded: the meta carries on in state '{s.State}'.");
             return true;
         }
         catch (Exception ex)

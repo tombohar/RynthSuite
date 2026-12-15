@@ -171,7 +171,7 @@ public partial class BuffManager
                     handled = AttemptHealChain(itemsBeforeSpell: CurrentCombatMode != CombatMode.Magic, allowSpell: !itemsOnly,
                         out string kitWhy, out string spellWhy, out string potionWhy);
                     string stamToHealthWhy = "not on (Stamina To Health At is 0)";
-                    if (!handled && _settings.StaminaToHealthAt > 0 && !itemsOnly)
+                    if (!handled && _settings.StaminaToHealthLine > 0 && !itemsOnly)
                     {
                         if (st > _settings.StaminaToHealthMinStamina)
                         {

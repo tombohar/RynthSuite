@@ -10,9 +10,12 @@ namespace RynthCore.Plugin.RynthAi;
 /// The off hand (the Shield slot): a shield, or a second weapon (dual wield). Rules in
 /// <see cref="OffhandRules"/>, the choice in <see cref="OffhandPlanner"/>.
 ///
-///   1. The choice for a target: the Monsters rule's OffhandId (Auto / Shield / Offhand weapon /
-///      None, or an item), else the global LegacyUiSettings.OffhandDefault. The Damage tab's
-///      per-monster offhand item wins over the mode (not over None). Listed items only.
+///   1. The choice for a target, from the first of these that says something: the Damage tab's
+///      per-monster offhand item, the Monsters rule's OffhandId (Auto / Shield / Offhand weapon /
+///      None, or an item), the DEFAULT row's, the global LegacyUiSettings.OffhandDefault. An item
+///      decides the mode by its kind (shield or weapon). None on the monster's own rule leaves the
+///      off hand alone whatever is picked. An item that can't be used (not listed, not carried, not
+///      wieldable) is passed over for the next level.
 ///   2. Before a main weapon that can't share the hands (a two-hander, a launcher, a caster, or a
 ///      thrown weapon with an off-hand weapon) is wielded, the off hand goes into an open pack:
 ///      the server refuses the main weapon otherwise. One move in flight, 3 tries, then a rest.
@@ -54,6 +57,8 @@ public partial class CombatManager
     private (int Id, string Source) _lastOffPlan = (-1, "");
     private DateTime _lastOffHoldLogAt = DateTime.MinValue;
     private readonly HashSet<string> _offNoted = new();
+    private readonly HashSet<(int Id, string Why)> _offPassedNoted = new();
+    private const string NotInItems = "not in the Items list";
     private const string DefaultOffhandSource = "Default offhand";
 
     private void ResetOffhandState()
@@ -67,6 +72,7 @@ public partial class CombatManager
         _offSlotReadAt = DateTime.MinValue;
         _lastOffPlan = (-1, "");
         _offNoted.Clear();
+        _offPassedNoted.Clear();
     }
 
     /// <summary>Buffing took <paramref name="id"/> out of the off hand for its wand: combat puts it back.</summary>
@@ -104,7 +110,7 @@ public partial class CombatManager
         if (wo.ObjectClass == AcObjectClass.MissileWeapon)
         {
             if (IsAmmoItem(wo)) return MainHandKind.None;
-            return wo.Values(LongValueKey.MaxStackSize, 0) > 1 ? MainHandKind.Thrown : MainHandKind.Launcher;
+            return IsThrownWeapon(wo) ? MainHandKind.Thrown : MainHandKind.Launcher;
         }
         if (wo.ObjectClass == AcObjectClass.MeleeWeapon)
             return IsTwoHandedItem(wo) ? MainHandKind.TwoHanded : MainHandKind.OneHandedMelee;
@@ -172,36 +178,103 @@ public partial class CombatManager
     // ── The choice ───────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The off-hand mode for <paramref name="target"/> (the rule's OffhandId, else the global
-    /// setting) and an explicit item: the Damage tab's per-monster offhand, else the rule's old
-    /// item pick; listed only.
+    /// The off-hand mode for <paramref name="target"/> and an explicit item (0 = the mode picks):
+    /// the Damage tab's per-monster offhand, else the item on the monster's rule or the DEFAULT row.
     /// </summary>
     internal (OffhandMode Mode, int ExplicitId, string Source) OffhandChoiceFor(WorldObject? target, MonsterRule? rule)
     {
-        var global = OffhandRules.Parse(_settings.OffhandDefault, OffhandMode.Auto);
-        int ruleVal = rule?.OffhandId ?? 0;
-        // A rule left on Default follows the Default row; the Default row left unset is the global setting (Auto).
-        var defaultRow = _settings.MonsterRules.Find(r => r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase));
-        var mode = OffhandRules.RuleMode(ruleVal) ?? OffhandRules.RuleMode(defaultRow?.OffhandId ?? 0) ?? global;
-        if (mode == OffhandMode.None || target == null) return (mode, 0, "");
+        uint wcid = 0;
+        if (target != null && _damageStore != null && _host.HasGetObjectWcid
+            && !_host.TryGetObjectWcid(unchecked((uint)target.Id), out wcid)) wcid = 0;
+        var c = OffhandLevels(target?.Name, wcid, target != null, rule, passed: null);
+        return (c.Mode, c.ExplicitId, c.Source);
+    }
 
-        int pick = 0;
-        string source = "";
-        if (_damageStore != null && _host.HasGetObjectWcid && _host.TryGetObjectWcid(unchecked((uint)target.Id), out uint wcid) && wcid != 0)
+    /// <summary>The off-hand choice with the level that gave each part. <c>ModeFrom</c> and
+    /// <c>ItemFrom</c> are the rules that set the mode and the item (null: the global setting, or a
+    /// pick kept in the damage store). <c>ModeItem</c> is the item whose kind decided the mode
+    /// (0 = a mode was set).</summary>
+    private readonly record struct OffhandLevel(OffhandMode Mode, int ExplicitId, string Source,
+        MonsterRule? ModeFrom, MonsterRule? ItemFrom, bool IsPick, int ModeItem);
+
+    /// <summary>An off-hand item a level names that can't be used, and why.</summary>
+    private readonly record struct PassedOffhand(int Id, string Source, string Why);
+
+    /// <summary>The levels, most specific first: the pick, the monster's rule, the DEFAULT row, the
+    /// setting. <paramref name="passed"/> collects what was passed over; null = log each once.
+    /// Without a monster (<paramref name="hasMonster"/> false) only the mode is answered.</summary>
+    private OffhandLevel OffhandLevels(string? name, uint wcid, bool hasMonster, MonsterRule? rule, List<PassedOffhand>? passed)
+    {
+        var defaultRow = _settings.MonsterRules.Find(r => r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase));
+        bool ownRule = rule != null && !MonsterRuleLabels.IsDefault(rule);
+        int ruleVal = rule?.OffhandId ?? 0;
+        var ruleMode = OffhandRules.RuleMode(ruleVal);
+        MonsterRule? pickedOn = null;
+        int picked = hasMonster ? unchecked((int)MonsterOffhandPick(wcid, name, out pickedOn)) : 0;
+
+        // None on the monster's own rule: hands off, whatever is picked.
+        if (ownRule && ruleMode == OffhandMode.None)
         {
-            uint off = _damageStore.GetManualOffhand(wcid);
-            if (off != 0) { pick = unchecked((int)off); source = "Damage tab offhand"; }
+            if (picked != 0) passed?.Add(new PassedOffhand(picked, "Damage tab offhand", "the monster's rule says Offhand None"));
+            return new(OffhandMode.None, 0, "", rule, null, false, 0);
         }
-        if (pick == 0 && OffhandRules.IsRuleItem(ruleVal)) { pick = ruleVal; source = $"Monsters rule '{rule!.Name}' offhand"; }
-        if (pick == 0 && ruleVal == 0 && defaultRow != null && OffhandRules.IsRuleItem(defaultRow.OffhandId))
-        { pick = defaultRow.OffhandId; source = DefaultOffhandSource; }
-        if (pick != 0 && !_settings.ItemRules.Exists(r => r.Id == pick))
+
+        if (ItemLevel(picked, "Damage tab offhand", pickedOn, isPick: true, hasMonster, passed) is { } fromPick) return fromPick;
+
+        if (ruleMode is { } own) return new(own, 0, "", rule, null, false, 0);
+        if (OffhandRules.IsRuleItem(ruleVal)
+            && ItemLevel(ruleVal, $"Monsters rule '{rule!.Name}' offhand", rule, isPick: false, hasMonster, passed) is { } fromRule) return fromRule;
+
+        // The DEFAULT row, for a monster with a rule of its own (else it was the rule above).
+        if (defaultRow != null && (rule == null || ownRule))
         {
-            NoteUnlisted(pick, source);
-            pick = 0;
-            source = "";
+            if (OffhandRules.RuleMode(defaultRow.OffhandId) is { } theirs) return new(theirs, 0, "", defaultRow, null, false, 0);
+            if (OffhandRules.IsRuleItem(defaultRow.OffhandId)
+                && ItemLevel(defaultRow.OffhandId, DefaultOffhandSource, defaultRow, isPick: false, hasMonster, passed) is { } fromDefault)
+                return fromDefault;
         }
-        return (mode, pick, source);
+
+        return new(OffhandRules.Parse(_settings.OffhandDefault, OffhandMode.Auto), 0, "", null, null, false, 0);
+    }
+
+    /// <summary>The choice <paramref name="id"/> makes at its level: null when the level names none,
+    /// or one that can't be used (noted).</summary>
+    private OffhandLevel? ItemLevel(int id, string source, MonsterRule? from, bool isPick, bool hasMonster, List<PassedOffhand>? passed)
+    {
+        if (id == 0) return null;
+        string why = OffhandItemBlock(id);
+        if (why.Length > 0)
+        {
+            if (passed != null) passed.Add(new PassedOffhand(id, source, why));
+            else if (why == NotInItems) NoteUnlisted(id, source);
+            else if (_offPassedNoted.Add((id, why)))
+                _host.Log($"[EquipDiag] {source} 0x{(uint)id:X8} '{WeaponName(id)}' passed over: {why}");
+            return null;
+        }
+        OffhandMode mode = IsShieldItem(_worldFilter[id]!) ? OffhandMode.Shield : OffhandMode.Weapon;
+        return hasMonster
+            ? new OffhandLevel(mode, id, source, from, from, isPick, id)
+            : new OffhandLevel(mode, 0, "", from, null, false, id);
+    }
+
+    /// <summary>Why <paramref name="id"/> can't be what goes in the off hand ("" = it can). Whether
+    /// the main weapon leaves room for it is the planner's question.</summary>
+    private string OffhandItemBlock(int id)
+    {
+        if (!_settings.ItemRules.Exists(r => r.Id == id)) return NotInItems;
+        const string gone = "not carried (sold, dropped or traded?)";
+        if (_worldFilter[id] is not { } wo) return gone;
+        // Mid-swap an item is briefly in neither hand nor the pack walk (as in CandidateFor).
+        if (id != _offSlotId && id != InHandWeaponId() && _worldFilter.PlayerHas(id) == false
+            && (RynthClock.Now - _lastEquipTime).TotalMilliseconds >= NotCarriedGraceMs) return gone;
+        if (!IsShieldItem(wo))
+        {
+            if (!IsOffhandWeaponItem(wo)) return "it can't go in the off hand";
+            if (!DualWieldTrained) return "Dual Wield isn't trained";
+            if (!_host.HasWieldItem) return "this engine can't wield into the off hand";
+        }
+        string block = WieldBlockReason(id);
+        return block.Length == 0 ? "" : "cannot wield now: " + block;
     }
 
     /// <summary>The Items list's shields and off-hand-capable one-handed melee weapons, in list order.</summary>
@@ -233,6 +306,16 @@ public partial class CombatManager
     internal OffhandPlan OffhandPlanFor(WorldObject target, MonsterRule? rule, int mainId)
     {
         var (mode, pick, source) = OffhandChoiceFor(target, rule);
+        var plan = OffhandPlanFrom(mode, pick, source, mainId, out bool forgetStowed);
+        if (forgetStowed) _stowedOffhandId = 0;
+        return plan;
+    }
+
+    /// <summary>The off hand for a choice and a main weapon. <paramref name="forgetStowed"/>: what was
+    /// taken off earlier is no longer to be put back.</summary>
+    private OffhandPlan OffhandPlanFrom(OffhandMode mode, int pick, string source, int mainId, out bool forgetStowed)
+    {
+        forgetStowed = false;
         int off = OffhandInSlot();
         var kind = MainKindOf(_worldFilter[mainId]);
         // A dual-wield pair goes on together: the off-hand weapon of the main weapon's element.
@@ -241,26 +324,14 @@ public partial class CombatManager
             _host.HasWieldItem, pick, source, mainElement, explicitIsDefault: source == DefaultOffhandSource);
 
         // Nothing listed planned: put back what RynthAi took off itself, when the hands allow it.
-        // Report "offhand not always being equipped after buffing/dying" (#rynth-issues, 11-28):
-        //  - Dual wield: buffing's wand (or a death mid-swap) put both weapons in the pack, and only
-        //    the off hand's was remembered. With neither in hand the weapon choice can pick that one
-        //    for the main hand; the old main weapon then never came back. It goes in the off hand now.
-        //  - Offhand None on the rule (hands off) kept buffing's stowed shield in the pack for good:
-        //    buffing goes by the global setting, so it took it off. What RynthAi took off itself
-        //    goes back on whatever the mode; under None only into an empty off hand (it never takes
-        //    anything off then).
-        int putBack = _stowedOffhandId;
-        if (putBack != 0 && putBack == mainId && _fightOffId == mainId
-            && _fightMainId != 0 && _fightMainId != mainId && _fightMainId != off)
-            putBack = _fightMainId;
-        if (plan.Id == 0 && putBack != 0 && putBack != mainId && (mode != OffhandMode.None || off == 0 || off == putBack))
+        if (plan.Id == 0 && mode != OffhandMode.None && _stowedOffhandId != 0 && _stowedOffhandId != mainId)
         {
-            var stowed = _worldFilter[putBack];
-            if (stowed == null || putBack == off) _stowedOffhandId = 0;
+            var stowed = _worldFilter[_stowedOffhandId];
+            if (stowed == null || _stowedOffhandId == off) forgetStowed = true;
             else if ((kind == MainHandKind.OneHandedMelee
                       && (IsShieldItem(stowed) || (IsOffhandWeaponItem(stowed) && _host.HasWieldItem)))
                      || (kind == MainHandKind.Thrown && IsShieldItem(stowed)))   // a thrown weapon keeps a shield
-                plan = new OffhandPlan(putBack, "putting back what was taken off");
+                plan = new OffhandPlan(_stowedOffhandId, "putting back what was taken off");
         }
         return plan;
     }

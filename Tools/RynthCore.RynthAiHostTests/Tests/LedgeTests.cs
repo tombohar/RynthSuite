@@ -16,15 +16,23 @@ namespace RynthCore.RynthAiHostTests.Tests;
 //   - a high room and a low room joined by a ledge and by stairs round: the ledge is found (the stairs
 //     aren't one) and closed, and the way from one to the other goes by the stairs;
 //   - the same with no stairs: the ledge is the only way and stays open;
-//   - 0x0192 on the real dats: its twelve ledges are closed, every cell still reached, and the explore's
+//   - 0x0192 on the real dats: its ledges are closed, every cell still reached, and the explore's
 //     walk never steps across one.
+// 2026-12-05 (Tom: "patrol struggles in this dungeon too, it's missing some important jumps"): the near side's floor
+// past an opening is the near side's, not the far side's. 0x0192's bridges run their floor 0.7 m past their openings
+// into the pits' open-air cells; the look found the bridge (no ledge) and the hunt walked 01C4 > 01C3 > 01C6 at the edge.
+//   - a bridge whose floor runs 0.7 m past an opening into air over a pit: a ledge (judged past the lip);
+//   - a tube whose floor runs 2.8 m past its opening, the far floor going on at its height (Tiny Hive 0289015x): none;
+//   - 0x0192: 24 ledges (the pits' air cells too), 23 closed; 01C4 no longer opens into 01C3 or 01C5.
 internal static class LedgeTests
 {
     public static void Register(Runner r)
     {
         r.Add("ledges: a ledge with stairs round is found (the stairs aren't one) and closed; the way goes by the stairs", LedgeWithStairs);
         r.Add("ledges: a ledge that is the only way on stays open", LedgeOnlyWay);
-        r.Add("ledges: Thread 0x0192 on the real dats: 12 ledges closed, every cell reached, the explore never steps over one (if the dats are here)", Real0192);
+        r.Add("ledges: a bridge's floor 0.7 m past an opening into air over a pit: a ledge, judged past the lip (12-05)", BridgeLip);
+        r.Add("ledges: a tube's floor 2.8 m past its opening, the far floor on at its height: no ledge (12-05, Tiny Hive)", TubeFloorRunsOn);
+        r.Add("ledges: Thread 0x0192 on the real dats: 24 ledges (the pits' air cells too), 23 closed, every cell reached, the explore never steps over one (if the dats are here)", Real0192);
     }
 
     private sealed class Dungeon
@@ -39,8 +47,27 @@ internal static class LedgeTests
         {
             uint id = _next++;
             Graph[id] = new DungeonNavNode { CellId = id, EW = DungeonGeometry.WorldToNav((x0 + x1) / 2), NS = DungeonGeometry.WorldToNav((y0 + y1) / 2), Z = (float)z };
-            Floors.Add((id, new[] { new V3((float)x0, (float)y0, (float)z), new V3((float)x1, (float)y0, (float)z), new V3((float)x1, (float)y1, (float)z), new V3((float)x0, (float)y1, (float)z) }));
+            AddFloor(id, x0, y0, x1, y1, z);
             return id;
+        }
+
+        // A cell with no floor of its own (the air over a pit).
+        public uint Air(double x0, double y0, double x1, double y1, double z = 0)
+        {
+            uint id = _next++;
+            Graph[id] = new DungeonNavNode { CellId = id, EW = DungeonGeometry.WorldToNav((x0 + x1) / 2), NS = DungeonGeometry.WorldToNav((y0 + y1) / 2), Z = (float)z };
+            return id;
+        }
+
+        // A floor polygon of the cell's over (x0,y0)-(x1,y1), outside its box or not.
+        public void AddFloor(uint id, double x0, double y0, double x1, double y1, double z)
+            => Floors.Add((id, new[] { new V3((float)x0, (float)y0, (float)z), new V3((float)x1, (float)y0, (float)z), new V3((float)x1, (float)y1, (float)z), new V3((float)x0, (float)y1, (float)z) }));
+
+        // Cells stacked (a floor portal): a graph link only.
+        public void Stack(uint upper, uint lower)
+        {
+            Graph[upper].Neighbors.Add(lower);
+            Graph[lower].Neighbors.Add(upper);
         }
 
         // An opening from floor z up 3 m (the high side's floor for a ledge).
@@ -122,6 +149,36 @@ internal static class LedgeTests
         Check.True(d.Graph[high].Neighbors.Contains(low) && d.Graph[low].Neighbors.Contains(high), "still linked both ways");
     }
 
+    // Thread 0x0192's bridges (019201C4): floor 0 to x 10.7, an opening at x 10 into the pit's air, the pit's floor at -6.
+    private static void BridgeLip()
+    {
+        var d = new Dungeon();
+        uint bridge = d.Cell(0, 0, 10, 10, 0);
+        d.AddFloor(bridge, 10, 0, 10.7, 10, 0);   // the lip past the opening
+        uint air = d.Air(10, 0, 20, 10);
+        uint pit = d.Cell(10, 0, 20, 10, -6);
+        d.OpenX(bridge, air, 10, 3, 7, 0);
+        d.Stack(air, pit);
+        var ledges = DungeonPathfinder.FindLedges(d.Graph, d.Geo());
+        Check.True(ledges.Count == 1 && ledges[0].High == bridge && ledges[0].Low == air && Math.Abs(ledges[0].Step - 6) < 0.01,
+                   $"bridge -> air, 6 m: a ledge ({string.Join(", ", ledges.Select(l => $"{l.High:X8}>{l.Low:X8} {l.Step:F1}"))})");
+    }
+
+    // Tiny Hive's tubes (0289015x): the tube's floor runs 2.8 m past its opening at x 5, the far cell's own floor goes on from
+    // x 7.8 at the same height, and a level 24 m down under both.
+    private static void TubeFloorRunsOn()
+    {
+        var d = new Dungeon();
+        uint tube = d.Cell(0, 0, 5, 10, 0);
+        d.AddFloor(tube, 5, 0, 7.8, 10, 0);
+        uint far = d.Air(5, 0, 15, 10);
+        d.AddFloor(far, 7.8, 0, 15, 10, 0);
+        d.Cell(0, 0, 15, 10, -24);
+        d.OpenX(tube, far, 5, 3, 7, 0);
+        var ledges = DungeonPathfinder.FindLedges(d.Graph, d.Geo());
+        Check.Eq(ledges.Count, 0, "no ledge: the floor goes on at its height (" + string.Join(", ", ledges.Select(l => $"{l.High:X8}>{l.Low:X8} {l.Step:F1}")) + ")");
+    }
+
     private static void Real0192()
     {
         string acDir = DunRouteTests.AcDir;
@@ -138,8 +195,13 @@ internal static class LedgeTests
             Check.NotNull(geo, "geometry");
             Console.WriteLine("    " + DungeonPathfinder.LedgeNote);
             Check.True(DungeonPathfinder.LedgeNoteLandblock == lb && DungeonPathfinder.LedgeNote != null
-                       && DungeonPathfinder.LedgeNote.StartsWith("12 ledge(s)") && DungeonPathfinder.LedgeNote.Contains("12 closed"), "12 ledges, 12 closed");
+                       && DungeonPathfinder.LedgeNote.StartsWith("24 ledge(s)") && DungeonPathfinder.LedgeNote.Contains("23 closed"), "24 ledges, 23 closed");
             Check.False(graph[0x019201C4].Neighbors.Contains(0x019201C6), "019201C4 -> 019201C6 (the report's) closed");
+            Check.False(graph[0x019201C4].Neighbors.Contains(0x019201C3) || graph[0x019201C4].Neighbors.Contains(0x019201C5),
+                        "019201C4 -> the pit's air cells 01C3 and 01C5 closed (12-05: walked over in 4 m)");
+            var foot = DungeonPathfinder.FindPath(0x019201C4, 0x019201C6, graph);
+            Check.True(foot.Count > 6 && !foot.Contains(0x019201C3) && !foot.Contains(0x019201C5),
+                       $"01C4 to the pit floor 01C6 on foot goes round by the stairs ({foot.Count} cells)");
             Check.True(graph.Values.Sum(n => n.Neighbors.Count) < linksBefore, "links gone from the cached graph");
             Check.True(ReferenceEquals(graph, DungeonPathfinder.GetGraph(lb, loader.CellDat)), "the cached graph itself");
 
@@ -160,6 +222,7 @@ internal static class LedgeTests
                 (0x01920133, 0x01920135), (0x01920133, 0x01920136), (0x0192013B, 0x0192013D), (0x0192013B, 0x0192013E),
                 (0x01920143, 0x01920145), (0x01920143, 0x01920146), (0x019201C4, 0x019201C6), (0x019201C4, 0x019201C7),
                 (0x019201CA, 0x019201CC), (0x019201CA, 0x019201CD), (0x019201D0, 0x019201D2), (0x019201D0, 0x019201D3),
+                (0x019201C4, 0x019201C3), (0x019201C4, 0x019201C5),
             };
             var n0 = graph[start];
             var route = DungeonPathfinder.BuildExploreRoute(graph, start, null, geo, null, Array.Empty<PatrolPortal>(),

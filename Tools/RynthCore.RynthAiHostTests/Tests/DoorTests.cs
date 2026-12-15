@@ -17,7 +17,7 @@ namespace RynthCore.RynthAiHostTests.Tests;
 // server's walk to the door took up to 3.7 s), and a door still closed after a use was called
 // locked and sent to the lockpick cooldown although the server never said so. See the header of
 // DoorInteractionController.cs for the rules these check.
-internal static class DoorTests
+internal static partial class DoorTests
 {
     private const uint Player = 0x50000D01;
     private const uint Door = 0x701C9139;
@@ -39,6 +39,7 @@ internal static class DoorTests
         r.Add("door: the server says locked: carried keys go first, one at a time (a key that doesn't fit, 0x4B2, goes straight to the next), then the lockpick", LockedKeysThenLockpick);
         r.Add("door: the server says locked: a key that fits is followed by an open, no lockpick; a lockpick is never tried as a key", LockedKeyFits);
         r.Add("door: Auto-Unlock Doors off: no key and no lockpick on a locked door", LockedKeysNeedAutoUnlock);
+        r.Add("door: a quest run's dungeon walk: the quest's key first (any item of its name), carried keys with Auto-Unlock Doors off, no lockpick then", QuestWalkKeys);
         r.Add("door: nothing in portal space, nor just after it", NothingInPortalSpace);
         r.Add("door: a door that opens is released at once (no fixed waits)", OpensFast);
         r.Add("door: 'locked' from chat counts only as the server's line, not a player's", LockedChatLine);
@@ -46,6 +47,7 @@ internal static class DoorTests
         r.Add("door: Only Doors On My Path - on a route the door on the next leg goes, not a nearer one beside it", PathOnlyRoute);
         r.Add("door: Only Doors On My Path - not a door past the range along the path, nor one behind the route's direction", PathOnlyRange);
         r.Add("door: one created before its position was readable (just after a portal) is still found and opened", CreatedBeforePosition);
+        RegisterAttackThrough(r);   // DoorTests.AttackThrough.cs
     }
 
     /// <summary>
@@ -375,6 +377,35 @@ internal static class DoorTests
         LockedAnswer(b);
         Check.Eq(KeyUses(KeyA), 0, "no key");
         Check.Eq(Picks(), 0, "no lockpick");
+        Check.Eq(b.State, "Cooldown", "cooldown");
+    });
+
+    // A quest run's dungeon walk (RynthAiPlugin.QuestDungeon.cs, "dungeon to <cell> | <key>"): the quest's key goes on a
+    // locked door first, by name (here a gem, not a key), then the carried keys, with Auto-Unlock Doors off too;
+    // lockpicks still only with it on.
+    private static void QuestWalkKeys() => With(() =>
+    {
+        var b = new Bot(lockpick: true, beforeCreate: () =>
+        {
+            Carry(KeyA, "Rusty Key");
+            Carry(KeyC, "Gate Gem");
+            FakeHost.ItemTypes[KeyC] = 0x80;   // a gem (misc): only the quest names it as the door's key
+        });
+        b.S.AutoUnlockDoors = false;
+        b.Set("_questDungeonActive", true);
+        b.Get<System.Collections.Generic.List<string>>("_questDungeonKeys").Add("Gate Gem (Quest Item)");
+        b.Tick();
+        b.Run(300);
+        LockedAnswer(b);
+        Check.Eq(KeyUses(KeyC), 1, "the quest's key goes on the door first");
+        Check.Eq(KeyUses(KeyA), 0, "...before the carried key");
+        FakeHost.UseDone(0x4B2);   // KeyDoesntFitThisLock
+        b.Run(300);
+        Check.Eq(KeyUses(KeyA), 1, "didn't fit: the carried key next, Auto-Unlock Doors off or not");
+        Check.Eq(KeyUses(KeyC), 1, "the quest's key once");
+        FakeHost.UseDone(0x4B2);
+        b.Run(300);
+        Check.Eq(Picks(), 0, "no lockpick with Auto-Unlock Doors off");
         Check.Eq(b.State, "Cooldown", "cooldown");
     });
 

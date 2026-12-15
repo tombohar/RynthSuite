@@ -29,6 +29,12 @@ internal static class CreatureWeakness
         public List<(string Element, double Mult)> Order = new();
         /// <summary>"server data", "learned", "Olthoi type", …</summary>
         public string Source = "";
+        /// <summary>The numbers behind a learned ranking: kills or damage hits (0 = not learned).</summary>
+        public int Samples;
+        /// <summary>For a learned ranking: what was compared, in words ("" = not learned).</summary>
+        public string Note = "";
+        /// <summary>This character's own fighting put the first element there.</summary>
+        public bool IsLearned => Source.StartsWith("learned", StringComparison.Ordinal);
 
         /// <summary>"Bludgeon 1.0, Pierce 1.0, Fire 0.75" (first <paramref name="n"/>).</summary>
         public string Describe(int n = 3)
@@ -139,6 +145,30 @@ internal static class CreatureWeakness
             && (name.Length == 0 || row.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
             return row.Type > 0 ? row.Type : 0;
         return 0;
+    }
+
+    /// <summary>True when the server table has this monster (matched as <see cref="Rank"/> matches it).</summary>
+    public static bool HasTableRow(uint wcid, string? name)
+    {
+        EnsureLoaded();
+        name ??= "";
+        if (wcid == 0 && name.Length > 0 && ByName.TryGetValue(name, out uint byName)) wcid = byName;
+        return wcid != 0 && ByWcid.TryGetValue(wcid, out var row)
+            && (name.Length == 0 || row.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The ranking a finished element probe gives (real ratios to the best), followed by the
+    /// elements it didn't rank, in <paramref name="guess"/>'s order and with no multiplier.</summary>
+    public static Ranking FromProbe(ProbeResult probe, Ranking? guess)
+    {
+        var r = new Ranking { Source = $"learned by trying {probe.Order.Count} elements", Samples = probe.Samples };
+        r.Order.AddRange(probe.Order);
+        if (guess != null)
+            foreach (var (e, _) in guess.Order)
+                if (!r.Order.Exists(x => x.Element.Equals(e, StringComparison.OrdinalIgnoreCase)))
+                    r.Order.Add((e, double.NaN));
+        r.Note = $"learned by trying: {r.Describe(Math.Min(4, probe.Order.Count))} of the best's damage ({probe.Samples} hits at spell level {probe.SpellTier})";
+        return r;
     }
 
     /// <summary>Damage multiplier for one element from the server table or the type average; false when unknown.</summary>

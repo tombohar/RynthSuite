@@ -14,7 +14,7 @@ using RynthCore.RynthAiTests.Harness;
 
 namespace RynthCore.RynthAiHostTests.Tests;
 
-// The manual stance hold (2026-12-09): the player puts the character into a combat stance
+// The manual stance hold (Tom's request 12-09): the player puts the character into a combat stance
 // themselves, and Peace Mode When Idle leaves it there until the looter next goes to open a corpse
 // (then the peace before that open applies as usual). The player's Peace, a macro stop or start and a
 // reset (death, portal space, logout) end it too. RynthAi's own stance changes, their echoes, the

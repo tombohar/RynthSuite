@@ -47,6 +47,10 @@ public sealed class RynthOraclePlugin : RynthPluginBase
     private int _seenBookRevision = -1;
 
     private readonly ConcurrentQueue<string> _commands = new();
+    // RynthQuest's messages (the broker export; any thread), applied on the tick.
+    private readonly ConcurrentQueue<(string Action, string Value)> _remote = new();
+    private QuestRunProxy? _runs;
+    private int _seenRunRevision = -1;
     private long _questReadAtMs = -1;
     private long _loginMs;
     private long _nextCharacterReadMs;
@@ -81,6 +85,13 @@ public sealed class RynthOraclePlugin : RynthPluginBase
         _c.Send = cmd => _c.InWorld && Host.InvokeChatParser(cmd);
         _c.RunCommand = cmd => _c.InWorld && Host.InvokeChatParser(cmd);
         _c.SendNav = line => Host.HasSendPluginCommand && Host.SendPluginCommand("RynthNav", "rnav", line);
+        // The Guide tab's quest runs: the RynthQuest plugin runs them (2026-12-02).
+        _runs = new QuestRunProxy(_c, (action, value) => Host.HasSendPluginCommand && Host.SendPluginCommand(QuestRunApi.QuestPlugin, action, value))
+        {
+            Society = SocietyNow,
+            Find = title => _mainView?.GuideSources().Find(title),
+        };
+        _c.GuideRunner = _runs;
         _ui.Log = msg => Host.Log(msg);
 
         _mainView = new OracleView(_c);
@@ -169,6 +180,40 @@ public sealed class RynthOraclePlugin : RynthPluginBase
         _c.Timers.Reset();
         ResetRereads();
         if (_timers != null) { _timers.Visible = _c.Settings.QuestTimersOpen; _timers.NeedsPass = true; }
+        // A run RynthQuest already has (RynthOracle reloaded): it answers with "questrun".
+        _runs?.AskState();
+    }
+
+    /// <summary>The player's society for a quest run ("" none).</summary>
+    private string SocietyNow()
+    {
+        CharacterSnapshot c = _c.Character;
+        var s = new SocietyStanding(
+            c.Int(Host, CharacterSnapshot.IntSocietyCelhan),
+            c.Int(Host, CharacterSnapshot.IntSocietyEldweb),
+            c.Int(Host, CharacterSnapshot.IntSocietyRadblo));
+        return s.IsMember ? s.SocietyName : "";
+    }
+
+    /// <summary>A broker message (RynthPluginApplyRemoteCommand). Any thread; applied on the tick.</summary>
+    internal void EnqueueRemote(string action, string value)
+    {
+        if (action is QuestRunApi.ActionQuestRun or QuestRunApi.ActionGuide) _remote.Enqueue((action, value));
+    }
+
+    private void ApplyRemote(string action, string value)
+    {
+        switch (action)
+        {
+            case QuestRunApi.ActionQuestRun:
+                _runs?.OnState(value);
+                break;
+            case QuestRunApi.ActionGuide:
+                // RynthQuest's window: the Guide tab, on the run's quest when it names one.
+                _mainView?.ShowGuide(GuideList.All, value.Length > 0 ? "w:" + value : null);
+                if (_main != null) { _main.Visible = true; _main.NeedsPass = true; }
+                break;
+        }
     }
 
     private void ResetRereads()
@@ -183,6 +228,7 @@ public sealed class RynthOraclePlugin : RynthPluginBase
     {
         _c.InWorld = false;
         _questReadAtMs = -1;
+        _runs?.Reset();
         // Closed for character select (the saved "left open" choice is kept for the next login).
         if (_main != null) { _main.Visible = false; _main.NeedsPass = true; }
         if (_void != null) { _void.Visible = false; _void.NeedsPass = true; }
@@ -581,6 +627,16 @@ public sealed class RynthOraclePlugin : RynthPluginBase
         _c.UtcNow = DateTime.UtcNow;
 
         while (_commands.TryDequeue(out string? cmd)) RunCommand(cmd);
+        while (_remote.TryDequeue(out var m)) ApplyRemote(m.Action, m.Value);
+        if (_runs != null)
+        {
+            _runs.Tick();
+            if (_runs.Revision != _seenRunRevision)
+            {
+                _seenRunRevision = _runs.Revision;
+                if (_main != null) _main.NeedsPass = true;
+            }
+        }
         _c.Reply?.Flush();
 
         _ui.Poll(Host);

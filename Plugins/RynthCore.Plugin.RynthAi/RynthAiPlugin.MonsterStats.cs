@@ -56,6 +56,12 @@ public sealed partial class RynthAiPlugin
     private static readonly TimeSpan MonsterStatsSaveInterval = TimeSpan.FromSeconds(30);
 
     private readonly MonsterCombatStats _monsterStats = new();
+    // Every monster together, melee and missile apart, for scripts (ramonsterstats[]; MonsterStats/CombatTotals.cs).
+    private readonly CombatTotals _combatTotals = new(DateTime.UtcNow.Ticks);
+    // Whether a monster wields a bow, crossbow, atlatl or thrown weapon (AttackerIsMissile), by id, looked at most every 30 s.
+    private readonly Dictionary<int, (bool Launcher, long AtMs)> _launcherByMonster = new();
+    /// <summary>Its attack from further than this (metres) is a missile one, whatever it wields: a melee blow lands closer.</summary>
+    internal const double MeleeReachMeters = 4.5;
     private volatile MonsterStatsView _monsterStatsView = MonsterStatsView.Empty;   // tick writes, render reads
     private int _monsterStatsViewVersion = -1;
     private string _monsterStatsViewFocus = string.Empty;
@@ -100,6 +106,12 @@ public sealed partial class RynthAiPlugin
     /// <summary>The counters (tests, and RynthAi's own readers).</summary>
     internal MonsterCombatStats MonsterStatsForTests => _monsterStats;
 
+    /// <summary>The totals (tests).</summary>
+    internal CombatTotals CombatTotalsForTests => _combatTotals;
+
+    /// <summary>ramonsterstats[] (CombatTotals.ToJson). Pump thread.</summary>
+    internal string MonsterTotalsJson() => _combatTotals.ToJson();
+
     /// <summary>The engine's Damage panel shows the numbers under each monster (GetUiHookFlags bit 8). Any thread.</summary>
     internal bool EngineDrawsMonsterStats => Host.HasUiHooks && ((uint)Host.GetUiHookFlags() & DamageRowStatsFlag) != 0;
 
@@ -112,6 +124,45 @@ public sealed partial class RynthAiPlugin
         if (!CombatEvents.TryParse(eventType, body, out PhysicalEvent kind, out string name, out int damage)) return;
         if (!CountsAsMonster(name, mayBeItem: false)) return;
         _monsterStats.OnPhysical(kind, name, damage, DateTime.UtcNow);
+        // Yours by your combat mode; theirs by the monster (what it wields, how far off it is).
+        bool missile = kind is PhysicalEvent.YouHit or PhysicalEvent.ItEvaded
+            ? _currentCombatMode == CombatMode.Missile
+            : AttackerIsMissile(name);
+        _combatTotals.OnPhysical(kind, missile, damage);
+    }
+
+    /// <summary>
+    /// Was the attack of the monster called <paramref name="name"/> a missile one? The nearest creature of that name:
+    /// it wields a missile weapon (bow, crossbow, atlatl, thrown weapon), or it is further off than a melee blow
+    /// reaches (<see cref="MeleeReachMeters"/>). None of that name around: melee. The combat events name the monster,
+    /// not its id or its attack.
+    /// </summary>
+    private bool AttackerIsMissile(string name)
+    {
+        if (_objectCache == null || _playerId == 0) return false;
+        WorldObject? best = null;
+        double bestD = double.MaxValue;
+        foreach (WorldObject wo in _objectCache.GetLandscape())
+        {
+            if (!string.Equals(wo.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            double d = _objectCache.Distance(unchecked((int)_playerId), wo.Id);
+            if (d < bestD) { bestD = d; best = wo; }
+        }
+        if (best == null) return false;
+        if (WieldsMissileWeapon(best.Id)) return true;
+        return bestD < double.MaxValue && bestD > MeleeReachMeters;
+    }
+
+    private bool WieldsMissileWeapon(int monsterId)
+    {
+        long now = Environment.TickCount64;
+        if (_launcherByMonster.TryGetValue(monsterId, out var seen) && now - seen.AtMs < 30_000) return seen.Launcher;
+        bool launcher = false;
+        foreach (WorldObject o in _objectCache!.AllKnownObjects())
+            if (o.ObjectClass == AcObjectClass.MissileWeapon && o.Wielder == monsterId) { launcher = true; break; }
+        if (_launcherByMonster.Count > 256) _launcherByMonster.Clear();
+        _launcherByMonster[monsterId] = (launcher, now);
+        return launcher;
     }
 
     /// <summary>A chat line: one of the spell lines (CombatLines) about a monster, unless a player wrote it.</summary>
@@ -121,6 +172,7 @@ public sealed partial class RynthAiPlugin
         if (!CombatLines.TryParse(text, out CombatLine line)) return;
         if (!CountsAsMonster(line.Name, line.MayBeItem)) return;
         _monsterStats.OnSpell(line, DateTime.UtcNow);
+        _combatTotals.OnSpell(line);
     }
 
     /// <summary>The kill notice: a kill, and the killing blow by the combat mode it was struck in.</summary>
@@ -138,6 +190,7 @@ public sealed partial class RynthAiPlugin
         string? credited = _monsterStats.OnKill(notice, blow, now, CreatureNameIn);
         if (credited != null)
         {
+            _combatTotals.OnKill(blow, _currentCombatMode == CombatMode.Missile);
             ApplyKillXp(_killXp.OnKill(credited, now), now);
             _corpseTimer.OnKill(credited, CorpseNowMs);   // its corpse comes after the death animation (RynthAiPlugin.DeathWait.cs)
         }
@@ -281,6 +334,7 @@ public sealed partial class RynthAiPlugin
         int n = _monsterStats.Count;
         _monsterStats.Reset();
         DateTime now = DateTime.UtcNow;
+        _combatTotals.Reset(now.Ticks);
         _monsterStatsSinceUtc = now;
         // Saved at once, so a reload right after a reset can't bring the old numbers back.
         if (_monsterStatsStarted) SaveMonsterStats(now);
@@ -435,6 +489,7 @@ public sealed partial class RynthAiPlugin
     {
         if (_monsterStatsStarted) DeleteMonsterStatsSave();
         _monsterStats.Reset();
+        _combatTotals.Reset(DateTime.UtcNow.Ticks);
         _killXp.Reset();   // the next character's XP is a new starting point
         _corpseTimer.Reset();
         EndDeathWait("logged out");

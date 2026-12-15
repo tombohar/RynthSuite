@@ -531,7 +531,7 @@ internal sealed class AutoTradeManager
             _sessionItems.Add(unchecked((uint)wo.Id));
         }
 
-        Tool($"trading with {_traderName} using {Path.GetFileName(profilePath)} ({_profile.Rules.Count} rules){(_settings.AutoTradeTestMode ? " [test mode]" : string.Empty)}");
+        Step($"trading with {_traderName} using {Path.GetFileName(profilePath)} ({_profile.Rules.Count} rules){(_settings.AutoTradeTestMode ? " [test mode]" : string.Empty)}");
         BuildIdQueue();
         _phase = Phase.Identifying;
     }
@@ -586,7 +586,7 @@ internal sealed class AutoTradeManager
             _idQueue.Add(id);
         }
         if (_idQueue.Count > 0)
-            Tool($"identifying {_idQueue.Count} item(s)...");
+            Step($"identifying {_idQueue.Count} item(s)...");
     }
 
     private void TickIdentify(long now)
@@ -744,7 +744,7 @@ internal sealed class AutoTradeManager
         _pending.Add(itemId);
         _pendingNames[itemId] = name;
         _bailAt = Now();
-        Tool($"adding {name} ({ruleName})");
+        Step($"adding {name} ({ruleName})");
     }
 
     // ── Split (UB TrySplitItem) ──
@@ -993,6 +993,14 @@ internal sealed class AutoTradeManager
         return _host.HasGetObjectBoolProperty && _host.TryGetObjectBoolProperty(id, 91 /* Retained */, out bool ret) && ret;
     }
 
+    /// <summary>A rule weapon that is gone: whatever carries its name may be used for it.</summary>
+    private void KeepStandIns(NamedWeapon weapon, HashSet<int> ids)
+    {
+        if (!weapon.Saved || RuleWeaponNames.Carried(_cache, weapon.Id)) return;
+        foreach (var wo in _cache.GetInventory())
+            if (RuleWeaponNames.IsNamed(_host, wo, weapon.Name!)) ids.Add(wo.Id);
+    }
+
     /// <summary>Items RynthAi uses: the Weapons and Consumables lists and every monster rule's weapons.</summary>
     private HashSet<int> ReadKeepIds()
     {
@@ -1005,6 +1013,10 @@ internal sealed class AutoTradeManager
             {
                 if (m.WeaponId != 0) ids.Add(m.WeaponId);
                 if (m.OffhandId != 0) ids.Add(m.OffhandId);
+                if (m.WeaponPick is int pickedWeapon and not 0) ids.Add(pickedWeapon);
+                if (m.OffhandPick is int picked and not 0) ids.Add(picked);
+                KeepStandIns(NamedWeapon.Of(m), ids);
+                KeepStandIns(NamedWeapon.PickOf(m), ids);
             }
         }
         catch { }
@@ -1191,6 +1203,8 @@ internal sealed class AutoTradeManager
 
     private void Chat(string msg) => _host.WriteToChat($"[RynthAi] {msg}", 1);
     private void Tool(string msg) => _host.WriteToChat($"[RynthAi] AutoTrade: {msg}", 1);
+    // A progress note (Settings > General > Chat Messages).
+    private void Step(string msg) => RoutineChat.Write(_host, _settings.ChatStatus, $"[RynthAi] AutoTrade: {msg}", 1);
     private void Error(string msg) => _host.WriteToChat($"[RynthAi] AutoTrade: {msg}", 2);
 
     /// <summary>

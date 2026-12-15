@@ -11,6 +11,8 @@ using System.Threading;
 using RynthCore.Engine.UI.Sections;
 using RynthCore.Plugin.RynthAi;
 using RynthCore.Plugin.RynthAi.Huds;
+using RynthCore.Plugin.RynthAi.LegacyUi;
+using RynthCore.Plugin.RynthAi.Meta;
 using RynthCore.Plugin.RynthAi.MonsterStats;
 using RynthCore.Plugin.Shared;
 using RynthCore.PluginCore;
@@ -42,6 +44,7 @@ internal static class MonsterStatsTests
         r.Add("monster stats: two monsters are kept apart; one name in any case is one monster; found by part of a name", TwoMonstersApart);
         r.Add("monster stats: the save round-trips and is restored only for the same process, character and a recent save", SaveRestoreRules);
         r.Add("monster stats: the plugin counts typed events and spell lines, not a player's chat or an item's spell", PluginWiring);
+        r.Add("monster stats: the totals for scripts keep melee and missile apart (your combat mode; its weapon or distance) and start over with a new gen", Totals);
         r.Add("monster stats: login to logout - Reset XP leaves them, a hot reload carries them on, the resets and logout clear them", Lifetime);
         r.Add("monster stats: each Damage panel row carries its monster's numbers as \"mstats\" (the engine's field names)", DamageRowsCarryStats);
         r.Add("monster stats: an engine that draws them in the Damage panel gets no window or button; an older one gets both", EngineFlag);
@@ -719,9 +722,10 @@ internal static class MonsterStatsTests
         public readonly RynthAiPlugin P = new();
         public readonly RynthCoreHost Host;
 
-        public Rig(string saveDir, uint? uiFlags = null)
+        public Rig(string saveDir, uint? uiFlags = null, Action? beforeHost = null)
         {
             FakeHost.Reset();
+            beforeHost?.Invoke();
             PanelCalls.Clear();
             if (uiFlags is uint flags) FakeHost.ConfigureApi = (ref RynthCoreApiNative api) => PluginWindowsEngine(ref api, flags);
             FakeHost.Names[Player] = "Tester";
@@ -854,6 +858,73 @@ internal static class MonsterStatsTests
         rig.Chat("Drudge Skulker resists your spell");
         d = rig.Stats.Get("Drudge Skulker")!;
         Check.Eq((d.Hits, d.Resisted), (2, 1), "nothing counts out of the world");
+        try { Directory.Delete(dir, true); } catch { }
+    }
+
+    // 2026-11-25 (Tom: "Average melee evade/magic resist/missile evade for both the player and monsters per run"):
+    // ramonsterstats[] for the Threads script, every monster together, melee and missile apart.
+    private static void Totals()
+    {
+        string dir = TempDir("ms-totals");
+        // A wielded item before the host is made, so the fake answers who wields what (the bow below).
+        var rig = new Rig(dir, beforeHost: () => FakeHost.Wielders[0x80000FFE] = 0x50000FFE);
+        CombatTotals t = rig.P.CombatTotalsForTests;
+        long gen0 = t.Gen;
+        rig.Set("_currentCombatMode", CombatMode.Melee);
+        rig.P.NoteCombatEvent(CombatEvents.AttackerNotification, AttackerBody("Drudge Skulker", 30));
+        rig.P.NoteCombatEvent(CombatEvents.EvasionAttackerNotification, NameBody("Drudge Skulker"));
+        rig.Set("_currentCombatMode", CombatMode.Missile);
+        rig.P.NoteCombatEvent(CombatEvents.AttackerNotification, AttackerBody("Drudge Skulker", 12));
+        rig.P.NoteCombatEvent(CombatEvents.EvasionAttackerNotification, NameBody("Drudge Skulker"));
+        Check.Eq((t.MeleeHits, t.MeleeEvaded, t.MissileHits, t.MissileEvaded, t.DamageDealt), (1, 1, 1, 1, 42L),
+            "your attacks: melee or missile by your combat mode");
+
+        // Theirs: the Drudge 3 m off with nothing in its hands swings; the Mosswart 5 m off shoots.
+        rig.P.NoteCombatEvent(CombatEvents.DefenderNotification, DefenderBody("Drudge Skulker", 8));
+        rig.P.NoteCombatEvent(CombatEvents.EvasionDefenderNotification, NameBody("Drudge Skulker"));
+        rig.P.NoteCombatEvent(CombatEvents.DefenderNotification, DefenderBody("Mosswart Worshipper", 5));
+        rig.P.NoteCombatEvent(CombatEvents.EvasionDefenderNotification, NameBody("Mosswart Worshipper"));
+        Check.Eq((t.MeleeHitsTaken, t.MeleeYouEvaded, t.MissileHitsTaken, t.MissileYouEvaded, t.DamageTaken), (1, 1, 1, 1, 13L),
+            "their attacks: within melee reach melee, further off missile");
+
+        // A bow in the Drudge's hands: its attacks are missile ones, close or not.
+        const uint Bow = 0x80000F01;
+        FakeHost.Names[Bow] = "Yumi";
+        FakeHost.ItemTypes[Bow] = 0x100;   // a missile weapon
+        FakeHost.Wielders[Bow] = Drudge;
+        var cache = (WorldObjectCache)rig.Get("_objectCache")!;
+        _ = cache[unchecked((int)Bow)];
+        ((System.Collections.IDictionary)rig.Get("_launcherByMonster")!).Clear();
+        rig.P.NoteCombatEvent(CombatEvents.EvasionDefenderNotification, NameBody("Drudge Skulker"));
+        Check.Eq((t.MeleeYouEvaded, t.MissileYouEvaded), (1, 2), "a monster wielding a bow shoots, even 3 m off");
+
+        rig.Chat("Drudge Skulker resists your spell");
+        rig.Chat("You resist the spell cast by Drudge Skulker");
+        rig.Chat("Mosswart Worshipper cast Weakening Curse VII on you");
+        Check.Eq((t.SpellsResisted, t.SpellsYouResisted, t.SpellsTaken), (1, 1, 1), "the spell lines, both ways");
+
+        rig.Set("_currentCombatMode", CombatMode.Melee);
+        rig.Call("NoteMonsterStatsKill", "You killed Drudge Skulker!");
+        Check.Eq((t.Kills, t.MeleeHits), (1, 2), "a melee kill: its killing blow is a melee hit");
+
+        rig.P.NoteCombatEvent(CombatEvents.EvasionDefenderNotification, NameBody("Some Fellow"));
+        rig.Chat("You resist the spell cast by Some Fellow");
+        Check.Eq((t.MeleeYouEvaded, t.MissileYouEvaded, t.SpellsYouResisted), (1, 2, 1), "a player's attacks and spells don't count");
+
+        using (var doc = JsonDocument.Parse(rig.P.MonsterTotalsJson()))
+        {
+            JsonElement you = doc.RootElement.GetProperty("you"), them = doc.RootElement.GetProperty("them");
+            Check.Eq((you.GetProperty("meleeHits").GetInt32(), you.GetProperty("missileEvaded").GetInt32(), you.GetProperty("kills").GetInt32(),
+                      them.GetProperty("missileEvaded").GetInt32(), them.GetProperty("spellsResisted").GetInt32(), doc.RootElement.GetProperty("gen").GetInt64()),
+                     (2, 1, 1, 2, 1, gen0), "ramonsterstats[] carries them");
+        }
+        var m = new MetaManager(new LegacyUiSettings(), rig.Host, new PlayerVitalsCache());
+        Check.Eq(m.Expressions.Evaluate("ramonsterstats[]"), "{}", "not wired: {}");
+        m.SetMonsterTotals(rig.P.MonsterTotalsJson);
+        Check.Eq(m.Expressions.Evaluate("ramonsterstats[]"), rig.P.MonsterTotalsJson(), "the expression answers the plugin's totals");
+
+        rig.Call("ResetMonsterStats", "test");
+        Check.True(t.Gen != gen0 && t.MeleeHits == 0 && t.MissileYouEvaded == 0 && t.Kills == 0, "a reset starts them over with a new gen");
         try { Directory.Delete(dir, true); } catch { }
     }
 

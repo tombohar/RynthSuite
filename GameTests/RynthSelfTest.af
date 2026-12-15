@@ -2,7 +2,8 @@
 ~~ start the macro (/ra start); scripts\Run-GameTest.ps1 in RynthCore does both and reads the results.
 ~~ Each check saves rt_<check> = PASS / FAIL / SKIP and rt_<check>_why in this character's
 ~~ RynthAi\pvars\<name>.txt, and says it in chat. rt_status is RUNNING, then DONE.
-~~ It turns Combat, Buffing, Looting and Nav on and off as it goes and puts them back at the end.
+~~ It turns Combat, Buffing, Looting and Nav on and off as it goes and puts them back at the end,
+~~ and the same for the chat lines it reads (loot pickups, loot details, progress notes).
 ~~ Missile crafting is tested only with arrowhead and shaft bundles in the pack and no melee weapon
 ~~ or wand in hand. To test MAKING ammo, carry no finished ammo (only what is wielded, which the
 ~~ test takes off): with loose ammo in the pack RynthAi just puts that back on.
@@ -14,10 +15,16 @@ STATE: {Default} ~~ {
 					GetOpt {EnableBuffing} {rt_o_buff}
 					GetOpt {EnableLooting} {rt_o_loot}
 					GetOpt {EnableNav} {rt_o_nav}
+					GetOpt {ChatLootPickups} {rt_o_chatpick}
+					GetOpt {ChatLootDetails} {rt_o_chatwhy}
+					GetOpt {ChatStatus} {rt_o_chatnote}
 					SetOpt {EnableCombat} {False}
 					SetOpt {EnableBuffing} {False}
 					SetOpt {EnableLooting} {False}
 					SetOpt {EnableNav} {False}
+					SetOpt {ChatLootPickups} {True}
+					SetOpt {ChatLootDetails} {True}
+					SetOpt {ChatStatus} {True}
 					DoExpr {setpvar[rt_status,`RUNNING`]}
 					DoExpr {setpvar[rt_started,getunixtime[]]}
 					DoExpr {setpvar[rt_buff,`PENDING`]}
@@ -241,6 +248,9 @@ STATE: {Done} ~~ {
 					SetOpt {EnableBuffing} {getvar[rt_o_buff]}
 					SetOpt {EnableLooting} {getvar[rt_o_loot]}
 					SetOpt {EnableNav} {getvar[rt_o_nav]}
+					SetOpt {ChatLootPickups} {getvar[rt_o_chatpick]}
+					SetOpt {ChatLootDetails} {getvar[rt_o_chatwhy]}
+					SetOpt {ChatStatus} {getvar[rt_o_chatnote]}
 					DoExpr {setpvar[rt_finished,getunixtime[]]}
 					DoExpr {setpvar[rt_status,`DONE`]}
 					DoExpr {echo[`[RynthTest] done: buffing `+getpvar[rt_buff]+`; fight `+getpvar[rt_fight]+`; looting `+getpvar[rt_loot]+`; missile crafting `+getpvar[rt_craft],1]}

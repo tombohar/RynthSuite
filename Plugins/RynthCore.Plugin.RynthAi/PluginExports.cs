@@ -184,6 +184,12 @@ public static unsafe class PluginExports
                 int drawn = plugin.RenderCommandButtons(popped, out want);
                 if (drawn != 1) return drawn;
             }
+            else if (name.SequenceEqual("window:autocontent"u8))
+            {
+                // The Auto Content window (RynthAiPlugin.AutoContent.cs): 1 drawn, 0 not ready, -2 failed.
+                int drawn = plugin.RenderAutoContent(popped, out want);
+                if (drawn != 1) return drawn;
+            }
             else if (name.SequenceEqual("window:monsterstats"u8))
             {
                 // The Monster Stats window (RynthAiPlugin.MonsterStats.cs): 1 drawn, 0 not ready, -2 failed.
@@ -200,12 +206,6 @@ public static unsafe class PluginExports
             {
                 // The Trade Shop window (RynthAiPlugin.TradeShop.cs): 1 drawn, 0 not ready, -2 failed.
                 int drawn = plugin.RenderTradeShop(popped, out want);
-                if (drawn != 1) return drawn;
-            }
-            else if (name.SequenceEqual("window:featuresearch"u8))
-            {
-                // The Find a Feature window (RynthAiPlugin.FeatureSearch.cs): 1 drawn, 0 not ready, -2 failed.
-                int drawn = plugin.RenderFeatureSearch(popped, out want);
                 if (drawn != 1) return drawn;
             }
             else if (name.SequenceEqual("window:meta"u8))
@@ -314,8 +314,8 @@ public static unsafe class PluginExports
     public static void OnEnchantmentRemoved(uint enchantmentId) => Runtime.OnEnchantmentRemoved(enchantmentId);
 
     // API v78 server messages: only what RynthAiPlugin asked for (SetServerMessageInterest in
-    // Initialize: the transient-text game event, for "The door is locked!", and the four combat
-    // events, for the Monster Stats). `data` lives only during the call; the parsers copy out what
+    // Initialize: the transient-text game event, for "The door is locked!", the four combat
+    // events, for the Monster Stats, and the fellowship events, for Heal Others). `data` lives only during the call; the parsers copy out what
     // they keep (the text, the monster's name).
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginOnServerMessage", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void OnServerMessage(uint opcode, byte* data, int length)
@@ -329,6 +329,8 @@ public static unsafe class PluginExports
                 Runtime.Plugin?.NoteDoorServerText(text.Text);
             else if (MonsterStats.CombatEvents.IsCombatEvent(msg.EventType))
                 Runtime.Plugin?.NoteCombatEvent(msg.EventType, msg.EventBody);
+            else if (RynthAiPlugin.IsFellowshipEvent(msg.EventType))
+                Runtime.Plugin?.NoteFellowshipEvent(msg.EventType, msg.EventBody);   // Heal Others
         }
         catch { }
     }
@@ -548,6 +550,29 @@ public static unsafe class PluginExports
         }
     }
 
+    private static IntPtr _monsterDecisionJsonPtr = IntPtr.Zero;
+
+    // What combat will do to one monster, and why (resolver-contract: wcid + name; combat's current target
+    // when it is of that kind or name). Made on the tick: {"wcid":N,"pending":true} until then, so ask again.
+    [UnmanagedCallersOnly(EntryPoint = "RynthPluginGetMonsterDecisionJson", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static IntPtr GetMonsterDecisionJson(uint wcid, IntPtr ansiName)
+    {
+        try
+        {
+            string name = ansiName == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(ansiName) ?? "";
+            string json = Runtime.Plugin?.AskMonsterDecision(wcid, name) ?? "{}";
+            IntPtr newPtr = Marshal.StringToHGlobalAnsi(json);
+            IntPtr oldPtr = Interlocked.Exchange(ref _monsterDecisionJsonPtr, newPtr);
+            if (oldPtr != IntPtr.Zero)
+                Marshal.FreeHGlobal(oldPtr);
+            return newPtr;
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
+    }
+
     // Structured per-monster rows for the interactive Damage panel (UTF-8/ANSI JSON).
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginGetMonsterDamageJson", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static IntPtr GetMonsterDamageJson()
@@ -598,6 +623,14 @@ public static unsafe class PluginExports
     public static void SetDamageViewTier(int tier)
     {
         try { Runtime.Plugin?.SetDamageViewTier(tier); } catch { }
+    }
+
+    // The Damage panel's expanded rows (2026-12-11): a JSON array of row names; the damage JSON then
+    // carries "wuse" (weapons used: hits, misses, sec/kill) on those rows only. "[]" = none.
+    [UnmanagedCallersOnly(EntryPoint = "RynthPluginSetDamageWeaponUseRows", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void SetDamageWeaponUseRows(IntPtr namesJson)
+    {
+        try { Runtime.Plugin?.SetDamageWeaponUseRows(namesJson == IntPtr.Zero ? null : Marshal.PtrToStringAnsi(namesJson)); } catch { }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginSetMonsterHp", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -989,6 +1022,21 @@ public static unsafe class PluginExports
         return newPtr;
     }
 
+    private static IntPtr _mobLocationsPathPtr = IntPtr.Zero;
+
+    /// <summary>
+    /// RynthCore's World Map (Show > Mobs) and Atlas (type Mob), 2026-12-11: the full path of this
+    /// server's monster location file (CreatureData\&lt;server&gt;\mob_locations.json), UTF-8; "" while the
+    /// server isn't known (before login, after logout). The engine reads that one file, off its render
+    /// thread, when it changes. Frees the previous buffer on the next call (the UI data hub is the caller).
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "RynthPluginGetMobLocationsPath", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static IntPtr GetMobLocationsPath()
+    {
+        try { return Utf8Swap(ref _mobLocationsPathPtr, Runtime.Plugin?.MobLocationsPathForEngine() ?? string.Empty); }
+        catch { return IntPtr.Zero; }
+    }
+
     private static IntPtr _sectionsPtr = IntPtr.Zero;
     private static string? _sectionsJson;
 
@@ -1017,7 +1065,7 @@ public static unsafe class PluginExports
     public static int LootEditRevision()
     {
         try { return Runtime.Plugin?.LootEditor.Revision() ?? 0; }
-        catch (Exception ex) { LootEditFailed(ex); return 0; }
+        catch { return 0; }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginGetLootEditJson", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -1028,7 +1076,7 @@ public static unsafe class PluginExports
             string? json = Runtime.Plugin?.LootEditor.StateJson();
             return json == null ? IntPtr.Zero : Utf8Swap(ref _lootStatePtr, json);
         }
-        catch (Exception ex) { LootEditFailed(ex); return IntPtr.Zero; }
+        catch { return IntPtr.Zero; }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginGetLootEditRuleJson", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -1039,7 +1087,7 @@ public static unsafe class PluginExports
             string? json = Runtime.Plugin?.LootEditor.RuleJson(index);
             return json == null ? IntPtr.Zero : Utf8Swap(ref _lootRulePtr, json);
         }
-        catch (Exception ex) { LootEditFailed(ex); return IntPtr.Zero; }
+        catch { return IntPtr.Zero; }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginGetLootEditVocabJson", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -1050,7 +1098,7 @@ public static unsafe class PluginExports
             string? json = Runtime.Plugin?.LootEditor.VocabJson();
             return json == null ? IntPtr.Zero : Utf8Swap(ref _lootVocabPtr, json);
         }
-        catch (Exception ex) { LootEditFailed(ex); return IntPtr.Zero; }
+        catch { return IntPtr.Zero; }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginSendLootEditCommand", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -1063,13 +1111,7 @@ public static unsafe class PluginExports
             if (string.IsNullOrEmpty(json)) return;
             Runtime.Plugin?.LootEditor.Command(json);
         }
-        catch (Exception ex) { LootEditFailed(ex); }
-    }
-
-    /// <summary>A Loot Editor call threw: RynthAi says why (an older core's loot library, R-20261124-085015-5215).</summary>
-    private static void LootEditFailed(Exception ex)
-    {
-        try { Runtime.Plugin?.NoteLootEditorFailure(ex); } catch { }
+        catch { }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginAddSelectedWeapon", CallConvs = new[] { typeof(CallConvCdecl) })]

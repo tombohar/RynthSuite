@@ -57,10 +57,17 @@ public static class AttackPowerModes
     /// Default (the global settings). <paramref name="defaultRule"/> may be the same object.
     /// </summary>
     public static string Effective(MonsterRule? rule, MonsterRule? defaultRule)
+        => Effective(rule, defaultRule, out _);
+
+    /// <summary><see cref="Effective(MonsterRule?, MonsterRule?)"/>, saying which rule gave the mode
+    /// (<paramref name="from"/>; null = neither, the global settings).</summary>
+    public static string Effective(MonsterRule? rule, MonsterRule? defaultRule, out MonsterRule? from)
     {
         string own = Normalize(rule?.AttackPower);
-        if (own != Default) return own;
-        return Normalize(defaultRule?.AttackPower);
+        if (own != Default) { from = rule; return own; }
+        string fromDefault = Normalize(defaultRule?.AttackPower);
+        from = fromDefault != Default ? defaultRule : null;
+        return fromDefault;
     }
 
     /// <summary>

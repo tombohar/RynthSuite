@@ -293,7 +293,7 @@ internal static class LootRaresModeTests
         Check.True(Said("Loot rule: Helm -> [Salvage] (Salv) Gold"), "for LootSnob's (Salv) Gold");
         Check.True(Moved(Stone), "the mana stone is kept by the built-in stone rule");
         Check.True(Said("Loot rule: Mana Stone -> [Keep] ManaStone (Consumable, 1/5)"), "under its old label");
-        // 2026-11-29 (no rare may be left on a corpse): a rare is always kept, ahead of the profile.
+        // 2026-11-29 (Tom: "we can't leave one on a corpse"): a rare is always kept, ahead of the profile.
         Check.True(Moved(RareGem), "the rare gem: no LootSnob rule takes it, but a rare is always kept");
         Check.True(Moved(RareRing), "the rare ring (RareId) too");
         Check.True(Said("Loot rule: Pearl of Spirit Drinking -> [Keep] Rare (always kept)"), "under its own label");
@@ -365,7 +365,7 @@ internal static class LootRaresModeTests
         return opens;
     }
 
-    // 2026-11-29: no rare may be left on a corpse. The gem's move is never answered, so every open
+    // Tom, 2026-11-29: "we can't leave one on a corpse". The gem's move is never answered, so every open
     // ends with it still there.
     private static void RareLeftSetAside() => Clocked(() =>
     {

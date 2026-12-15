@@ -68,6 +68,21 @@ public sealed partial class RynthLuaPlugin
         }
     }
 
+    /// <summary>views.OpLevel: the engine's script windows op level (UiGetInfo); 0 when windows aren't available.</summary>
+    internal int UiOpLevel => UiAvailable ? _uiOpLevel : 0;
+
+    /// <summary>views.Motion: false when the player turned script window motion off (the engine then shows every animation at rest).</summary>
+    internal bool UiMotion
+    {
+        get
+        {
+            RefreshUiInfo(force: false);
+            return _uiMotion;
+        }
+    }
+
+    private bool _uiMotion = true;
+
     /// <summary>Refreshes views.Available, the limits and the query metrics from UiGetInfo (at most once a second unless forced).</summary>
     private void RefreshUiInfo(bool force)
     {
@@ -79,6 +94,7 @@ public sealed partial class RynthLuaPlugin
         _uiAvailable = got && (info.Flags & 1) != 0;
         // OpLevel was a reserved 0 before 2026-09-30: those engines replay the Phase 1 ops only.
         if (got) _uiOpLevel = Math.Max((int)info.OpLevel, 1);
+        if (got) _uiMotion = (info.Flags & HudFormat.InfoMotionOff) == 0;   // op level 5: engine.json "ScriptWindowMotion"
         if (info.MaxOpsPerWindow > 0) _maxOps = (int)Math.Min(info.MaxOpsPerWindow, 1500);
         if (info.MaxBytesPerWindow > 0) _maxBytes = (int)Math.Min(info.MaxBytesPerWindow, 64 * 1024);
         if (info.MaxBytesPerSubmit > 0) _maxSubmitBytes = (int)Math.Min(info.MaxBytesPerSubmit, (uint)HudFormat.DefaultMaxSubmitBytes);
@@ -407,6 +423,64 @@ public sealed partial class RynthLuaPlugin
                 }
                 case HudFormat.EvOpen when hud != null && p.Length >= 1:
                     hud.OpenStates[key] = p[0] != 0;
+                    // A popup opened from code is open now (or closed): its request has been acted on.
+                    if (hud.Popups.TryGetValue(key, out PopupRequests? pr))
+                    {
+                        pr.PendingOpen = false;
+                        if (p[0] == 0) pr.PendingClose = false;
+                    }
+                    hud.NoteUnapplied(seq);
+                    break;
+                case HudFormat.EvItem when hud != null && p.Length >= 1:
+                {
+                    // Op level 4: the hover is a state (kept until the engine says otherwise); clicks wait
+                    // for a pass to take them (IsItemClicked), as button clicks do.
+                    byte f = p[0];
+                    if ((f & HudFormat.ItemHovered) != 0) hud.ItemHover.Add(key);
+                    else hud.ItemHover.Remove(key);
+                    byte clicks = (byte)(f & ~HudFormat.ItemHovered);
+                    if (clicks != 0) hud.ItemClicks[key] = (byte)((hud.ItemClicks.TryGetValue(key, out byte had) ? had : 0) | clicks);
+                    hud.NoteUnapplied(seq);
+                    break;
+                }
+                case HudFormat.EvCanvas when hud != null && p.Length >= 10:
+                {
+                    // Op level 4: a click waits for a pass to take it (GetCanvasClick); a hover is a state.
+                    float x = BinaryPrimitives.ReadSingleLittleEndian(p), y = BinaryPrimitives.ReadSingleLittleEndian(p[4..]);
+                    if (!float.IsFinite(x) || !float.IsFinite(y)) break;
+                    byte button = p[8];
+                    if (button == HudFormat.CanvasHoverOnly)
+                    {
+                        if (p[9] != 0) hud.CanvasHover[key] = (x, y);
+                        else hud.CanvasHover.Remove(key);
+                    }
+                    else if (button <= 2)
+                    {
+                        if (!hud.CanvasClicks.TryGetValue(key, out var q)) hud.CanvasClicks[key] = q = new Queue<(float, float, int)>();
+                        if (q.Count < 8) q.Enqueue((x, y, button));
+                    }
+                    hud.NoteUnapplied(seq);
+                    break;
+                }
+                case HudFormat.EvDrop when hud != null && p.Length >= 19:
+                {
+                    // Op level 5: a drop waits for a pass to take it (AcceptDragDropPayload), as a click does.
+                    uint srcWindow = BinaryPrimitives.ReadUInt32LittleEndian(p), srcKey = BinaryPrimitives.ReadUInt32LittleEndian(p[4..]);
+                    float x = BinaryPrimitives.ReadSingleLittleEndian(p[8..]), y = BinaryPrimitives.ReadSingleLittleEndian(p[12..]);
+                    int typeLength = p[16];
+                    if (19 + typeLength > p.Length) break;
+                    int dataLength = Math.Min(BinaryPrimitives.ReadUInt16LittleEndian(p[(17 + typeLength)..]), p.Length - 19 - typeLength);
+                    var drop = new HudDrop(srcWindow, srcKey, float.IsFinite(x) ? x : 0f, float.IsFinite(y) ? y : 0f,
+                        Encoding.UTF8.GetString(p.Slice(17, typeLength)), Encoding.UTF8.GetString(p.Slice(19 + typeLength, dataLength)));
+                    if (!hud.Drops.TryGetValue(key, out List<HudDrop>? drops)) hud.Drops[key] = drops = new List<HudDrop>();
+                    if (drops.Count < MaxDropsPerTarget) drops.Add(drop);
+                    hud.NoteUnapplied(seq);
+                    break;
+                }
+                case HudFormat.EvDragState when hud != null && p.Length >= 1:
+                    // Op level 5: a state, kept until the engine says the drag ended.
+                    if (p[0] != 0) hud.Dragging.Add(key);
+                    else hud.Dragging.Remove(key);
                     hud.NoteUnapplied(seq);
                     break;
                 case HudFormat.EvGeometry when hud != null && p.Length >= 36:
@@ -603,8 +677,12 @@ public sealed partial class RynthLuaPlugin
             hud.Ints.Clear();
             hud.Floats.Clear();
             hud.Texts.Clear();
+            hud.ItemClicks.Clear();   // a click on an item the pass didn't ask about is gone, as a stale button click
+            hud.Drops.Clear();        // op level 5: a drop on a target the pass didn't accept it on is gone too
             PruneOpenStates(hud);
-            if (hud.Clicks.Count == 0) hud.FirstUnappliedSeq = 0;
+            PruneCanvases(hud);
+            PruneDrags(hud);
+            if (hud.Clicks.Count == 0 && hud.CanvasClicks.Count == 0) hud.FirstUnappliedSeq = 0;
             else hud.PassNow = true;   // another click is waiting: one per pass
 
             // Submit on change; a pass that consumed input is always sent, so the engine
@@ -690,9 +768,10 @@ public sealed partial class RynthLuaPlugin
 
     private readonly List<uint> _pruneKeys = new();
 
-    /// <summary>Drops the open states of headers and trees the pass didn't draw.</summary>
+    /// <summary>Drops the open states of headers and trees the pass didn't draw (and the hovers of items it didn't).</summary>
     private void PruneOpenStates(ScriptHud hud)
     {
+        if (hud.ItemHover.Count > 0) hud.ItemHover.RemoveWhere(k => !hud.SeenKeys.Contains(k));
         if (hud.OpenStates.Count == 0) return;
         _pruneKeys.Clear();
         foreach (uint key in hud.OpenStates.Keys)
@@ -700,11 +779,53 @@ public sealed partial class RynthLuaPlugin
         foreach (uint key in _pruneKeys) hud.OpenStates.Remove(key);
     }
 
+    /// <summary>Op level 4: canvases the pass didn't draw lose their clicks, hover and hover request; empty queues go.</summary>
+    private void PruneCanvases(ScriptHud hud)
+    {
+        if (hud.CanvasClicks.Count > 0)
+        {
+            _pruneKeys.Clear();
+            foreach (var kv in hud.CanvasClicks)
+                if (!hud.SeenKeys.Contains(kv.Key) || kv.Value.Count == 0) _pruneKeys.Add(kv.Key);
+            foreach (uint key in _pruneKeys) hud.CanvasClicks.Remove(key);
+        }
+        if (hud.CanvasHover.Count > 0)
+        {
+            _pruneKeys.Clear();
+            foreach (uint key in hud.CanvasHover.Keys)
+                if (!hud.SeenKeys.Contains(key)) _pruneKeys.Add(key);
+            foreach (uint key in _pruneKeys) hud.CanvasHover.Remove(key);
+        }
+        if (hud.CanvasHoverWanted.Count > 0) hud.CanvasHoverWanted.RemoveWhere(k => !hud.SeenKeys.Contains(k));
+    }
+
+    /// <summary>Op level 5: drag sources the pass didn't draw aren't dragged, and their payloads go.</summary>
+    private void PruneDrags(ScriptHud hud)
+    {
+        if (hud.Dragging.Count > 0) hud.Dragging.RemoveWhere(k => !hud.SeenKeys.Contains(k));
+        if (hud.DragPayloads.Count == 0) return;
+        _pruneKeys.Clear();
+        foreach (uint key in hud.DragPayloads.Keys)
+            if (!hud.SeenKeys.Contains(key)) _pruneKeys.Add(key);
+        foreach (uint key in _pruneKeys) hud.DragPayloads.Remove(key);
+    }
+
+    /// <summary>Op level 4: an item's pending click (<paramref name="bit"/>, HudFormat.Item*), taken once.</summary>
+    internal bool TakeItemClick(ScriptHud hud, uint key, byte bit)
+    {
+        if (!hud.ItemClicks.TryGetValue(key, out byte bits) || (bits & bit) == 0) return false;
+        bits = (byte)(bits & ~bit);
+        if (bits == 0) hud.ItemClicks.Remove(key);
+        else hud.ItemClicks[key] = bits;
+        hud.ConsumedInput = true;
+        return true;
+    }
+
     /// <summary>Step 4: the complete window set, bodies only for the huds whose list changed.</summary>
     private void SubmitHuds(bool force = false)
     {
         if (!Host.HasUi) return;
-        bool changed = _hudSetChanged || force;
+        bool changed = _hudSetChanged || force || (_uiOpLevel >= 4 && _worldList is { Dirty: true });
         foreach (ScriptHud h in _huds)
         {
             // Any header field that differs from what the engine last accepted (properties,
@@ -713,7 +834,7 @@ public sealed partial class RynthLuaPlugin
             if (h.BodyDirty || h.PropsDirty) changed = true;
         }
         if (!changed) return;
-        if (_huds.Count == 0 && !_hudsEverSubmitted) { _hudSetChanged = false; return; }
+        if (_huds.Count == 0 && !_hudsEverSubmitted && _worldList == null && !_worldEverSubmitted) { _hudSetChanged = false; return; }
         long now = Stopwatch.GetTimestamp();
         if (!force && now < _submitRetryAt) return;
 
@@ -729,7 +850,9 @@ public sealed partial class RynthLuaPlugin
         // Bodies that don't fit in the engine's per-submit limit wait for a later tick (still
         // dirty); the start rotates so a busy hud can't keep the others waiting.
         int count = Math.Min(_huds.Count, HudsPerPlugin);
-        int pos = HudFormat.WriteSubmit(ref _submitBuffer, _huds, count, ack, _maxSubmitBytes, _submitRotation++);
+        // Op level 4: the world list (labels in the 3D world) rides along, only to an engine that has them.
+        WorldListBody? world = _uiOpLevel >= 4 ? _worldList : null;
+        int pos = HudFormat.WriteSubmit(ref _submitBuffer, _huds, count, ack, _maxSubmitBytes, _submitRotation++, world);
 
         long t0 = Stopwatch.GetTimestamp();
         int rc = Host.UiSubmit(_submitBuffer.AsSpan(0, pos));
@@ -743,8 +866,10 @@ public sealed partial class RynthLuaPlugin
                 h.SubmittedHeader = h.Header();
                 h.HeaderSubmitted = true;
             }
+            if (world is { InSubmit: true }) world.Dirty = false;
             _hudSetChanged = false;
             _hudsEverSubmitted = _huds.Count > 0;
+            _worldEverSubmitted = world != null;
             _statSubmits++;
             _statSubmitBytes += pos;
         }
@@ -764,6 +889,7 @@ public sealed partial class RynthLuaPlugin
     private void TickHuds()
     {
         RunHudPasses();
+        RecordWorldList();   // views.World labels, when they changed (LibraryWorld.cs)
         SubmitHuds();
         LogHudStats();
     }

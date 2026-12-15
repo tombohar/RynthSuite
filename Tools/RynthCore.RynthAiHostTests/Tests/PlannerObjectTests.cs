@@ -21,7 +21,7 @@ namespace RynthCore.RynthAiHostTests.Tests;
 //   - a jump doesn't land inside an object or onto a platform on the way down;
 //   - the portal step's changed legs are walked round objects, never into a portal's circle (the portal wins);
 //   - the walk-round counts (HolesLeft) run over a whole build;
-//   - The patrol's first waypoint goes by a walk test at body height, not by sight.
+//   - Camp's straight hold walk and the patrol's first waypoint go by a walk test at body height, not by sight.
 internal static class PlannerObjectTests
 {
     public static void Register(Runner r)
@@ -101,7 +101,7 @@ internal static class PlannerObjectTests
         Check.True(round != null && !round.TargetMoved && round.Points.Count >= 1, $"to the floor past the dais: walked round it ({round?.Planner}: {why3})");
     }
 
-    // Review of wf/obst-int, finding 3: the walk test (the patrol's first waypoint) from a character
+    // Review of wf/obst-int, finding 3: the walk test (the patrol's first waypoint, Camp's hold walk) from a character
     // standing on a dais failed every leg at its first sample (the dais in the band at the floor under it), so the patrol
     // started at waypoint 0.
     private static void WalkTestFromOnTop()
@@ -111,7 +111,7 @@ internal static class PlannerObjectTests
         var onDais = P(10, 10, 0.5);
         Check.True(DungeonPathfinder.StraightWalkClear(geo, onDais, P(3, 10)), "from the dais's top west to the open floor: clear");
         Check.True(DungeonPathfinder.StraightWalkClear(geo, onDais, P(10, 18)), "from the dais's top north: clear");
-        Check.True(DungeonPathfinder.StraightWalkClear(geo, P(3, 10), onDais), "and to a spot up on it (a stand point there)");
+        Check.True(DungeonPathfinder.StraightWalkClear(geo, P(3, 10), onDais), "and to a spot up on it (Camp's stand point there)");
         Check.True(DungeonPathfinder.StraightWalkClear(geo, onDais, P(11, 11, 0.5)), "across its top");
         Check.True(DungeonPathfinder.StraightWalkClear(geo, P(16, 10, 0.5), P(21, 10, 1.0)), "up the ramp onto the platform");
         Check.False(DungeonPathfinder.StraightWalkClear(geo, onDais, P(1, 18)), "off the dais through the table: still not clear");
@@ -205,7 +205,7 @@ internal static class PlannerObjectTests
         Check.True(one.Count >= 1, $"a walk across room A past the altar gets a turn ({one.Count} point(s))");
         Check.Eq(WalkInside(geo, oneWalk), 0, "and goes round it");
 
-        // BuildNavRoute (dunnav, a script's GoTo): the same, its last point the destination.
+        // BuildNavRoute (dunnav, Camp's walk, a script's GoTo): the same, its last point the destination.
         var route = DungeonPathfinder.BuildNavRoute(new List<uint> { TwoRooms.A, TwoRooms.B }, rooms.Graph, dest.NS, dest.EW, geo, null, start.NS, start.EW, 0, 0);
         var rw = new List<NavPoint> { start };
         rw.AddRange(route.Points);
@@ -459,7 +459,7 @@ internal static class PlannerObjectTests
         var geo = DungeonGeometry.Build(graph, Array.Empty<(uint, V3[])>(), floors, Array.Empty<(uint, V3[])>());
         geo.AddPlacedObjects(new (uint, uint, V3[])[] { (0x020002FB, cell, Box(9, 8, 0, 10.4, 11, 0.9)) });
         var a = P(5, 9.5); var b = P(14, 9.5);
-        // A raised sight line: the eye 1.2 m up, walls looked for from 0.25 to 1.8 m over that.
+        // Camp's sight line: the eye 1.2 m up, walls looked for from 0.25 to 1.8 m over that.
         Check.True(geo.SightClear(5, 9.5, 1.2, 14, 9.5, 1.2), "the eye-height sight line passes over the 0.9 m table");
         Check.False(DungeonPathfinder.StraightWalkClear(geo, a, b), "the walk test at body height stops at it");
         Check.True(DungeonPathfinder.StraightWalkClear(geo, P(5, 14), P(14, 14)), "a walk beside it passes");

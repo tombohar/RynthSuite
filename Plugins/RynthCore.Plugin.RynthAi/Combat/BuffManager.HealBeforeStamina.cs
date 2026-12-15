@@ -73,7 +73,7 @@ public partial class BuffManager
 
     /// <summary>The highest heal line set: Heal At (in a fight), Emergency Heal At, Stamina To Health At.</summary>
     private int HealLineBeforeStamina(bool inCombat)
-        => Math.Max(inCombat ? _settings.HealAt : 0, Math.Max(_settings.EmergencyHealAt, _settings.StaminaToHealthAt));
+        => Math.Max(inCombat ? _settings.HealAt : 0, Math.Max(_settings.EmergencyHealLine, _settings.StaminaToHealthLine));
 
     /// <summary>
     /// Called right before a stamina use (a kit, Revitalize, a potion). Health falling to a heal line

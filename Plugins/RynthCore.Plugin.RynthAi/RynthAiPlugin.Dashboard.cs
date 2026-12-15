@@ -184,6 +184,7 @@ public sealed partial class RynthAiPlugin
     {
         var settings = _dashboard?.Settings;
         if (settings == null) return NavTrail.Kind.None;
+        if (MonsterPatrolActive) return NavTrail.Kind.Patrol;
         if (HuntActive) return NavTrail.Kind.Hunt;
         NavRouteParser? route = settings.CurrentRoute;
         if (_dunPatrolActive && route != null && ReferenceEquals(route, _dunPatrolRoute)) return NavTrail.Kind.Patrol;
@@ -227,10 +228,15 @@ public sealed partial class RynthAiPlugin
         };
     }
 
-    /// <summary>"Classic look": RynthCore's face draws it; this window steps aside at once. Render thread.</summary>
+    /// <summary>
+    /// "Classic look": RynthCore's face draws it. In the game this window steps aside at once; a host outside
+    /// the client (rynth-host) swaps in its copy of that face itself, so the window stays listed there.
+    /// Render thread.
+    /// </summary>
     internal void UseClassicLook()
     {
-        Interlocked.Exchange(ref _classicAskedMs, Math.Max(1, Environment.TickCount64));
+        if (DashboardPrefs.InsideAcClient)
+            Interlocked.Exchange(ref _classicAskedMs, Math.Max(1, Environment.TickCount64));
         QueueDashCommand("/rc dashboard classic");
     }
 
@@ -328,17 +334,21 @@ internal sealed class DashboardBridge : IDashboardHost
     public RechargeVital RechargeHeld => _p.RechargeHeld;
     public void SetRechargeHold(RechargeVital vitals, bool on) => Queue(() => _p.SetRechargeHold(vitals, on));
     public void ToggleSortWindow() => Queue(() => _p.SendSortCommand(string.Empty));
+    public void ToggleCamp() => Queue(_p.ToggleCamp);
+    public bool CampActive => _p.CampActive;
+    public void ToggleCampPanel() => _p.ToggleCampPanel();
     public void StartPatrol() => Queue(_p.HandleDungeonNavPatrol);
     public void ToggleHunt() => Queue(_p.ToggleHunt);
-    public bool HuntActive => _p.HuntActive;
+    public bool HuntActive => _p.HuntActive && !_p.MonsterPatrolActive;   // the patrol's rounds aren't the Hunt button's
     public void ToggleHuntPanel() => _p.ToggleHuntPanel();
+    public bool TogglePatrolPanel() => _p.ToggleAutoContent(RynthAiPlugin.AutoContentPatrol);
+    public bool PatrolPanelShowing => _p.AutoContentShowing(RynthAiPlugin.AutoContentPatrol);
     public void ToggleDfHeightPanel() => _p.ToggleDfHeightPanel();
     public bool DfHeightRotation => _p.DfHeightRotationOn;
     public void ToggleSpells() => _p.EnqueueRemoteCommand("spells", "toggle");
     public void ToggleActiveGear() => Queue(_p.ToggleActiveGearWindow);
     public void ToggleTimedCommands() => Queue(_p.ToggleTimedCommandsWindow);
     public void ToggleCommandButtons() => Queue(_p.ToggleCommandButtonsWindow);
-    public void OpenFeatureSearch() => Queue(_p.OpenFeatureSearchWindow);
     public void ToggleAcMaps() => Queue(_p.ToggleAcMapsWindow);
     public void UseClassicLook() => _p.UseClassicLook();
 

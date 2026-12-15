@@ -546,7 +546,7 @@ internal static unsafe class StuckLogAndCornerTests
         Check.True(rig.S.CurrentNavPath.Length == 0 && rig.S.ActiveNavIndex == 0 && rig.S.EnableNavigation, "no file (ranav[] name \"\"), from [0], nav on");
         Check.True(FakeHost.Logs.Any(l => l.StartsWith("[RynthAi] GoTo:") && l.Contains("round obstacles")), "logged: " + string.Join(" || ", FakeHost.Logs.TakeLast(3)));
 
-        // Walked to its end, it is finished as the straight route was (a script checks the distance; ranav[] says finished).
+        // Walked to its end, it is finished as the straight route was (threads.lua checks the distance; ranav[] says finished).
         rig.S.ActiveNavIndex = route.Points.Count;
         Check.True(rig.S.NavRouteFinished(), "a Once route at its end: finished");
     }

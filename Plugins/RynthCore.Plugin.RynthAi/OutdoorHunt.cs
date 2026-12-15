@@ -222,7 +222,7 @@ internal sealed class OutdoorHunt
 
     // ── Roaming (2026-12-01, report R-20261127-181056-32e4: "it starts to run around but only when mobs are
     //    there ... would be ideal to map out the area and continue running around the place for more mobs
-    //    not just stop when it cant see any"; it should move around the Hunt Radius) ──
+    //    not just stop when it cant see any"; Tom: "it should move around the hunt radius for sure") ──
     // The area (Hunt Radius round where it started; Hunt Range when the radius is "anywhere") is cut into
     // squares. Every square the character passes through is seen; with no monster to go for, the hunt walks to
     // the nearest square not seen for RoamRevisitSec (respawns), and on from there. A square it can't get to is
@@ -246,10 +246,14 @@ internal sealed class OutdoorHunt
     /// <summary>Walking to a square of the area not seen lately (no monster in range).</summary>
     public bool Roaming => _roaming;
 
-    public void Start(DateTime now, Vec at)
+    /// <summary>
+    /// Starts the hunt at <paramref name="at"/>. <paramref name="centre"/>: the Hunt Radius stays round this
+    /// instead (a hunt picked up again, <see cref="CentreToKeep"/>); null: round <paramref name="at"/>.
+    /// </summary>
+    public void Start(DateTime now, Vec at, Vec? centre = null)
     {
         Active = true;
-        Anchor = at;
+        Anchor = centre ?? at;
         TargetId = 0;
         _skip.Clear();
         _skipCells.Clear();
@@ -260,8 +264,21 @@ internal sealed class OutdoorHunt
         SpotFine();
         _steppingBack = false;
         _lastPlan = _lastPick = _arrivedSince = DateTime.MinValue;
-        Note = $"started at {at.X:0},{at.Y:0}";
+        Note = centre is Vec c
+            ? $"started at {at.X:0},{at.Y:0}, the Hunt Radius still round {c.X:0},{c.Y:0} ({at.FlatDistanceTo(c):0} yd away)"
+            : $"started at {at.X:0},{at.Y:0}";
     }
+
+    /// <summary>
+    /// The centre a hunt picked up again keeps (the macro started again, Keep Hunting After Death), or null:
+    /// start round where it stands. Before 2026-12-10 every pick-up started round where the character stood,
+    /// and the roam walks to the edge of the area, so each pause moved the circle up to a Hunt Radius on:
+    /// a Hunt Radius of 2000 walked off across the map. Kept only with a Hunt Radius set (Anywhere has no
+    /// circle to keep) and the character still inside it; one who ended up outside (a lifestone far off,
+    /// walked away while it was paused) starts round where they are, as before.
+    /// </summary>
+    internal static Vec? CentreToKeep(Vec? previous, Vec me, double radiusYd) =>
+        previous is Vec p && radiusYd > 0 && me.FlatDistanceTo(p) <= radiusYd ? p : null;
 
     public void Stop()
     {
@@ -351,7 +368,7 @@ internal sealed class OutdoorHunt
             // points count as reached by the flat distance).
             // Or, walk over or not, it has been under the monster (a floor apart) for UnderItSec in all: the
             // monster moving about up there made each walk planned again a fresh one, so the walk never ran
-            // out and the character circled under it (2026-11-17 10:55:43, Thread E74E, 16 s: "doing circles").
+            // out and the character circled under it (2026-11-17 10:55:43, Thread E74E, 16 s: Tom, "doing circles").
             if (t is Candidate near && me.FlatDistanceTo(near.Pos) <= UnderItYd && Math.Abs(near.Pos.Z - me.Z) > ReachRiseYd)
             {
                 if (_underLast != DateTime.MinValue) _underSec += Math.Min(1.0, (now - _underLast).TotalSeconds);
@@ -484,7 +501,7 @@ internal sealed class OutdoorHunt
 
     /// <summary>
     /// Nothing to hunt: roam the area (<see cref="Roam"/>), else wait where it is (no walk back to the start:
-    /// 2026-10-23, not worth it).
+    /// Tom 10-23, "it shouldn't bother").
     /// </summary>
     private Decision Waiting()
     {
@@ -944,7 +961,7 @@ internal sealed class OutdoorHunt
     /// A walk longer than DetourFactor times the straight line to the monster, plus DetourSlackYd, is too far
     /// round for it. 2026-11-17 11:13:58, the fort Thread 3073: a Threadbound Rynthid Slayer 68 yd away got a
     /// 425 yd walk, up onto the fort's wall, where the character stuck on a piece of wall for 90 s and then died
-    /// ("It's running into a small piece of fort wall, it did climb the wall to find a monster").
+    /// (Tom: "It's running into a small piece of fort wall, it did climb the wall to find a monster").
     /// </summary>
     public double DetourFactor { get; set; } = 3;
     public double DetourSlackYd { get; set; } = 60;

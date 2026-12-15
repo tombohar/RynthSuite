@@ -137,10 +137,11 @@ public static unsafe class PluginExports
             ReadOnlySpan<byte> name = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(surface);
             bool popped = name.EndsWith(":popout"u8);
             if (popped) name = name[..^":popout"u8.Length];
-            if (!name.SequenceEqual("window:rynthsort"u8)) return 0;
+            bool hosted = name.SequenceEqual("section:rynthsort"u8);
+            if (!hosted && !name.SequenceEqual("window:rynthsort"u8)) return 0;
             RynthSortPlugin? plugin = Runtime.Plugin;
             if (plugin == null) return 0;
-            int result = plugin.RenderWindow(popped, out float wantH);
+            int result = plugin.RenderWindow(popped, out float wantH, hosted);
             if (result != 1) return result;
             if (wantWidth != null) *wantWidth = width;
             if (wantHeight != null) *wantHeight = wantH > 0 ? wantH : height;

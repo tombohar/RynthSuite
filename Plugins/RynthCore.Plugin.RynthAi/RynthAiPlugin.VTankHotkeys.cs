@@ -12,8 +12,10 @@ namespace RynthCore.Plugin.RynthAi;
 //   /ra setmetastate <state>     Meta: <state>     switch the meta state (no state: list them)
 //   /ra targetlock [off]         Target lock       attack the selected monster (again / off: release)
 //   /ra fightselected [on|off]                     Fight the monster I select (no argument: toggle)
-//   /ra meleewalls [on|off]                        Melee through walls (no argument: toggle)
 //   /ra debuffall [on|off]                         Debuff every monster in range before attacking (no argument: toggle)
+//   /ra healothers [on|off|status]                 Heal Others: heal / restam / remana fellowship members (RynthAiPlugin.HealOthers.cs)
+//   /ra buffwanddefense [on|off|status]            Buff with the best melee-defense wand (RynthAiPlugin.DebuffWand.cs)
+//   /ra itemuse <item> <any|buffs|debuffs>|status  Use for of an Items caster row (RynthAiPlugin.ItemUse.cs)
 //   /ra meleelow|meleemid|meleehigh                melee attack height
 //   /ra navaddpt                 NavAddPt          waypoint at your position (same as /ra addnavpt)
 //   /ra testitem                 TestItem          the selected item against the loot profile
@@ -23,6 +25,7 @@ namespace RynthCore.Plugin.RynthAi;
 //   /ra heal | stam | mana       One-touch heal   the best kit / spell / potion for that vital now (RynthCore's One-touch hotkeys)
 //   /ra navprio|lootprio|navlootprio [on|off]      Boost Nav / Boost Loot Priority (no argument: toggle)
 //   /ra lootthis                 LootThisCont      loot the open corpse or chest now
+//   /ra xp [level]                                 the session's XP, XP/hour and time to the next level in chat (RynthAiPlugin.XpReport.cs)
 //
 // Kept in this file with one call from DispatchRaCommand's default branch, so the command
 // switch itself barely changes.
@@ -58,10 +61,14 @@ public sealed partial class RynthAiPlugin
             case "targetlock":    HandleTargetLockCommand(parts); return true;
             case "fightselected":
             case "fightselect":   HandleFightSelectedCommand(parts); return true;
-            case "meleewalls":
-            case "meleethroughwalls": HandleMeleeWallsCommand(parts); return true;
             case "debuffall":
             case "debuffallfirst": HandleDebuffAllCommand(parts); return true;
+            case "healothers":
+            case "healother":     HandleHealOthersCommand(parts); return true;   // RynthAiPlugin.HealOthers.cs
+            case "buffwanddefense":
+            case "buffwanddef":   HandleBuffWandDefenseCommand(parts); return true; // RynthAiPlugin.DebuffWand.cs
+            case "itemuse":
+            case "itemusefor":    HandleItemUseCommand(parts); return true;         // RynthAiPlugin.ItemUse.cs
             case "meleelow":      SetMeleeAttackHeight(0); return true;
             case "meleemid":
             case "meleemedium":   SetMeleeAttackHeight(1); return true;
@@ -83,6 +90,8 @@ public sealed partial class RynthAiPlugin
             case "navprio":       HandlePriorityCommand(parts, nav: true, loot: false); return true;
             case "lootprio":      HandlePriorityCommand(parts, nav: false, loot: true); return true;
             case "navlootprio":   HandlePriorityCommand(parts, nav: true, loot: true); return true;
+            case "xp":
+            case "xpreport":      HandleXpReportCommand(parts, 2); return true;     // RynthAiPlugin.XpReport.cs
             case "lootthis":
             case "lootthiscont":  RequestLootThisContainer(); Reply.Answered(); return true;   // the loot tick says what it took
             default:              return false;
@@ -103,6 +112,7 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra norecharge [hp|stam|mana|all] [on|off] - no recharge for now: hold those vitals' recharge (settings kept; toggle)");
         ChatLine("[RynthAi] /ra heal | stam | mana - one touch: the best kit, spell or potion for that vital now, whatever the lines say");
         ChatLine("[RynthAi] /ra navprio | lootprio | navlootprio [on|off] - Boost Nav / Boost Loot Priority (toggle)");
+        ChatLine("[RynthAi] /ra xp [level] - this session's XP, XP/hour (and the last 5 min) and the time to the next level (or [level]), in chat");
         ChatLine("[RynthAi] /ra lootthis - loot the open corpse or chest now (never house storage or your own packs)");
     }
 
@@ -213,32 +223,6 @@ public sealed partial class RynthAiPlugin
         if (!on && cm != null && cm.ForcedBySelection) cm.ClearForcedTarget();
         ReplyOk(on ? "[RynthAi] Fight the monster I select: on (the monster you select in a fight is fought first)."
                    : "[RynthAi] Fight the monster I select: off.");
-    }
-
-    // ── Melee through walls ──────────────────────────────────────────────────
-
-    private void HandleMeleeWallsCommand(string[] parts)
-    {
-        var dash = _dashboard;
-        var s = dash?.Settings;
-        if (s == null) { ReplyFail("[RynthAi] Settings not ready."); return; }
-        string arg = parts.Length >= 3 ? parts[2].ToLowerInvariant() : "";
-        bool? set = arg switch
-        {
-            "" or "toggle" => !s.MeleeThroughWalls,
-            "on" or "1" or "true" => true,
-            "off" or "0" or "false" => false,
-            _ => null,
-        };
-        if (set is not bool on)
-        {
-            ReplyFail($"[RynthAi] Melee through walls: unknown '{arg}'. Usage: /ra meleewalls [on|off] (now {(s.MeleeThroughWalls ? "on" : "off")}).");
-            return;
-        }
-        s.MeleeThroughWalls = on;
-        dash!.SaveSettings();
-        ReplyOk(on ? "[RynthAi] Melee through walls: on (melee reaches a monster within 4 m behind a wall, not across a building's wall)."
-                   : "[RynthAi] Melee through walls: off (a monster behind a wall is never a melee target for being close).");
     }
 
     // ── Debuff every monster in range before attacking ───────────────────────

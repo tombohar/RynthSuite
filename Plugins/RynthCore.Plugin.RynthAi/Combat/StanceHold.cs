@@ -3,7 +3,7 @@ using RynthCore.Plugin.Shared;
 namespace RynthCore.Plugin.RynthAi;
 
 /// <summary>
-/// The manual stance hold (2026-12-09): the player put the character into a combat stance
+/// The manual stance hold (Tom's request 12-09): the player put the character into a combat stance
 /// (Melee, Missile or Magic) themselves, so Peace Mode When Idle leaves it there. It ends when the
 /// looter next goes to open a corpse (its peace before the open then applies as usual), when the
 /// player goes to Peace, at a macro start or stop, and at an ActionPacer.Forget (death, portal space,

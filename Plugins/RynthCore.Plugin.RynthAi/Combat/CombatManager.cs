@@ -287,9 +287,9 @@ public partial class CombatManager : IDisposable
     private bool _lastCastWasRing = false;   // the last attack hit an area: a ring, or a wall (2026-10-08)
     private const double ATTACK_SPELL_COOLDOWN_MS = 100.0;
 
+    // Empty hands only (an unarmed fighter): the quick wand swap for debuffs went out, Magic until
+    // they are on. A melee or missile weapon takes the debuff wand swap (CombatManager.DebuffSwap.cs).
     private bool _returnToPhysicalCombat = false;
-    private int _savedWeaponId = 0;
-    private bool _physicalDebuffSkipWarned;   // once per session: melee/missile debuffs skipped
 
     // Shared cross-subsystem weapon-swap serializer (set by RynthAiPlugin).
     // Prevents combat weapon equips from racing the buff wand-equip, and also
@@ -317,9 +317,9 @@ public partial class CombatManager : IDisposable
     public Func<string>? HoldNewTargetWhy { get; set; }
 
     /// <summary>
-    /// True = leave this monster (its id) out of the scan. The hunt fence answers true for a monster
-    /// outside its circle (RynthAiPlugin.FenceSkipsTarget). The target being fought and a forced one
-    /// are never asked. Null = never skip.
+    /// True = leave this monster (its id) out of the scan. RynthAi's Camp answers true for a monster
+    /// too far from the spot it holds (RynthAiPlugin.CampSkipsTarget). The target being fought and a
+    /// forced one are never asked. Null = never skip.
     /// </summary>
     public Func<int, bool>? SkipTarget { get; set; }
 
@@ -416,16 +416,18 @@ public partial class CombatManager : IDisposable
 
     private readonly WorldObjectCache _worldFilter;
 
-    private static readonly Dictionary<string, string[]> VulnSpells = new(StringComparer.OrdinalIgnoreCase)
+    // Per element: the base name (levels I to VI and the Incantation) and the level 7 spell,
+    // which has its own name ("X Vulnerability Other VII" is not a spell).
+    private static readonly Dictionary<string, (string Base, string Level7)> VulnSpells = new(StringComparer.OrdinalIgnoreCase)
     {
-        { "Fire",      new[] { "Fire Vulnerability Other" } },
-        { "Cold",      new[] { "Cold Vulnerability Other" } },
-        { "Lightning", new[] { "Lightning Vulnerability Other" } },
-        { "Acid",      new[] { "Acid Vulnerability Other" } },
-        { "Blade",     new[] { "Blade Vulnerability Other" } },
-        { "Slash",     new[] { "Blade Vulnerability Other" } },
-        { "Pierce",    new[] { "Piercing Vulnerability Other" } },
-        { "Bludgeon",  new[] { "Bludgeoning Vulnerability Other" } },
+        { "Fire",      ("Fire Vulnerability Other",        "Inferno's Gift") },
+        { "Cold",      ("Cold Vulnerability Other",        "Gelidite's Gift") },
+        { "Lightning", ("Lightning Vulnerability Other",   "Astyrrian's Gift") },
+        { "Acid",      ("Acid Vulnerability Other",        "Olthoi's Gift") },
+        { "Blade",     ("Blade Vulnerability Other",       "Swordsman's Gift") },
+        { "Slash",     ("Blade Vulnerability Other",       "Swordsman's Gift") },
+        { "Pierce",    ("Piercing Vulnerability Other",    "Archer's Gift") },
+        { "Bludgeon",  ("Bludgeoning Vulnerability Other", "Tusker's Gift") },
     };
 
     private readonly BlacklistManager _blacklistManager = new();
@@ -1405,8 +1407,8 @@ public partial class CombatManager : IDisposable
             }
             // A player or a player's pet or summon is never fought, whatever the cache calls it.
             if (IsPlayerOrPet != null && IsPlayerOrPet(wo.Id)) continue;
-            // The hunt fence (RynthAiPlugin.HuntFence.cs): a monster outside it is left alone. The one
-            // being fought is kept.
+            // Camp (RynthAiPlugin.Camp.cs): while it holds a spot, a monster too far from the spot is left
+            // alone, so melee doesn't chase out of the room. The one being fought is kept.
             if (!isEngaged && !isForced && SkipTarget != null && SkipTarget(wo.Id)) continue;
             // Left out below for a reason that can hide a monster worth fighting: noted for the
             // lock line's "passed over" (CombatManager.PassedOver.cs). In range, not the target.
@@ -1506,11 +1508,7 @@ public partial class CombatManager : IDisposable
             // the two in a building's rooms and the other outside: left to the hunt (it walks in
             // through a door), and, like the floor above, not counted as out of sight, so the walk to
             // that door isn't held for it.
-            // A setting since 2026-11-15 (Melee through walls, on by default). Off: none of this; a
-            // blocked monster this close is out of sight like one farther off (counted below, so
-            // jump-looting waits; it isn't swung at, so it is never blacklisted for a wall; the hunt,
-            // which needs no line of sight, still walks round to it, and leaves it out if it can't).
-            if (losBlocked && _settings.MeleeThroughWalls && dist <= MeleeIgnoresLosWithin && MeleeIsTheAttackOn(wo, attackType))
+            if (losBlocked && dist <= MeleeIgnoresLosWithin && MeleeIsTheAttackOn(wo, attackType))
             {
                 if (hasPlayerPos && AcrossBuildingWall(meCell, (uint)wo.Id))
                 {
@@ -1521,7 +1519,7 @@ public partial class CombatManager : IDisposable
                 losBlocked = false;
             }
 
-            // Through a window (2026-11-17: "it tries to run through windows as if they are openings"): one of
+            // Through a window (2026-11-17, Tom: "it tries to run through windows as if they are openings"): one of
             // the two in a building's rooms and the other outside, the line clear (a window, an opening the raycast
             // sees through) and farther than melee reaches across a doorway: melee ran straight at the wall under the
             // window. Left to the hunt, which walks in by a door; not counted as out of sight (the walk isn't held).
@@ -1529,6 +1527,18 @@ public partial class CombatManager : IDisposable
                 && AcrossBuildingWall(meCell, (uint)wo.Id))
             {
                 if (notePassed) NotePassedOver(wo.Id, dist, PassedOverWindow);
+                continue;
+            }
+
+            // Behind a closed door in a dungeon (2026-11-28, Tom: "we want to attack if the monster is right up against
+            // it, otherwise we need to open the door and go in"): a door is an object, not a wall of the dungeon map, so
+            // the line of sight ran through the doorway and melee ran into the door. Farther than melee reaches across a
+            // doorway and not standing at the door (BehindClosedDoor: RynthAiPlugin.DoorGate.cs), it is left to the walk
+            // that opens the door (the dungeon hunt); not counted as out of sight, so that walk isn't held for it.
+            if (hasPlayerPos && dist > MeleeAcrossDoorwayM && BehindClosedDoor != null && (meCell & 0xFFFF) >= 0x0100
+                && MeleeIsTheAttackOn(wo, attackType) && BehindClosedDoor(wo.Id))
+            {
+                if (notePassed) NotePassedOver(wo.Id, dist, PassedOverDoor);
                 continue;
             }
 
@@ -1546,9 +1556,9 @@ public partial class CombatManager : IDisposable
             // the dungeon's dat walls, where a doorway is an opening, so a monster behind a closed gate passed and
             // was cast at, the bolts hitting the gate. Left out like one across a building's wall: not counted as
             // out of sight, so the patrol isn't held and walks on (opening the doors on its path). Melee within
-            // reach through walls (the setting above) is left as it was. CombatManager.Doors.cs.
+            // reach through walls (above) is left as it was. CombatManager.Doors.cs.
             if (hasPlayerPos
-                && !(_settings.MeleeThroughWalls && dist <= MeleeIgnoresLosWithin && MeleeIsTheAttackOn(wo, attackType)))
+                && !(dist <= MeleeIgnoresLosWithin && MeleeIsTheAttackOn(wo, attackType)))
             {
                 if (ClosedDoorBetween(meCell, meX, meY, meZ, wo.Id, Math.Max(maxDist, DisengageDistance) + DoorLineLateralM, out uint doorId))
                 {
@@ -1631,6 +1641,8 @@ public partial class CombatManager : IDisposable
         _predictedDeathPending.Remove(id);   // gone (died and despawned, or out of view): not a monster in range
         _guessedDeaths.Remove(id);
         _hitAt.Remove(id);
+        ForgetFight(id);   // a reused id is another monster
+        if (id == _fightTargetId) _fightTargetDeleted = true;   // nothing of the running fight to keep either
         _blacklistManager.ForgetTarget(id);
         Ghosts.NoteDeleted(id);
         OnEnvironmentObjectDeleted(objectId);
@@ -1655,6 +1667,9 @@ public partial class CombatManager : IDisposable
             ResetOffhandState();
             ElementTracker.Reset();
             _unlistedNoted.Clear();
+            _idleNoted.Clear();
+            _debuffsExamined.Clear();
+            _keptFights.Clear();
             _inHandId = 0;
             _inHandReadAt = DateTime.MinValue;
         }
@@ -1784,13 +1799,17 @@ public partial class CombatManager : IDisposable
     // reliably instead. See the long note in TrySpellByName.
     private const bool EnablePredictiveComponentGate = false;
 
-    private static readonly Dictionary<string, string[]> DebuffSpells = new(StringComparer.OrdinalIgnoreCase)
+    // The Monsters tab's Creature and Life debuff columns: each spell's base name (levels I-VI and
+    // the Incantation), its level 7 name, and the school that casts it, whose skill caps the level.
+    // Names, schools and families as in SpellCatalog.tsv. Broadside lowers Missile Defense (the
+    // Defenselessness line), not the Missile Weapons skill.
+    internal static readonly Dictionary<string, (string Base, string Level7, AcSkillType School)> DebuffSpells = new(StringComparer.OrdinalIgnoreCase)
     {
-        { "Fester",    new[] { "Fester Other",                    "Decrepitude's Grasp" } },
-        { "Broadside", new[] { "Missile Weapon Ineptitude Other", "Broadside of a Barn" } },
-        { "Gravity",   new[] { "Vulnerability Other",             "Gravity Well" } },
-        { "Imperil",   new[] { "Imperil Other",                   "Gossamer Flesh" } },
-        { "Yield",     new[] { "Magic Yield Other",               "Yield" } },
+        { "Fester",    ("Fester Other",          "Decrepitude's Grasp", AcSkillType.LifeMagic) },
+        { "Broadside", ("Defenselessness Other", "Broadside of a Barn", AcSkillType.CreatureEnchantment) },
+        { "Gravity",   ("Vulnerability Other",   "Gravity Well",        AcSkillType.CreatureEnchantment) },
+        { "Imperil",   ("Imperil Other",         "Gossamer Flesh",      AcSkillType.LifeMagic) },
+        { "Yield",     ("Magic Yield Other",     "Futility",            AcSkillType.CreatureEnchantment) },
     };
 
     // The Void debuffs (2026-10-27): "{base} I".."VII" and "Incantation of {base}" in SpellData.txt,
@@ -1913,11 +1932,20 @@ public partial class CombatManager : IDisposable
     }
 
     // Crit detection: AC may send the crit indicator inline ("...critically...")
-    // or as a separate line just before the damage line — track the last crit
-    // line so a damage line arriving within the window is credited as a crit.
+    // or as a separate line just before the damage line. Only such a line (IsCritIndicator)
+    // arms the window, and the next of our damage lines inside it takes it.
     private DateTime _lastCritChatAt = DateTime.MinValue;
     private const double CRIT_WINDOW_MS = 600;
     private int _dmgDbgCount;
+
+    /// <summary>
+    /// A line mentioning a critical that can be the separate indicator of our next damage line: it
+    /// reports no damage of its own (a monster's critical on us does, and carries its own mark) and
+    /// isn't about one avoided.
+    /// </summary>
+    private static bool IsCritIndicator(string text) =>
+        text.IndexOf(" point", StringComparison.OrdinalIgnoreCase) < 0
+        && text.IndexOf("avoid", StringComparison.OrdinalIgnoreCase) < 0;
 
     /// <summary>
     /// Parse OUR outgoing damage out of the combat-log chat and feed it to the
@@ -2008,11 +2036,15 @@ public partial class CombatManager : IDisposable
 
         DateTime now = RynthClock.Now;
         bool critLine = text.IndexOf("critical", StringComparison.OrdinalIgnoreCase) >= 0;
-        if (critLine) _lastCritChatAt = now;
 
-        if (!CombatText.TryParseOutgoingHit(text, out string victim, out int amount)) return;
+        if (!CombatText.TryParseOutgoingHit(text, out string victim, out int amount))
+        {
+            if (critLine && IsCritIndicator(text)) _lastCritChatAt = now;
+            return;
+        }
         NoteEnvironmentEvidence();   // a cast that hit something didn't only hit the environment
         bool crit = critLine || (now - _lastCritChatAt).TotalMilliseconds <= CRIT_WINDOW_MS;
+        _lastCritChatAt = DateTime.MinValue;
 
         // Which monster the line is about. One spell can hurt several (rings, walls, blasts,
         // chain spells): each sends its own line naming its victim, and only the selected target
@@ -2073,6 +2105,9 @@ public partial class CombatManager : IDisposable
         string nm     = onFight ? _fightTargetName  : _lastFightName;
         string elem   = onFight ? _lastCastElement  : _lastFightElement;
         int    tier   = onFight ? _lastCastTier     : _lastFightTier;
+        // A line that names its spell is learned under that cast, not the newest one.
+        if (TryCastNamedIn(text, out uint namedWeapon, out string namedElem, out int namedTier))
+            (weapon, elem, tier) = (namedWeapon, namedElem, namedTier);
         _damageStore.RecordHit(weapon, wcid, nm, elem, tier, amount, crit);
     }
 
@@ -2181,7 +2216,7 @@ public partial class CombatManager : IDisposable
     {
         if (_damageStore != null && wcid != 0)
         {
-            double manual = _damageStore.GetManualHp(wcid);
+            double manual = _damageStore.GetManualHp(wcid, name);
             if (manual > 0) return manual;
         }
         if (_host.HasGetTargetVitals
@@ -2275,7 +2310,7 @@ public partial class CombatManager : IDisposable
                 // never fired, so undo the casts-to-kill increment that issuance
                 // optimistically added. The blacklist counter already excludes
                 // refusals; without this, casts-to-kill reads >1 on pure one-shots.
-                if (_fightCastCount > 0) _fightCastCount--;
+                if (CastsSinceTargeted > 0) _fightCastCount--;
                 // Cancel any armed predicted kill-shot swap — the cast that armed
                 // it was refused, so the mob is still alive: keep + retry it
                 // instead of advancing. This is the core of the anti-wedge fix.
@@ -2404,7 +2439,7 @@ public partial class CombatManager : IDisposable
         }
         else
         {
-            _host.WriteToChat($"[RynthAi] {what}: {_pendingDebuffKey} — recasting", 2);
+            RoutineChat.Write(_host, _settings.ChatCasting, $"[RynthAi] {what}: {_pendingDebuffKey} — recasting", 2);
         }
         _waitingForDebuffResult = false;
         _lastSpellCast = RynthClock.Now;
@@ -3268,7 +3303,10 @@ public partial class CombatManager : IDisposable
         _targetLostScanTime = DateTime.MinValue;
         _pendingJudgeCastAt = DateTime.MinValue;
         _consecutiveCastMisses = 0;
-        // Reset kill-shot fight tracking — the next acquired target starts fresh.
+        // Reset kill-shot fight tracking. The tally is kept for this object (CombatManager.FightMemory.cs):
+        // another target starts fresh, the same one carries on.
+        KeepFight();
+        _fightCastsCarried = 0;
         _fightTargetId = 0;
         _fightTargetWcid = 0;
         _fightTargetName = "";
@@ -3415,12 +3453,13 @@ public partial class CombatManager : IDisposable
             && _predictedDeathPending.Remove(pendingKillId))
         {
             _guessedDeaths.Remove(pendingKillId);
+            ForgetFight(pendingKillId);
             _recentlyKilled[pendingKillId] = nowKill.AddMilliseconds(RECENTLY_KILLED_SUPPRESS_MS);
             NoteConfirmedKill(pendingKillId, nowKill);
         }
 
         // (2) The current target died (its name is in the message).
-        if (!recorded && curMatches && _fightTargetWcid != 0 && _fightCastCount > 0)
+        if (!recorded && curMatches && _fightTargetWcid != 0 && CastsSinceTargeted > 0)
         {
             string? summon = _fightSummon ?? SummonOut?.Invoke();
             _damageStore.RecordKill(_lastCastWeaponId, _fightTargetWcid, curName, _lastCastElement, _lastCastTier,
@@ -3438,7 +3477,7 @@ public partial class CombatManager : IDisposable
             && deathMessage.IndexOf(_lastFightName, StringComparison.OrdinalIgnoreCase) >= 0)
         {
             _damageStore.RecordKill(_lastFightWeaponId, _lastFightWcid, _lastFightName, _lastFightElement, _lastFightTier,
-                                    _lastFightCount > 0 ? _lastFightCount : 1, 0);
+                                    _lastFightCount, 0);
             recorded = true; how = "snapshot";
         }
 
@@ -3455,8 +3494,7 @@ public partial class CombatManager : IDisposable
                     && deathMessage.IndexOf(pk.Name, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     _recentFights.RemoveAt(i);
-                    _damageStore.RecordKill(pk.WeaponId, pk.Wcid, pk.Name, pk.Element, pk.Tier,
-                                            pk.CastCount > 0 ? pk.CastCount : 1, 0);
+                    _damageStore.RecordKill(pk.WeaponId, pk.Wcid, pk.Name, pk.Element, pk.Tier, pk.CastCount, 0);
                     recorded = true; how = "recent";
                     break;
                 }
@@ -3480,8 +3518,9 @@ public partial class CombatManager : IDisposable
             {
                 // Attribute to the last cast's shape (the AOE/ring that wiped the pack) so these
                 // kills group under that tier (e.g. "R2") instead of an unattributed row. Per-cast
-                // damage/casts-to-kill stays meaningless for AOE — we only count the kill.
-                _damageStore.RecordKill(_lastCastWeaponId, bestWcid, bestName, _lastCastElement, _lastCastTier, 1, 0);
+                // damage/casts-to-kill stays meaningless for AOE — we only count the kill (a
+                // count of 0 casts: "1" here pulled the average towards a one-shot).
+                _damageStore.RecordKill(_lastCastWeaponId, bestWcid, bestName, _lastCastElement, _lastCastTier, 0, 0);
                 recorded = true; how = "aoe";
             }
         }
@@ -3506,7 +3545,7 @@ public partial class CombatManager : IDisposable
         // cast at it, the pet's kill of the monster just left named the same name. The old hit
         // counted as an attack, so the selected monster was dropped as the dead one, kept off the
         // scan, and the selection ended "killed" - the bot went back to its own pick.
-        bool curAttacked = _fightTargetId != tid || _fightCastCount > 0 || _pendingOffensiveTargetId == tid
+        bool curAttacked = _fightTargetId != tid || CastsSinceTargeted > 0 || _pendingOffensiveTargetId == tid
                            || (tid != 0 && _hitAt.TryGetValue(tid, out DateTime curHitAt) && curHitAt >= _fightStartedAt);
         // A ring, wall or chain spell kills neighbours too. The server's health for the fight
         // target lands before its kill notice (ACE sends the 0 with the lethal hit), so a fight
@@ -3553,6 +3592,7 @@ public partial class CombatManager : IDisposable
             // The server health it was dropped on, so a report shows whether the drop was sure
             // (R-20261118-012228-179f).
             DropTarget($"killed (KillerNotification; {(_fightTargetId == tid ? DescribeFightHealthAge() : "not the fight being tracked")})");
+            ForgetFight(tid);
         }
         else if (pendingKillId == 0)
         {
@@ -3674,7 +3714,7 @@ public partial class CombatManager : IDisposable
         if (_lastFightWcid == 0) return;
         int id = activeTargetId;
         if (id == 0) return;
-        var pk = new PendingKill(_lastFightName, _lastFightWcid, _lastFightCount > 0 ? _lastFightCount : 1,
+        var pk = new PendingKill(_lastFightName, _lastFightWcid, _lastFightCount,
                                  _lastFightWeaponId, _lastFightElement, _lastFightTier, 0,
                                  RynthClock.Now.AddMilliseconds(RecentFightTtlMs));
         for (int i = _recentFights.Count - 1; i >= 0; i--)
@@ -3750,9 +3790,13 @@ public partial class CombatManager : IDisposable
         return "Physical";                            // Undef / vital drains
     }
 
-    /// <summary>Start tracking a fresh fight against <paramref name="targetId"/>: zero the damage tally, capture its wcid, resolve its HP.</summary>
+    /// <summary>Start tracking a fight against <paramref name="targetId"/>: zero the damage tally (or take up
+    /// this object's earlier one), capture its wcid, resolve its HP.</summary>
     private void BeginFight(int targetId)
     {
+        KeepFight();   // a straight switch from another target never went through DropTarget
+        _fightCastsCarried = 0;
+        _fightTargetDeleted = false;
         _fightTargetId = targetId;
         _fightDamage = 0;
         _fightCastCount = 0;
@@ -3773,6 +3817,7 @@ public partial class CombatManager : IDisposable
         _fightTargetName = _worldFilter[targetId]?.Name ?? "";
         if (_host.HasGetObjectWcid && _host.TryGetObjectWcid((uint)targetId, out uint wcid))
             _fightTargetWcid = wcid;
+        ResumeFight(targetId);
         ResolveFightHp();
     }
 
@@ -3812,7 +3857,7 @@ public partial class CombatManager : IDisposable
         // It is the real-Dereth value; a scaled tier scales it like the server does.
         if (_damageStore != null && _fightTargetWcid != 0)
         {
-            double manual = _damageStore.GetManualHp(_fightTargetWcid);
+            double manual = _damageStore.GetManualHp(_fightTargetWcid, _worldFilter[_fightTargetId]?.Name);
             if (manual > 0) { _fightTargetMaxHp = manual * scale; _fightHpEstimated = false; return; }
         }
 
@@ -4313,6 +4358,9 @@ public partial class CombatManager : IDisposable
 
         if (activeTargetId == 0)
         {
+            // A debuff wand swap ends with the fight (the target died, none are left): the weapons
+            // held before go back on through the weapons-back swap below.
+            if (DebuffSwapIdle()) return true;
             if (RearmAfterVitalsStep()) return true;
             // No valid target — go to Peace immediately to stop the client
             // from auto-running toward a distant monster.  The 500ms cooldown
@@ -4445,6 +4493,10 @@ public partial class CombatManager : IDisposable
         if (RunEnvironmentImpact(targetObj, currentDist))
             return true;
 
+        // Debuffs from a melee or missile weapon (2026-11-03): the target's debuffs make the wand the
+        // fight's weapon until they are on, then the weapon goes back (CombatManager.DebuffSwap.cs).
+        DebuffSwapStep(targetObj);
+
         // Melee/missile stall safety net (see CombatStallWatchdog). Holds the attack while
         // one of its steps is settling.
         if (RunStallWatchdog(targetObj, currentDist))
@@ -4483,6 +4535,7 @@ public partial class CombatManager : IDisposable
                 _tickWait = CombatLatencyTracker.Wait.Stance;
                 return true;
             }
+            NoteDebuffWeaponsBack();
         }
 
         bool useNative = _settings.UseNativeAttack && _host.HasNativeAttack;
@@ -4683,6 +4736,15 @@ public partial class CombatManager : IDisposable
                     return true;
                 }
 
+                // The wand was out for debuffs only and the weapon is on its way back (the equip
+                // above is skipped while the last cast resolves): no attack spell in between.
+                if (_debuffRestoreOwed && _debuffWandFor == 0)
+                {
+                    LastCombatSkipReason = "debuff-swap"; // D4 record-only
+                    _tickWait = CombatLatencyTracker.Wait.Stance;
+                    return true;
+                }
+
                 AttackWithMagic(targetObj);
 
                 // A wall held for its turn (2026-10-08): nothing was sent but a heading snap. End
@@ -4717,30 +4779,37 @@ public partial class CombatManager : IDisposable
                     return true;
                 }
 
-                // Don't restore the physical weapon on top of a cast just issued this tick
-                // (AttackWithMagic → MarkCombatCastIssued): the UseObject + re-equip below would
-                // truncate the in-flight gesture and strand Player.IsBusy. Defer one windup
-                // (bounded); _returnToPhysicalCombat stays true so the restore still runs after.
+                // Don't restore the stance on top of a cast just issued this tick
+                // (AttackWithMagic → MarkCombatCastIssued): a re-equip would truncate the
+                // in-flight gesture and strand Player.IsBusy. Defer one windup (bounded);
+                // _returnToPhysicalCombat stays true so the restore still runs after. Empty hands
+                // only: a weapon held before the wand goes back through the debuff swap's weapon
+                // choice, with the same guard (the equip above is skipped while a cast is in flight).
                 if (_returnToPhysicalCombat && !IsCastInFlight())
                 {
                     var rule2 = GetRuleForTarget(targetObj);
                     string elem2 = GetPreferredElement(targetObj, rule2);
                     // The debuff pass (DebuffAllBeforeAttacking) keeps the wand out until it is done too.
-                    if (rule2 != null && !HasPendingDebuffs(rule2, elem2) && !PassWantsDebuff())
+                    if (rule2 != null && CastablePendingDebuffs(rule2, elem2) == null && !PassWantsDebuff())
                     {
                         _returnToPhysicalCombat = false;
-                        if (_savedWeaponId != 0
-                            && (_weaponSwapGate == null || _weaponSwapGate.TryBeginSwap("combat-restore")))
-                        {
-                            _host.UseFor((uint)_savedWeaponId, "Combat", "wield the weapon again after casting");
-                            _savedWeaponId = 0;
-                        }
                         EquipWeaponAndSetStance(targetObj, "Auto");
                     }
                 }
             }
             else
             {
+                // Combat stops while the wand is out for debuffs (owner, 2026-11-03: "we switch from
+                // bow to wand all the time, but combat needs to stop"): no swing or shot between
+                // the weapon going away and coming back. The equip above holds the tick until the
+                // wand is in hand in Magic mode; this covers any tick that gets here anyway.
+                if (_debuffWandFor != 0)
+                {
+                    LastCombatSkipReason = "debuff-swap"; // D4 record-only
+                    _tickWait = CombatLatencyTracker.Wait.Stance;
+                    return true;
+                }
+
                 var rule = GetRuleForTarget(targetObj);
 
                 if (rule != null && _spellManager != null && !_returnToPhysicalCombat)
@@ -4750,30 +4819,20 @@ public partial class CombatManager : IDisposable
                     if (ownPending || _settings.DebuffAllBeforeAttacking)
                     {
                         int wandId = FindWandInItems();
-                        // This quick swap (UseObject wand + Magic in one go) can't work with a
-                        // melee/missile weapon in hand: ACE won't wield the wand over it and
-                        // denies Magic while it's wielded (see the dequip-first notes at the
-                        // top), and EquipWeaponAndSetStance would switch straight back anyway.
-                        // It only cost each new target a refused swap, a lost attack cycle and
-                        // the swap gate. Skip it then; it still runs when the hands are empty.
-                        // A shield or an off-hand weapon blocks the wand the same way (ACE refuses a caster beside it).
-                        // The debuff pass (DebuffAllBeforeAttacking) only takes the wand when the hands
-                        // are free; with a weapon in hand it doesn't run (no debuffs are cast there).
-                        bool handsBlocked = wandId != 0 && (FindWieldedNonWandWeapon(wandId) != 0 || OffhandInSlot() != 0);
-                        if (handsBlocked)
-                        {
-                            if (ownPending && !_physicalDebuffSkipWarned)
-                            {
-                                _physicalDebuffSkipWarned = true;
-                                _host.Log($"[CombatCast] debuffs for '{rule.Name}' skipped in {CombatModeName(CurrentCombatMode)} mode — can't swap to the wand with a weapon in hand");
-                                _host.WriteToChat($"[RynthAi] Debuffs aren't cast in melee/missile mode with a weapon in hand (the wand swap doesn't work there). Fighting without them.", 2);
-                            }
-                        }
-                        else if (wandId != 0 && (ownPending || PassWantsDebuff())
+                        // Empty hands only (an unarmed fighter): the quick swap, a use of the wand and
+                        // Magic in one go. With a melee or missile weapon or a shield in hand it
+                        // can't work (ACE won't wield the wand over it and denies Magic while it's
+                        // wielded, see the dequip-first notes at the top); that fight takes the debuff
+                        // wand swap instead (DebuffSwapStep, 2026-11-03), which used to be skipped
+                        // with "the wand swap doesn't work there". Only debuffs with a known spell
+                        // count, or a character without them would swap for them forever.
+                        // The debuff pass (DebuffAllBeforeAttacking) only takes this quick swap (hands
+                        // free); the debuff wand swap for a weapon in hand is the fight target's alone,
+                        // so with a weapon in hand the pass doesn't run.
+                        if (wandId != 0 && FindWieldedNonWandWeapon(wandId) == 0 && OffhandInSlot() == 0
+                            && ((ownPending && CastablePendingDebuffs(rule, elem) != null) || PassWantsDebuff())
                             && (_weaponSwapGate == null || _weaponSwapGate.TryBeginSwap("combat-debuff-wand")))
                         {
-                            // TODO: Save current equipped weapon when inventory API is available.
-                            _savedWeaponId = 0;
                             _returnToPhysicalCombat = true;
                             _host.UseFor((uint)wandId, "Combat", "wield the wand to cast");
                             _lastEquipTime = RynthClock.Now; // gate AttackWithMagic until wand is wielded
@@ -4883,6 +4942,7 @@ public partial class CombatManager : IDisposable
         bool eligible = _settings.BotAction == "Combat"
                         && activeTargetId != 0
                         && (physical || toggling)
+                        && _debuffWandFor == 0   // no swings on purpose while the wand goes on for debuffs
                         && currentDist <= range
                         && _worldFilter.GetHealthRatio(activeTargetId) != 0f
                         && !(mode == CombatMode.Missile && (now - _lastMissileNoAmmoAt).TotalMilliseconds < 3000);
@@ -5321,7 +5381,7 @@ public partial class CombatManager : IDisposable
 
         string castGate = _host.HasGetCastBusyState ? (_host.CanCastNow ? "open" : "closed") : "n/a";
         _host.Log($"[StallWatch]   gates: busy={BusyCount} castGate={castGate} castInFlight={IsCastInFlight()} faceHeld={_facingTarget} " +
-                  $"returnToPhysical={_returnToPhysicalCombat} stanceFlips={_stanceFlipAttempts} stanceStuck={Ago(_stanceStuckSince)} " +
+                  $"returnToPhysical={_returnToPhysicalCombat} debuffWand=0x{(uint)_debuffWandFor:X8} debuffRestore={_debuffRestoreOwed} stanceFlips={_stanceFlipAttempts} stanceStuck={Ago(_stanceStuckSince)} " +
                   $"wandWield(pending=0x{_wandPendingWieldId:X8} fails={_wandWieldFailCount}) " +
                   $"swapGate={(_weaponSwapGate == null ? "n/a" : $"{_weaponSwapGate.MsSinceLastSwap}ms ago by '{_weaponSwapGate.LastSwapBy}'")}");
 
@@ -5347,6 +5407,8 @@ public partial class CombatManager : IDisposable
 
         if (!_settings.IsMacroRunning)
         {
+            // A debuff wand swap ends; its weapons go back when the macro runs again.
+            DebuffSwapMacroStopped();
             // Clear turn motions once on the transition from running → stopped,
             // so the character doesn't spin indefinitely after a mid-turn stop.
             // Do NOT clear every frame — that blocks manual keyboard turning.
@@ -5440,6 +5502,22 @@ public partial class CombatManager : IDisposable
                 ? "[RynthAi] Combat: Boost Nav Priority is on but no nav route runs - hunting again."
                 : "[RynthAi] Combat: Boost Nav Priority is off - hunting again.");
         }
+
+        // Attack Through Doors: the door opener has the turn. Nothing is attacked until it is done, and the server's
+        // own attack is let go once, or it keeps walking the character into the door under the opener's use.
+        if (DoorHold?.Invoke() == true)
+        {
+            if (!_doorHeld)
+            {
+                _doorHeld = true;
+                int doorMode = CurrentCombatMode;
+                if (doorMode == CombatMode.Melee || doorMode == CombatMode.Missile)
+                    ReleaseServerAttack("a door is being opened (Attack Through Doors)", log: false);
+                _host.Log("[RynthAi] Combat: holding while a door is opened (Attack Through Doors)");
+            }
+            return;
+        }
+        _doorHeld = false;
 
         // Combat can run in Default/Combat, can interrupt navigation, and can interrupt looting
         // unless loot boost is on. Buffing always blocks combat — if buffs drop, the character dies.
@@ -5558,6 +5636,9 @@ public partial class CombatManager : IDisposable
         if (guessedTop > topPriority) topPriority = guessedTop;
         bool anyInRange = topPriority != int.MinValue;
         if (!anyInRange) topPriority = topAnyRange;
+        // Shooters first (CombatManager.Shooters.cs): with a monster holding a missile weapon in that tier,
+        // only those are candidates.
+        bool shootersOnly = NoteShooters(topPriority, anyInRange, acquireRange);
 
         // The best candidate by the scheme. Only monsters inside MonsterRange when any is: the
         // scan holds a locked target out to DisengageDistance (MonsterRange+3 by default) so a
@@ -5573,6 +5654,7 @@ public partial class CombatManager : IDisposable
             if (c.Id == _lockedTargetId) incInScan = c;
             if (PriorityOf(c.Id) < topPriority) continue;   // a higher-priority monster is in range
             if (anyInRange && c.Distance > acquireRange) continue;
+            if (shootersOnly && !_shootersThisTick.Contains(c.Id)) continue;   // a shooter goes first
             double key = SchemeKey(scheme, c);
             if (!haveBest || BetterCandidate(key, c, bestKey, best)) { best = c; bestKey = key; haveBest = true; }
         }
@@ -5605,8 +5687,12 @@ public partial class CombatManager : IDisposable
             // player's own pick (fight selected, /ra targetlock) isn't the bot's: once that pick ends,
             // priority decides again.
             bool priorityTakesOver = (!_settings.TargetLock || _lockByPlayer) && _lockedPriority < topPriority;
+            // Shooters first, as a tier inside the Priority: the same rule (Target Lock keeps the target).
+            bool shooterTakesOver = !priorityTakesOver && shootersOnly && (!_settings.TargetLock || _lockByPlayer)
+                && _lockedPriority >= topPriority && !IsShooter(_lockedTargetId);
             invalidWhy = gone ? "gone"
                 : priorityTakesOver ? $"priority {_lockedPriority} < {topPriority}"
+                : shooterTakesOver ? "a monster with a missile weapon goes first (Shooters first)"
                 : inc.Distance > acquireRange ? $"out of Monster Range, {inc.Distance:0.0} m"
                 : _blacklistManager.IsBlacklisted(_lockedTargetId) ? "blacklisted"
                 : _recentlyKilled.ContainsKey(_lockedTargetId) ? "suppressed"
@@ -5642,6 +5728,13 @@ public partial class CombatManager : IDisposable
                         _host.Log($"[CombatTarget] Target Lock keeps 0x{_lockedTargetId:X8} '{_worldFilter[_lockedTargetId]?.Name}' priority {_lockedPriority} " +
                                   $"over 0x{best.Id:X8} '{_worldFilter[best.Id]?.Name}' priority {PriorityOf(best.Id)} (it holds until the target dies or leaves Monster Range)");
                     }
+                    else if (shootersOnly && _lockedPriority >= topPriority && best.Id != _lockedTargetId
+                        && !IsShooter(_lockedTargetId) && _lockHeldOverLogged != (_lockedTargetId, best.Id))
+                    {
+                        _lockHeldOverLogged = (_lockedTargetId, best.Id);
+                        _host.Log($"[CombatTarget] Target Lock keeps 0x{_lockedTargetId:X8} '{_worldFilter[_lockedTargetId]?.Name}' over 0x{best.Id:X8} " +
+                                  $"'{_worldFilter[best.Id]?.Name}', which holds a missile weapon (Shooters first picks it next; the lock holds until the target dies or leaves Monster Range)");
+                    }
                     return;
                 }
                 switchWhy = onYou;
@@ -5674,7 +5767,8 @@ public partial class CombatManager : IDisposable
         // or a higher priority showed up; with the lock off, something clearly better). If
         // this floods the log, selection is thrashing again.
         int bestPriority = PriorityOf(best.Id);
-        LockTarget(best, bestPriority, $"{SchemeName(scheme)}: {DescribeSchemeValue(scheme, best)}, priority {bestPriority}, {DescribeTargetPos(best.Id)}", switchWhy);
+        string shooter = shootersOnly ? ", holds a missile weapon (Shooters first)" : "";
+        LockTarget(best, bestPriority, $"{SchemeName(scheme)}: {DescribeSchemeValue(scheme, best)}, priority {bestPriority}{shooter}, {DescribeTargetPos(best.Id)}", switchWhy);
     }
 
     /// <summary>
@@ -5903,7 +5997,8 @@ public partial class CombatManager : IDisposable
         _priorityZeroNoticeRules = rules;
         List<string>? zero = null;
         foreach (var rule in rules)
-            if (rule.Priority <= 0) (zero ??= new List<string>()).Add(string.IsNullOrWhiteSpace(rule.Name) ? "(unnamed)" : rule.Name);
+            if (rule.Priority <= 0 && MonsterRuleFields.IsSet(rule, MonsterRuleFields.Of("Priority")))
+                (zero ??= new List<string>()).Add(string.IsNullOrWhiteSpace(rule.Name) ? "(unnamed)" : rule.Name);
         if (zero == null) { _priorityZeroNoticeKey = ""; return; }
         string key = string.Join("|", zero).ToLowerInvariant();
         if (key == _priorityZeroNoticeKey) return;
@@ -5984,42 +6079,32 @@ public partial class CombatManager : IDisposable
 
     // Listed weapons whose wield requirement isn't met (logged once each).
     private readonly HashSet<int> _wieldReqNoted = new();
-    // Monsters tab weapons left out of the plan, by weapon and reason (logged once each).
-    private readonly HashSet<string> _fixedLeftOutNoted = new();
-
-    /// <summary>
-    /// A weapon set on the Monsters tab can't be used, so the next pick (often the monster's
-    /// weakness) takes over: say once why (R-20261130-200251-9dff).
-    /// </summary>
-    private void NoteFixedLeftOut(int id, string noteAs, string why)
-    {
-        if (_fixedLeftOutNoted.Add($"{id}:{why}"))
-            _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' left out: {why}. The next weapon choice applies.");
-    }
     // Listed weapons found not to be ours (logged once each).
     private readonly HashSet<int> _notCarriedNoted = new();
     internal const double NotCarriedGraceMs = 5000;
     private const double PlanCacheMs = 250;
 
-    private WeaponPlan ComputePlan(WorldObject target, MonsterRule? rule)
+    /// <param name="knownWcid">The monster's wcid when it is known without a live object
+    /// (<paramref name="target"/> then has id 0).</param>
+    /// <param name="trace">Set by a question about the choice (CombatManager.Resolver.cs): it collects
+    /// the weapons passed over and why, and nothing is logged, chatted or marked as told.</param>
+    private WeaponPlan ComputePlan(WorldObject target, MonsterRule? rule, uint knownWcid = 0, WeaponTrace? trace = null)
     {
-        var listed = ListedCandidates();
-        string ruleElement = rule != null && !string.IsNullOrEmpty(rule.DamageType)
-                             && !rule.DamageType.Equals("Auto", StringComparison.OrdinalIgnoreCase)
-            ? rule.DamageType : "";
+        var listed = ListedCandidates(trace);
+        string ruleElement = NamedElementOf(rule);
 
-        uint wcid = 0;
-        if (_host.HasGetObjectWcid && _host.TryGetObjectWcid((uint)target.Id, out uint tw)) wcid = tw;
+        uint wcid = knownWcid;
+        if (wcid == 0 && target.Id != 0 && _host.HasGetObjectWcid && _host.TryGetObjectWcid((uint)target.Id, out uint tw)) wcid = tw;
 
         // The weapon the player fixed, the first usable of (owner's rule, 2026-10-22, problem report
         // R-20261022-193411-fb72 "ignoring monster rules, specifically which weapon is set for the
         // mob type": a Monsters rule's weapon was imported, shown and kept from trade/sell, but
         // combat never read it, so the weakness pick wielded something else):
-        //   1. this monster's own Damage tab pick (by wcid)            - WeaponPlanner step 1
+        //   1. the Damage tab pick for exactly this monster            - WeaponPlanner step 1
         //   2. the matched Monsters rule's weapon (not the Default row) - step 1
         //   3. the Damage tab DEFAULT row's weapon                      - step 3 (a slayer beats it)
         //   4. the Monsters tab Default row's weapon                    - step 3
-        // Only 1 needs the wcid: a rule weapon still applies to a monster whose wcid isn't known.
+        // None needs the wcid: only a pick still kept in the damage store is looked up by it.
         // One the character can't wield now (a requirement, or refused) is left out quietly, it is
         // logged where the list drops it. A Damage tab pick must be in the Items list (an unlisted
         // fire wand was wielded that way, 2026-09-30); one that isn't is logged once. A Monsters tab
@@ -6039,87 +6124,117 @@ public partial class CombatManager : IDisposable
             // The weapon in hand is wielded already: its requirement was met when it went on (the
             // same exemption CandidateFor makes). A buffed skill that reads short now no longer
             // swaps the player's own pick away for the weakness pick.
-            if (id != InHandWeaponId() && !CanWieldNow(id))
-            {
-                // R-20261130-200251-9dff: a Monsters rule's weapon left out here went unsaid, so the
-                // weakness pick took over with nothing in the log to say why.
-                if (!listOnly)
-                    NoteFixedLeftOut(id, noteAs, SkillTooLowFor(id)
-                        ? "the server refused it lately (left out for a while)"
-                        : ElementTracker.AwaitingAppraisal(id)
-                            ? "its wield requirements aren't known yet (it is being appraised)"
-                            : "its wield requirement isn't met: " + (WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) ?? "?"));
-                return false;
-            }
+            if (id != InHandWeaponId() && !CanWieldNow(id)) { trace?.Skip(id, WeaponName(id), noteAs, "cannot wield now: " + WieldBlockReason(id)); return false; }
             if (!listed.Any(c => c.Id == id))
             {
-                if (listOnly) { NoteUnlisted(id, noteAs); return false; }
-                var extra = CandidateFor(id, null, InHandWeaponId(), admitCasters: false, noteAs + " weapon", out bool caster);
-                if (extra == null)
+                if (listOnly)
                 {
-                    if (caster && _unlistedNoted.Add(id))
-                        _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' is a caster and the character can't fight with magic: {CanMagicDiag()}");
-                    else if (_worldFilter[id] == null)
-                        NoteFixedLeftOut(id, noteAs, "the game doesn't know that item (not carried, or its id changed: pick the weapon again on the Monsters tab)");
+                    if (trace == null) NoteUnlisted(id, noteAs);
+                    else trace.Skip(id, WeaponName(id), noteAs, WhyNotCandidate(id));
                     return false;
                 }
-                if (_unlistedNoted.Add(id))
+                var extra = CandidateFor(id, null, InHandWeaponId(), admitCasters: false, noteAs + " weapon", out bool caster, trace);
+                if (extra == null)
+                {
+                    if (trace == null && caster && _unlistedNoted.Add(id))
+                        _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' is a caster and the character can't fight with magic: {CanMagicDiag()}");
+                    return false;
+                }
+                if (trace == null && _unlistedNoted.Add(id))
                     _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{extra.Name}' isn't in the Items list — using it (set on the Monsters tab)");
                 listed.Add(extra);
             }
             fixedId = id; fixedSource = source; fixedIsDefault = isDefault;
+            if (trace != null) trace.FixedSource = source;
             return true;
         }
-        if (wcid != 0 && _damageStore != null)
-            TryFixed((int)_damageStore.GetManualWeapon(wcid), "Damage tab", "Damage tab", false, listOnly: true);
-        if (ownRule)
-            TryFixed(rule!.WeaponId, "Monsters rule weapon", $"Monsters rule '{rule.Name}'", false, listOnly: false);
-        if (_damageStore != null)
-            TryFixed((int)_damageStore.GetDefaultWeapon(), "Damage tab default", "Damage tab default", true, listOnly: true);
-        if (defaultRule != null)
-            TryFixed(defaultRule.WeaponId, "Monsters Default weapon", "Monsters Default row", true, listOnly: false);
+        // A rule's weapon or pick that is gone is stood in for by one of its name (CombatManager.RuleWeapon.cs).
+        void TryNamed(MonsterRule r, bool pick, string source, string noteAs, bool isDefault)
+        {
+            int saved = pick ? r.WeaponPick!.Value : r.WeaponId;
+            if (fixedId != 0 || saved == 0) return;
+            string standIn;
+            int id = pick ? PickWeaponId(r, out standIn) : RuleWeaponId(r, out standIn);
+            if (!TryFixed(id, source, noteAs, isDefault, listOnly: pick) || standIn.Length == 0) return;
+            if (trace != null) trace.StandIn = standIn;
+            else if (_standInLogged.Add((saved, id)))
+                _host.Log($"[EquipDiag] Monsters rule '{MonsterRuleLabels.Label(r)}' {(pick ? "picked weapon" : "weapon")}: {standIn}");
+        }
+        uint picked = MonsterWeaponPick(wcid, target.Name, out MonsterRule? pickedOn);
+        if (pickedOn != null) TryNamed(pickedOn, true, "Damage tab", "Damage tab", false);
+        else TryFixed((int)picked, "Damage tab", "Damage tab", false, listOnly: true);
+        if (ownRule) TryNamed(rule!, false, "Monsters rule weapon", $"Monsters rule '{rule!.Name}'", false);
+        uint pickedDefault = DefaultWeaponPick(out MonsterRule? defaultOn);
+        if (defaultOn != null) TryNamed(defaultOn, true, "Damage tab default", "Damage tab default", true);
+        else TryFixed((int)pickedDefault, "Damage tab default", "Damage tab default", true, listOnly: true);
+        if (defaultRule != null) TryNamed(defaultRule, false, "Monsters Default weapon", "Monsters Default row", true);
 
         if (wcid != 0 && _damageStore != null)
         {
             uint best = _damageStore.GetBestWeapon(wcid);
-            if (best != 0 && !CanWieldNow((int)best)) best = 0;
-            if (best != 0 && !listed.Any(c => c.Id == (int)best)) { NoteUnlisted((int)best, "Damage tab learned"); best = 0; }
+            if (best != 0 && !CanWieldNow((int)best))
+            {
+                trace?.Skip((int)best, WeaponName((int)best), "Damage tab learned", "cannot wield now: " + WieldBlockReason((int)best));
+                best = 0;
+            }
+            if (best != 0 && !listed.Any(c => c.Id == (int)best))
+            {
+                if (trace == null) NoteUnlisted((int)best, "Damage tab learned");
+                else trace.Skip((int)best, WeaponName((int)best), "Damage tab learned", WhyNotCandidate((int)best));
+                best = 0;
+            }
             learnedId = (int)best;
         }
 
         // Launchers: their element is their ammo's, and one with no ammo to shoot isn't wielded
         // (CombatManager.Ammo.cs). Lists without a launcher come back unchanged.
-        var weak = WeaknessFor(target);
-        listed = ApplyAmmo(listed, ruleElement, weak);
+        var weak = target.Id == 0 ? WeaknessFor(wcid, target.Name) : WeaknessFor(target);
+        if (trace != null) trace.Weak = weak;
+        listed = ApplyAmmo(listed, ruleElement, weak, trace);
         // Slayers (PropertyInt 166 = the monster's PropertyInt 2) only when a listed weapon has one.
         int ctype = 0;
         if (listed.Any(c => c.SlayerType > 0))
         {
             ctype = CreatureTypeOf(wcid, target.Name, target.Id);
-            if (ctype == 0 && _slayerTypeUnknownNoted.TryAdd(wcid != 0 ? wcid.ToString() : target.Name ?? "", 0))
+            if (ctype == 0 && trace == null && _slayerTypeUnknownNoted.TryAdd(wcid != 0 ? wcid.ToString() : target.Name ?? "", 0))
                 _host.Log($"[EquipDiag] '{target.Name}' (wcid {wcid}): creature type not known yet (not appraised, not in the creature data) - no slayer check until it is");
         }
         // A weakness swap must beat the weapon in hand by WeaponSwapMinGainPct, but only while no
         // swap is under way: a launcher whose ammo already went into the pack is never kept.
         double minGain = _settings.WeaponSwapMinGainPct > 0 && SwapHoldsAllowed(InHandWeaponId())
             ? _settings.WeaponSwapMinGainPct / 100.0 : 0;
+        // The damage type is this monster's choice when a rule covering it sets it, not when it only
+        // comes from the DEFAULT row (inherited, MonsterRuleFields): that one is every monster's.
+        bool ownElement = ownRule && MonsterRuleFields.FromOwnRule(rule!, "DamageType");
         var plan = WeaponPlanner.Choose(listed, ruleElement, weak, e => CanCastElement(e, rule),
             fixedId, fixedSource, learnedId, ctype, fixedIsDefault, minGain, PreferredDamageFor(rule),
-            ruleIsOwn: ownRule, slayerMatchesElement: _settings.SlayerMatchesElement);
+            ruleIsOwn: ownElement, slayerMatchesElement: _settings.SlayerMatchesElement);
         // A damage type on the Default row is every monster's, not a choice for this one. A slayer
         // picked under Slayer Must Match Element is this monster's whatever rule it has.
-        if (plan.ForThisMonster && !plan.Slayer && !ownRule && (fixedId == 0 || fixedIsDefault))
+        if (plan.ForThisMonster && plan.Basis != WeaponBasis.Slayer && !ownElement && (fixedId == 0 || fixedIsDefault))
             plan = plan with { ForThisMonster = false };
         return plan;
     }
 
     /// <summary>The preferred damage type for a fight: the rule's own, else (Auto) the Default row's.</summary>
-    internal string PreferredDamageFor(MonsterRule? rule)
+    internal string PreferredDamageFor(MonsterRule? rule) => PreferredDamageFor(rule, out _);
+
+    /// <summary><see cref="PreferredDamageFor(MonsterRule?)"/>, saying which rule set it
+    /// (<paramref name="from"/>; null = neither does).</summary>
+    internal string PreferredDamageFor(MonsterRule? rule, out MonsterRule? from)
     {
+        from = rule;
         if (rule != null && DamageStyles.Parse(rule.PreferredDamage) != DamageStyle.Auto) return rule.PreferredDamage;
         var def = _settings.MonsterRules.Find(r => r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase));
+        from = def != null && DamageStyles.Parse(def.PreferredDamage) != DamageStyle.Auto ? def : null;
         return def?.PreferredDamage ?? "";
     }
+
+    /// <summary>The damage type a rule names ("" when it is Auto or there is no rule).</summary>
+    private static string NamedElementOf(MonsterRule? rule) =>
+        rule != null && !string.IsNullOrEmpty(rule.DamageType)
+        && !rule.DamageType.Equals("Auto", StringComparison.OrdinalIgnoreCase)
+            ? rule.DamageType : "";
 
     // PropertyInt 166 SlayerCreatureType, PropertyFloat 138 SlayerDamageBonus (ACE.Entity).
     private const uint PropSlayerCreatureType = 166, PropSlayerDamageBonus = 138;
@@ -6198,15 +6313,21 @@ public partial class CombatManager : IDisposable
     }
 
     /// <summary>The Items list's usable weapons, in list order, with their kind, element, rending and whether each is in hand.</summary>
-    internal List<WeaponCandidate> ListedCandidates()
+    internal List<WeaponCandidate> ListedCandidates() => ListedCandidates((WeaponTrace?)null);
+
+    private List<WeaponCandidate> ListedCandidates(WeaponTrace? trace)
     {
-        var list = ListedCandidates(admitCasters: false, out List<int>? leftOut);
+        int traced = trace?.Skipped.Count ?? 0;
+        var list = ListedCandidates(admitCasters: false, out List<int>? leftOut, trace);
         // A script choosing the attack spells (RynthAi.Combat) can attack with a caster whatever
         // War/Void training says, but only when the list has no melee/missile weapon to use:
         // a fighter's listed buff wand must not pull it out of melee.
         if (list.Count == 0 && leftOut != null && ScriptPicksAttack)
-            return ListedCandidates(admitCasters: true, out _);
-        if (list.Count == 0 && leftOut != null)
+        {
+            trace?.Skipped.RemoveRange(traced, trace.Skipped.Count - traced);
+            return ListedCandidates(admitCasters: true, out _, trace);
+        }
+        if (list.Count == 0 && leftOut != null && trace == null)
             foreach (int id in leftOut)
                 if (_wandRejectedNoted.Add(id))
                     _host.Log($"[EquipDiag] caster 0x{(uint)id:X8} '{_worldFilter[id]?.Name}' is not a combat weapon: {CanMagicDiag()}");
@@ -6215,7 +6336,7 @@ public partial class CombatManager : IDisposable
 
     /// <param name="admitCasters">Take listed casters even with War and Void untrained.</param>
     /// <param name="leftOut">The casters skipped for that (null when none).</param>
-    private List<WeaponCandidate> ListedCandidates(bool admitCasters, out List<int>? leftOut)
+    private List<WeaponCandidate> ListedCandidates(bool admitCasters, out List<int>? leftOut, WeaponTrace? trace)
     {
         leftOut = null;
         int inHand = InHandWeaponId();
@@ -6223,7 +6344,7 @@ public partial class CombatManager : IDisposable
         foreach (var r in _settings.ItemRules)
         {
             if (r.Id == 0 || list.Any(c => c.Id == r.Id)) continue;
-            var c = CandidateFor(r.Id, r.Element, inHand, admitCasters, "listed weapon", out bool casterLeftOut);
+            var c = CandidateFor(r.Id, r.Element, inHand, admitCasters, "listed weapon", out bool casterLeftOut, trace);
             if (casterLeftOut) (leftOut ??= new List<int>()).Add(r.Id);
             if (c != null) list.Add(c);
         }
@@ -6236,11 +6357,16 @@ public partial class CombatManager : IDisposable
     /// a requirement not met, ammo or a shield. <paramref name="what"/> names it in the log
     /// ("listed weapon", "Monsters rule 'X' weapon").
     /// </summary>
-    private WeaponCandidate? CandidateFor(int id, string? setElement, int inHand, bool admitCasters, string what, out bool casterLeftOut)
+    private WeaponCandidate? CandidateFor(int id, string? setElement, int inHand, bool admitCasters, string what, out bool casterLeftOut,
+        WeaponTrace? trace = null)
     {
         casterLeftOut = false;
         var wo = _worldFilter[id];
-        if (wo == null) return null;
+        if (wo == null)
+        {
+            trace?.Skip(id, WeaponName(id), what, "not carried (the client doesn't know it)");
+            return null;
+        }
         // Sold, dropped or traded: still known to the client, but not ours to wield (a sold
         // Flaming Greataxe was tried three times, the character standing in the fight, 2026-10-14).
         if (id != inHand && _worldFilter.PlayerHas(id) == false)
@@ -6250,19 +6376,30 @@ public partial class CombatManager : IDisposable
             // from the choice that way on 2026-10-17 and he fought bare-handed.
             if ((RynthClock.Now - _lastEquipTime).TotalMilliseconds >= NotCarriedGraceMs)
             {
-                if (_notCarriedNoted.Add(id))
+                if (trace != null) trace.Skip(id, wo.Name, what, "not carried (sold, dropped or traded?)");
+                else if (_notCarriedNoted.Add(id))
                     _host.Log($"[EquipDiag] {what} 0x{(uint)id:X8} '{wo.Name}' isn't in your pack (sold, dropped or traded?): skipped");
                 return null;
             }
         }
-        else _notCarriedNoted.Remove(id);
-        if (!admitCasters && !IsUsableCombatWeapon(id)) { casterLeftOut = true; return null; }
-        if (id != inHand && SkillTooLowFor(id)) return null;
+        else if (trace == null) _notCarriedNoted.Remove(id);
+        if (!admitCasters && !IsUsableCombatWeapon(id))
+        {
+            casterLeftOut = true;
+            trace?.Skip(id, wo.Name, what, "a caster, and the character doesn't fight with magic");
+            return null;
+        }
+        if (id != inHand && SkillTooLowFor(id))
+        {
+            trace?.Skip(id, wo.Name, what, "cannot wield now: " + WieldBlockReason(id));
+            return null;
+        }
         // A wield requirement the character doesn't meet: the client refuses the wield without
         // asking the server, so no "skill too low" answer ever comes (the Tetsubo, 2026-10-18).
         if (id != inHand && WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) is string unmet)
         {
-            if (_wieldReqNoted.Add(id))
+            if (trace != null) trace.Skip(id, wo.Name, what, "cannot wield now: " + unmet);
+            else if (_wieldReqNoted.Add(id))
             {
                 _host.Log($"[EquipDiag] {what} 0x{(uint)id:X8} '{wo.Name}' can't be wielded ({unmet}): left out of the weapon choice");
                 _host.WriteToChat($"[RynthAi] {wo.Name} can't be wielded ({unmet}), so combat doesn't use it.", 1);
@@ -6286,7 +6423,7 @@ public partial class CombatManager : IDisposable
     /// It is theirs to fight with even when it isn't in the Items list (owner, 2026-10-22).
     /// </summary>
     internal bool IsMonstersTabWeapon(int id) =>
-        id != 0 && _settings.MonsterRules.Exists(m => m.WeaponId == id);
+        id != 0 && (_settings.MonsterRules.Exists(m => m.WeaponId == id) || IsStandIn(id));
 
     // The weapon in hand, read live at most every InHandReadMs (the read walks the inventory).
     private int _inHandId;
@@ -6357,6 +6494,9 @@ public partial class CombatManager : IDisposable
     // The weapons of the last swing (main hand, off hand; 0 = none), and the vitals spell re-armed for.
     private int _fightMainId, _fightOffId;
     private DateTime _rearmedFor = DateTime.MinValue, _rearmStartedAt = DateTime.MinValue;
+    // This re-arm is for the end of a debuff wand swap, not a heal (the log says which).
+    private bool _rearmForDebuffs;
+    private string RearmWhy => _rearmForDebuffs ? "weapons back after debuffs" : "weapons back after heals";
     private const double RearmSettleMs = 1000, RearmGiveUpMs = 15_000;
 
     /// <summary>When the last heal, restam or remana spell went out (BuffManager); set by the plugin.</summary>
@@ -6380,8 +6520,14 @@ public partial class CombatManager : IDisposable
     /// </summary>
     private bool RearmAfterVitalsStep()
     {
-        if (!_settings.RearmAfterVitals || _fightMainId == 0) return false;
-        DateTime vital = LastVitalCastAt?.Invoke() ?? DateTime.MinValue;
+        // The end of a debuff wand swap with no target (2026-11-03) re-arms the same way, whatever
+        // Weapons Back After Heals says: that wand went on for the debuffs, never to stay in hand.
+        // A re-arm that finished or gave up since then settles what the swap owed.
+        if (_debuffRestoreOwed && _debuffRearmAt != DateTime.MinValue && _rearmedFor >= _debuffRearmAt) ClearDebuffRestore();
+        DateTime vital = _settings.RearmAfterVitals ? LastVitalCastAt?.Invoke() ?? DateTime.MinValue : DateTime.MinValue;
+        _rearmForDebuffs = _debuffRestoreOwed && _debuffWandFor == 0 && _debuffRearmAt > vital;
+        if (_rearmForDebuffs) vital = _debuffRearmAt;
+        if (_fightMainId == 0) return false;
         if (vital == DateTime.MinValue || vital <= _rearmedFor) return false;
         DateTime now = RynthClock.Now;
         if ((now - vital).TotalMilliseconds < RearmSettleMs) return false;   // another vitals spell may follow
@@ -6393,7 +6539,7 @@ public partial class CombatManager : IDisposable
         if ((now - _rearmStartedAt).TotalMilliseconds > RearmGiveUpMs)
         {
             _rearmedFor = vital;
-            _host.Log($"[EquipDiag] weapons back after heals: gave up after {RearmGiveUpMs / 1000:0} s (main 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}', off hand 0x{(uint)_fightOffId:X8} '{WeaponName(_fightOffId)}')");
+            _host.Log($"[EquipDiag] {RearmWhy}: gave up after {RearmGiveUpMs / 1000:0} s (main 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}', off hand 0x{(uint)_fightOffId:X8} '{WeaponName(_fightOffId)}')");
             return false;
         }
         // Still ours to wield: listed (or set on the Monsters tab), carried, not refused for skill.
@@ -6419,7 +6565,7 @@ public partial class CombatManager : IDisposable
         {
             if (_rearmStanceWanted != 0 && !RearmStanceStep(now)) return true;   // held a moment (the pacer): next tick
             _rearmedFor = vital;
-            _host.Log($"[EquipDiag] weapons back after heals: 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}'" +
+            _host.Log($"[EquipDiag] {RearmWhy}: 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}'" +
                       (offWanted ? $" and 0x{(uint)_fightOffId:X8} '{WeaponName(_fightOffId)}'" : "") + " in hand");
             return false;
         }
@@ -6443,7 +6589,7 @@ public partial class CombatManager : IDisposable
             _weaponSwapGate?.Hold(_handsGateBy, (long)_rearmSwap.GiveUpMs + 1000);
             _rearmSwapOpen = true;
             _rearmLastMoved = 0;
-            _host.Log($"[EquipDiag] weapons back after heals: 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}'" +
+            _host.Log($"[EquipDiag] {RearmWhy}: 0x{(uint)_fightMainId:X8} '{WeaponName(_fightMainId)}'" +
                       (offWanted ? $" + off hand 0x{(uint)_fightOffId:X8} '{WeaponName(_fightOffId)}'" : "") + $" (mode {mode})");
         }
 
@@ -6553,7 +6699,7 @@ public partial class CombatManager : IDisposable
         bool onlyOurPeace = a == null || (a.Kind == PacedKind.CombatMode && a.ModeTarget == CombatMode.NonCombat && a.Who == "Combat");
         if (!_host.ChangeCombatModeFor(_rearmStanceWanted, "Combat", "weapons back: the fight's stance", force: onlyOurPeace))
             return false;
-        _host.Log($"[EquipDiag] {(_rearmStanceForFight ? "weapons for the fight" : "weapons back after heals")}: {CombatModeName(_rearmStanceWanted)} mode");
+        _host.Log($"[EquipDiag] {(_rearmStanceForFight ? "weapons for the fight" : RearmWhy)}: {CombatModeName(_rearmStanceWanted)} mode");
         if (_rearmStanceForFight)
         {
             // Combat's own stance request (the wielded branch) waits its retry delay behind this one.
@@ -6630,6 +6776,10 @@ public partial class CombatManager : IDisposable
                 FinishRearmSwap(now, done: false, why: "the macro stopped");
                 if (fight) NoteFightSwapFailed(now, counted: false);
             }
+            // The debuff wand's swap no longer wanted (the debuffs are on, the target went): it stops
+            // once no step is on its way, rather than the heartbeat sending the next one.
+            else if (DebuffWandSwapUnwanted() && !_rearmSwap.InFlight)
+                FinishRearmSwap(now, done: false, why: "the debuffs no longer want the wand");
             // A target arriving doesn't end it: combat's equip points it at the fight's weapons, or ends
             // it for a wand (FightJoinsHandsSwap). Ending it freed the gate only after the full 3 s.
             else RearmSwapAdvance(now);
@@ -6777,11 +6927,25 @@ public partial class CombatManager : IDisposable
     {
         name ??= "";
         int ctype = CreatureTypeOf(wcid, name, objectId);
-        string learned = wcid != 0 ? _damageStore?.GetBestElement(wcid) ?? "" : "";
         IReadOnlyList<string>? seeded = null;
         try { seeded = MobSeedLookup?.Invoke(wcid, name); }
         catch { seeded = null; }   // a bad seed file must never stop element choice
-        return CreatureWeakness.Rank(wcid, name, ctype, learned, seeded);
+        // What this character learned counts only where the server's table has nothing: a finished
+        // element probe, else an element that beat another (MonsterDamageStore.Learned.cs).
+        LearnedElement learned = default;
+        if (wcid != 0 && _damageStore != null && !CreatureWeakness.HasTableRow(wcid, name))
+        {
+            if (_damageStore.TryGetProbeResult(wcid, out var probe))
+                return CreatureWeakness.FromProbe(probe, CreatureWeakness.Rank(wcid, name, ctype, null, seeded));
+            if (!_damageStore.TryGetLearnedElement(wcid, _damageStore.Difficulty, out learned)) learned = default;
+        }
+        var ranking = CreatureWeakness.Rank(wcid, name, ctype, learned.Element, seeded);
+        if (learned.Element != null && ranking is { IsLearned: true })
+        {
+            ranking.Samples = learned.Samples;
+            ranking.Note = learned.Describe();
+        }
+        return ranking;
     }
 
     // Server replies seen when the last combat wield was sent (UseDone / WeenieError sequence).
@@ -6858,6 +7022,11 @@ public partial class CombatManager : IDisposable
         DateTime now = RynthClock.Now;
         FoldServerAnswer(SwapTracker, now);
         var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster);
+        // The debuff wand swap's own wand and the weapon going back (2026-11-03) aren't a weapon
+        // choice changing its mind: bow -> wand -> bow on one target is the point, so no flip-flop
+        // or window hold. A weapon resting after failed tries still rests.
+        if (step == WeaponSwapTracker.Step.Hold && !SwapTracker.HoldIsRest && IsDebuffSwapChoice(chosenId))
+            step = WeaponSwapTracker.Step.Swap;
         if (SwapTracker.Notice != null)
         {
             _host.Log($"[EquipDiag] {SwapTracker.Notice}");
@@ -7167,19 +7336,65 @@ public partial class CombatManager : IDisposable
     /// From peace mode, ask for Melee (with the stance backoff) and hold the attack until it
     /// lands: ACE drops a melee attack sent outside Melee mode, and the no-damage blacklist
     /// then sidelined every target one after another.
+    /// With a caster in hand the server refuses Melee ("cannot enter melee mode with a wand out"):
+    /// that is said once and Melee asked for again only every 15-60 s (<see cref="CasterBlocksUnarmed"/>).
+    /// <paramref name="why"/> says why there is no weapon, for that chat line.
     /// </summary>
-    private bool EnsureUnarmedStance()
+    private bool EnsureUnarmedStance(WorldObject target, string why)
     {
         if (CurrentCombatMode != CombatMode.NonCombat)
         {
             ResetStanceFlipBackoff();
+            _casterBlocksUnarmed.Clear();
             return true;
         }
+        int inHand = InHandWeaponId();
+        if (inHand != 0 && WeaponKind(inHand) == CombatMode.Magic)
+            return HoldUnarmedForCaster(target, inHand, why);
+        _casterBlocksUnarmed.Clear();
         if ((RynthClock.Now - lastStanceAttempt).TotalMilliseconds > StanceRetryDelayMs()
             && _host.ChangeCombatModeFor(CombatMode.Melee, "Combat", "stance"))
         {
             lastStanceAttempt = RynthClock.Now;
             NoteStanceFlipSent();
+        }
+        return false;
+    }
+
+    private readonly CasterBlocksUnarmed _casterBlocksUnarmed = new();
+
+    private static long NowMs() => RynthClock.Now.Ticks / TimeSpan.TicksPerMillisecond;
+
+    private string ProfileNameForChat() =>
+        string.IsNullOrWhiteSpace(_settings.SelectedProfile) ? "Default" : _settings.SelectedProfile;
+
+    /// <summary>
+    /// No weapon for <paramref name="target"/>, in peace, a caster (<paramref name="casterId"/>) in
+    /// hand: the server won't go to Melee mode. Said once in chat; Melee asked for again only on the
+    /// back-off (<see cref="CasterBlocksUnarmed"/>). The attack waits (false), as it did while the
+    /// request was out; the character stays in peace with the caster in hand.
+    /// </summary>
+    private bool HoldUnarmedForCaster(WorldObject target, int casterId, string why)
+    {
+        long now = NowMs();
+        var list = _settings.ItemRules;
+        _casterBlocksUnarmed.Note(now, list, list.Count);
+        string monster = string.IsNullOrEmpty(target.Name) ? $"0x{(uint)target.Id:X8}" : target.Name;
+        string caster = WeaponName(casterId);
+        if (_casterBlocksUnarmed.ShouldTell(now))
+        {
+            string line = $"[RynthAi] Can't fight {monster}: {why}, and a caster ({caster}) is in hand, so the server won't go to melee mode. " +
+                          $"Add a weapon to the Items list, or put the caster away. Until then melee mode is asked for only every {CasterBlocksUnarmed.FirstRetryMs / 1000}-{CasterBlocksUnarmed.MaxRetryMs / 1000} s.";
+            _host.Log(line);
+            _host.WriteToChat(line, 2);
+        }
+        LastCombatSkipReason = "caster-blocks-melee";
+        if (_casterBlocksUnarmed.Due(now) && _host.ChangeCombatModeFor(CombatMode.Melee, "Combat", "stance (unarmed, caster in hand)"))
+        {
+            lastStanceAttempt = RynthClock.Now;
+            NoteStanceFlipSent();
+            long next = _casterBlocksUnarmed.Sent(now);
+            _host.Log($"[EquipDiag] no weapon for '{monster}' ({why}) and caster 0x{(uint)casterId:X8} '{caster}' in hand: asked for melee mode (try {_casterBlocksUnarmed.Sends}); the next in {next / 1000} s");
         }
         return false;
     }
@@ -7199,6 +7414,10 @@ public partial class CombatManager : IDisposable
 
         string desired = monsterWeakness;
         targetWeaponId = ChooseWeapon(target, rule, ref desired, out string weaponSource);
+        // A debuff wand swap (2026-11-03): the wand while the target's debuffs are due, then the
+        // weapon held before it (CombatManager.DebuffSwap.cs).
+        targetWeaponId = DebuffWeaponFor(target, targetWeaponId, ref weaponSource);
+        bool debuffSwap = IsDebuffSwapChoice(targetWeaponId);
 
         if (targetWeaponId == 0 && CanAttackWithMagic)
         {
@@ -7212,7 +7431,7 @@ public partial class CombatManager : IDisposable
                 _lastEquipDiagAt = RynthClock.Now;
                 _host.Log($"[EquipDiag] no weapon found (source=none, desired='{desired}', ItemRules={_settings.ItemRules.Count}, MonsterRule='{rule?.Name ?? "null"}', {CanMagicDiag()}) - proceeding unarmed");
             }
-            return EnsureUnarmedStance();
+            return EnsureUnarmedStance(target, $"the active settings profile '{ProfileNameForChat()}' has no weapon for it in its Items list");
         }
 
         var weaponObj = _worldFilter[targetWeaponId];
@@ -7223,8 +7442,9 @@ public partial class CombatManager : IDisposable
                 _lastEquipDiagAt = RynthClock.Now;
                 _host.Log($"[EquipDiag] weapon 0x{targetWeaponId:X8} not in WorldFilter (source={weaponSource}) — proceeding unarmed");
             }
-            return EnsureUnarmedStance();
+            return EnsureUnarmedStance(target, $"the weapon the active settings profile '{ProfileNameForChat()}' picks for it isn't in your inventory");
         }
+        _casterBlocksUnarmed.Clear();   // a weapon to wield: the caster-in-hand hold (if any) is over
 
         // Fast Weapon Swap: a hands swap is under way (weapons back after heals, or this one): it goes on
         // with this fight's weapons, or ends for a wand. True = wait for it.
@@ -7295,7 +7515,10 @@ public partial class CombatManager : IDisposable
         {
             var step = SwapStepFor(targetWeaponId, inHand, ForThisMonster(targetWeaponId), weaponSource);
             if (step == WeaponSwapTracker.Step.Wait) { NoteWeaponHold(wantedId, inHand, ""); if (inHand != 0) _equippedWeaponId = inHand; return false; }
-            if (step == WeaponSwapTracker.Step.Swap && inHand != 0
+            // The debuff swap's own wand and the weapon going back: no low-health or settle hold
+            // either (a wand kept for a nearly dead target would leave a melee character standing
+            // with it). See SwapStep for the flip-flop hold.
+            if (step == WeaponSwapTracker.Step.Swap && inHand != 0 && !debuffSwap
                 && SwapDeferReason(target, targetWeaponId, inHand, out bool settling) is string defer)
             {
                 LogSwapDefer(targetWeaponId, inHand, defer);
@@ -7348,6 +7571,15 @@ public partial class CombatManager : IDisposable
         // went Magic, peace, bare hands, peace, Magic.
         if (WandSwapRules.UseHandsSwap(_settings.FastWeaponSwap, allowWield, inHand, targetWeaponId, WeaponKind(inHand))
             && TryStartFightHandsSwap(target, rule, targetWeaponId, desiredMode))
+        {
+            LastCombatSkipReason = "hand-swap";
+            return false;
+        }
+        // The other way for the debuffs (2026-11-03): a weapon or a shield in hand and the wand wanted,
+        // the hands swap buffing uses. Off, or it can't start: the wand branch below (dequip first).
+        if (_settings.FastWeaponSwap && allowWield && desiredMode == CombatMode.Magic && DebuffWandWanted(target.Id)
+            && targetWeaponId == _debuffWandId && inHand != targetWeaponId && (inHand != 0 || OffhandInSlot(fresh: true) != 0)
+            && TryStartDebuffWandSwap(target, targetWeaponId))
         {
             LastCombatSkipReason = "hand-swap";
             return false;
@@ -8320,8 +8552,7 @@ public partial class CombatManager : IDisposable
         // missile-weapon slot and is its own ammo. Launchers don't stack; thrown weapons do.
         // Without this, a thrown-weapon character never counted as having ammo and combat
         // held its target in the wrong mode forever.
-        if ((loc & MissileWeaponSlot) != 0 && item.ObjectClass == AcObjectClass.MissileWeapon
-            && item.Values(LongValueKey.MaxStackSize, 0) > 1)
+        if ((loc & MissileWeaponSlot) != 0 && IsThrownWeapon(item))
             return true;
 
         // Name-based fallback for items in non-ammo slots that still match
@@ -8501,29 +8732,28 @@ public partial class CombatManager : IDisposable
     //  MAGIC COMBAT SYSTEM
     // ══════════════════════════════════════════════════════════════════════════
 
-    internal MonsterRule? GetRuleForTarget(WorldObject? target)
+    /// <summary>The Monsters rule that applies to <paramref name="target"/>: its own
+    /// (<see cref="OwnRuleFor"/>), else the DEFAULT row.</summary>
+    private MonsterRule? GetRuleForTarget(WorldObject? target)
     {
         if (target == null) return null;
-
-        string metaState = _settings.CurrentState ?? "Default";
-
-        // The most specific rule wins (MonsterRuleMatch): the longest name the monster's name
-        // contains, its expression true when it has one; then a nameless expression rule; else
-        // the DEFAULT row. It was the first match in list order, so a rule for one kind and a
-        // root-name rule for every kind ("Gloom Shadow") won by where each sat (2026-12-08).
-        // An expression with no evaluator is false, as before.
-        var rule = MonsterRuleMatch.Find(_settings.MonsterRules, target.Name, r => r.Name, r => r.MatchExpression,
-            (r, expr) => _monsterMatchEval?.Evaluate(expr, target, metaState) ?? false);
-        return rule ?? DefaultMonsterRule();
+        return OwnRuleFor(target, target.Name) ?? DefaultMonsterRule();
     }
 
-    /// <summary>
-    /// The Monsters rule for a monster known only by name (no expression is evaluated: a named rule
-    /// matches by name alone), else the DEFAULT row. Pets and /ra equipfor use it.
-    /// </summary>
-    internal static MonsterRule? RuleForName(List<MonsterRule> rules, string? monsterName) =>
-        MonsterRuleMatch.Find(rules, monsterName, r => r.Name)
-        ?? rules.Find(r => MonsterRuleMatch.IsDefault(r.Name));
+    /// <summary>The Monsters rule other than DEFAULT that covers a monster named
+    /// <paramref name="name"/>, in <see cref="MonsterRuleMatch"/>'s order; null = none.
+    /// <paramref name="monster"/> is what match expressions are judged against; without it a rule
+    /// with an expression never matches.</summary>
+    internal MonsterRule? OwnRuleFor(WorldObject? monster, string name)
+    {
+        Func<MonsterRule, bool>? expressionTrue = null;
+        if (monster != null)
+        {
+            string metaState = _settings.CurrentState ?? "Default";
+            expressionTrue = r => _monsterMatchEval?.Evaluate(r.MatchExpression, monster, metaState) ?? false;
+        }
+        return MonsterRuleMatch.Find(_settings.MonsterRules, name, expressionTrue);
+    }
 
     /// <summary>The Monsters tab's DEFAULT line (the catch-all rule), or null.</summary>
     private MonsterRule? DefaultMonsterRule() => _settings.MonsterRules.FirstOrDefault(
@@ -8617,12 +8847,24 @@ public partial class CombatManager : IDisposable
         var rule = GetRuleForTarget(target);
         string element = GetPreferredElement(target, rule);
 
-        BeginDebuffPass();   // Debuff every monster in range before attacking: the fight's first cast begins it
+        // Debuff every monster in range before attacking: the fight's first cast begins it. Not a cast
+        // on the debuff wand swap (a weapon fight): the pass doesn't run there, and begun it would
+        // hold the pet summon for nothing.
+        if (!DebuffWandWanted(activeTargetId)) BeginDebuffPass();
         if (rule != null
             && NextDebuffFor(activeTargetId, rule, element, RynthClock.Now, out string debuffKey, out int debuffSpellId, out int castTier, out bool renewal))
         {
             if (ManaHoldsCast(debuffSpellId)) return;   // mana reserve: Stamina to Mana first, or regenerate
             CastDebuffAt(activeTargetId, target.Name, debuffKey, debuffSpellId, castTier, renewal);
+            return;
+        }
+
+        // The wand is out for the debuffs only (a melee or missile fight, CombatManager.DebuffSwap.cs):
+        // no attack spell. The weapon goes back once the last debuff's result is in. The debuff pass
+        // doesn't run on this swap (it is the fight target's debuffs only).
+        if (DebuffWandWanted(activeTargetId))
+        {
+            LastCombatSkipReason = "debuff-swap"; // D4 record-only
             return;
         }
 
@@ -8661,6 +8903,23 @@ public partial class CombatManager : IDisposable
                     _host.Log($"[CombatCast] no {element} attack spell known: casting {alt} instead");
                 element = alt; offensiveSpellId = altId; isRing = altRing; castShape = altShape;
                 break;
+            }
+        }
+        // A monster nothing is known about: this cast may try another element (CombatManager.Probe.cs).
+        bool probing = false;
+        if (offensiveSpellId != 0 && !isRing && castShape != ShapeWall && _fightTargetWcid != 0 && activeTargetId == _fightTargetId
+            && ProbeElementFor(target, _fightTargetWcid, _fightTargetName, rule, element, CastingWand(0), activeTargetId) is { } probe)
+        {
+            if (probe.Done) _damageStore?.MarkProbed(_fightTargetWcid, _fightTargetName, probe.SpellLevel, probe.Elements);
+            else if (probe.Element.Equals(element, StringComparison.OrdinalIgnoreCase)) probing = true;
+            else
+            {
+                int tryId = FindBestShapedSpell(probe.Element, rule, out bool tryRing, out int tryShape, arcTargetId: activeTargetId);
+                if (tryId != 0 && !tryRing && tryShape != ShapeWall)
+                {
+                    element = probe.Element; offensiveSpellId = tryId; isRing = tryRing; castShape = tryShape;
+                    probing = true;
+                }
             }
         }
         LogArcChoice(rule, target, castShape);
@@ -8731,10 +8990,7 @@ public partial class CombatManager : IDisposable
                 // Tier = the LEVEL of the spell actually cast (1-8), not the caster's highest
                 // castable tier (which made every magic kill record tier 8). Fall back to the
                 // old max-tier only if the level can't be derived, so it never regresses to blank.
-                int castLevel = SpellTableStub.GetById(offensiveSpellId)?.Level ?? 0;
-                // Walls have no tier in their names: their level from their power (2026-10-08).
-                if (castLevel <= 0 && SpellDatabase.TryGetCategoryAndPower(offensiveSpellId, out _, out int castPower))
-                    castLevel = SpellDatabase.LevelFromPower(castPower);
+                int castLevel = SpellLevelOf(offensiveSpellId);
                 int castTierMag = castLevel > 0 ? castLevel : Math.Max(warTier, voidTier);
                 // Ring spells are stored as a NEGATIVE tier so the Damage tab can render them as
                 // "R<level>" (e.g. a level-2 ring = -2 -> "R2"); non-ring stays positive; 0 = none.
@@ -8742,6 +8998,8 @@ public partial class CombatManager : IDisposable
                 // must not mix with the single-target tier of the same level. (The Damage tab shows
                 // them as "R<level>" until it has a label of its own for walls.)
                 _lastCastTier     = multiTarget ? -castTierMag : castTierMag;
+                NoteSentCast(SpellTableStub.GetById(offensiveSpellId)?.Name, _lastCastWeaponId, element, _lastCastTier);
+                if (probing) _damageStore?.NoteProbeTry(_fightTargetWcid, _fightTargetName, element, castTierMag);
                 // Record the latest tier used vs this monster so the Damage tab's collapsed row
                 // reflects it immediately (covers ring casts, which skip RecordHit).
                 if (_fightTargetWcid != 0) _damageStore?.NoteCast(_fightTargetWcid, _lastCastTier, _fightTargetName);
@@ -8784,9 +9042,7 @@ public partial class CombatManager : IDisposable
 
     private string GetPreferredElement(WorldObject? target, MonsterRule? rule)
     {
-        if (rule != null && !string.IsNullOrEmpty(rule.DamageType) &&
-            !rule.DamageType.Equals("Auto", StringComparison.OrdinalIgnoreCase))
-            return rule.DamageType;
+        if (NamedElementOf(rule) is { Length: > 0 } named) return named;
 
         // Auto: the same plan the weapon choice makes (WeaponPlanner), so the spell and the
         // wand agree: the weakest element a listed wand has (ties go to the wand in hand),
@@ -8824,7 +9080,7 @@ public partial class CombatManager : IDisposable
     /// hand doesn't choose the spell. A wand whose element isn't known yet, or isn't castable
     /// (Nether without Void), leaves the plan's element.
     /// </summary>
-    private string? HeldWandElement(WeaponPlan plan, MonsterRule? rule)
+    private string? HeldWandElement(WeaponPlan plan, MonsterRule? rule, bool quiet = false)
     {
         int hand = InHandWeaponId();
         if (hand == 0 || plan.WeaponId == 0 || hand == plan.WeaponId) return null;
@@ -8833,7 +9089,7 @@ public partial class CombatManager : IDisposable
         string elem = c?.Element ?? WeaponElements.Normalize(ElementTracker.Read(hand, wo.Name).Element);
         if (elem.Length == 0 || elem.Equals(plan.Element, StringComparison.OrdinalIgnoreCase) || !CanCastElement(elem, rule)) return null;
         var key = (plan.WeaponId, hand, elem);
-        if (key != _heldWandElemLogged)
+        if (!quiet && key != _heldWandElemLogged)
         {
             _heldWandElemLogged = key;
             _host.Log($"[CombatCast] the plan's wand 0x{(uint)plan.WeaponId:X8} '{WeaponName(plan.WeaponId)}' ({plan.Element}) isn't in hand: casting {elem}, the element of 0x{(uint)hand:X8} '{wo.Name}' in hand");
@@ -8868,17 +9124,8 @@ public partial class CombatManager : IDisposable
         foreach (var debuffKey in BuildDebuffList(rule, element))
         {
             if (_debuffs.IsOn(targetId, debuffKey, now)) continue;
-            int id;
-            int castTier;
-            if (debuffKey.StartsWith("Vuln:"))
-                id = FindBestVulnSpellWithTier(debuffKey.Substring(5), out castTier);
-            else if (debuffKey.StartsWith("Custom:"))
-                id = FindBestCustomDebuffWithTier(debuffKey.Substring(7), out castTier);
-            else if (debuffKey.StartsWith("Void:"))
-                id = FindBestVoidDebuffWithTier(debuffKey.Substring(5), out castTier);
-            else
-                id = FindBestDebuffSpellWithTier(debuffKey, out castTier);
-            if (id == 0) continue;
+            int id = DebuffSpellFor(debuffKey, out int castTier);   // CombatManager.DebuffSwap.cs
+            if (id == 0) { NoteDebuffUncastable(rule, debuffKey); continue; }
             key = debuffKey;
             spellId = id;
             tier = castTier;
@@ -8907,7 +9154,9 @@ public partial class CombatManager : IDisposable
             _pendingDebuffFromPass = false;
             _waitingForDebuffResult = true;
             _pendingDebuffCastTime = RynthClock.Now;
-            _host.WriteToChat($"[RynthAi] {(renewal ? "Renewing" : "Casting")}: {debuffKey} (T{castTier}) on {targetName}", 5);
+            RoutineChat.Write(_host, _settings.ChatCasting, $"[RynthAi] {(renewal ? "Renewing" : "Casting")}: {debuffKey} (T{castTier}) on {targetName}", 5);
+            if (DebuffWandWanted(targetId))
+                _host.Log($"[CombatCast] debuff swap: casting {debuffKey} (T{castTier}) on 0x{(uint)targetId:X8} '{targetName}'");
             return true;
         }
         catch { return false; }
@@ -9051,40 +9300,33 @@ public partial class CombatManager : IDisposable
         tier = 0;
         if (_spellManager == null) return 0;
 
-        if (!DebuffSpells.TryGetValue(debuffType, out string[]? spellInfo) || spellInfo.Length < 2) return 0;
+        if (!DebuffSpells.TryGetValue(debuffType, out var spell)) return 0;
 
-        string tieredBase = spellInfo[0];
-        string loreName   = spellInfo[1];
-
-        int maxTier = EffectiveMaxTier(AcSkillType.CreatureEnchantment);
-
-        if (maxTier >= 8) { int id = TrySpellByName($"Incantation of {tieredBase}"); if (id != 0) { tier = 8; return id; } }
-        if (maxTier >= 7 && !string.IsNullOrEmpty(loreName)) { int id = TrySpellByName(loreName); if (id != 0) { tier = 7; return id; } }
-
-        for (int t = Math.Min(maxTier, 7); t >= 1; t--)
-        {
-            int id = TrySpellByName($"{tieredBase} {GetRomanNumeral(t)}");
-            if (id != 0) { tier = t; return id; }
-        }
-        return 0;
+        return FindBestTieredSpell(spell.Base, spell.Level7, EffectiveMaxTier(spell.School), out tier);
     }
 
     private int FindBestVulnSpellWithTier(string element, out int tier)
     {
         tier = 0;
         if (_spellManager == null) return 0;
-        if (!VulnSpells.TryGetValue(element, out string[]? vulnBases)) return 0;
+        if (!VulnSpells.TryGetValue(element, out var spell)) return 0;
 
-        int maxTier = EffectiveMaxTier(AcSkillType.CreatureEnchantment);
+        // Every vulnerability is Life Magic.
+        return FindBestTieredSpell(spell.Base, spell.Level7, EffectiveMaxTier(AcSkillType.LifeMagic), out tier);
+    }
 
-        foreach (string baseName in vulnBases)
+    /// <summary>The best known level of a spell line at or under <paramref name="maxTier"/>: the
+    /// Incantation, then the separately named level 7, then the numbered levels.</summary>
+    private int FindBestTieredSpell(string baseName, string level7, int maxTier, out int tier)
+    {
+        tier = 0;
+        if (maxTier >= 8) { int id = TrySpellByName($"Incantation of {baseName}"); if (id != 0) { tier = 8; return id; } }
+        if (maxTier >= 7) { int id = TrySpellByName(level7); if (id != 0) { tier = 7; return id; } }
+
+        for (int t = Math.Min(maxTier, 7); t >= 1; t--)
         {
-            if (maxTier >= 8) { int id = TrySpellByName($"Incantation of {baseName}"); if (id != 0) { tier = 8; return id; } }
-            for (int t = Math.Min(maxTier, 7); t >= 1; t--)
-            {
-                int id = TrySpellByName($"{baseName} {GetRomanNumeral(t)}");
-                if (id != 0) { tier = t; return id; }
-            }
+            int id = TrySpellByName($"{baseName} {GetRomanNumeral(t)}");
+            if (id != 0) { tier = t; return id; }
         }
         return 0;
     }
@@ -9481,12 +9723,16 @@ public partial class CombatManager : IDisposable
     }
 
     /// <param name="arcTargetId">The target this cast goes to. An Arc is then cast only when its
-    /// flight path there is clear (see <see cref="ChooseCastShape"/>). 0 = no test (element
-    /// probes, tests of the plain shape choice).</param>
-    internal int FindBestShapedSpell(string element, MonsterRule? rule, out bool isRing, out int castShape, int arcTargetId)
+    /// flight path there is clear (see <see cref="ChooseCastShape"/>). 0 = no test (Auto's element
+    /// questions, tests of the plain shape choice).</param>
+    /// <param name="asking">The answer is what would be cast at that target, not a cast (element
+    /// probing asks each element): nothing is said about a ring or wall that isn't cast.</param>
+    internal int FindBestShapedSpell(string element, MonsterRule? rule, out bool isRing, out int castShape, int arcTargetId,
+        bool asking = false)
     {
         isRing = false;
         castShape = -1;
+        bool say = arcTargetId != 0 && !asking;
         if (arcTargetId != 0) _lastShapeArcGaveWay = false;
         if (_spellManager == null) return 0;
 
@@ -9531,12 +9777,12 @@ public partial class CombatManager : IDisposable
                 // Said for the cast itself only: the element probes (Auto's weakness pick, the
                 // wand-in-hand check) ask every element, and used to report rings of elements
                 // that were never going to be cast.
-                if (arcTargetId != 0) ReportNoRingKnown(element, skill, useVoid);
+                if (say) ReportNoRingKnown(element, skill, useVoid);
             }
         }
         // A rule with Ring on that casts no ring says why in the log (2026-11-06: "it doesn't like
         // to use rings even when set" - nothing said that too few monsters were near).
-        if (ringOn && arcTargetId != 0 && ringId == 0)
+        if (ringOn && say && ringId == 0)
             NoteRingNotCast(rule!, ringNear, ringDue);
 
         // Wall override (Wall Range on): a wall when enough monsters are in its path toward the
@@ -9546,6 +9792,7 @@ public partial class CombatManager : IDisposable
         // when it already faces the target.
         int wallId = 0;
         bool wallDue = false;
+        if (say && rule != null && rule.UseWall && _settings.WallRange <= 0) NoteWallRangeOff(rule);
         if (!ringDue && arcTargetId != 0 && rule != null && rule.UseWall && _settings.WallRange > 0
             && CountMonstersInWallPath(_settings.WallRange, arcTargetId) >= Math.Max(1, _settings.MinWallTargets)
             && (_host.HasTurnToHeading || GetFacingError(arcTargetId) <= WallFaceToleranceDeg))

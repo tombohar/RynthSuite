@@ -406,7 +406,8 @@ public class MissileCraftingManager
 
         if (made) _combinesCompleted++; else _topOffFailed++;
         if (_topOff) _phaseStart = RynthClock.Now;   // each combine of a top-off gets its own timeout
-        ChatLog(made ? $"Craft confirmed ({_combinesCompleted}/{_totalCombines})" : $"Combine failed ({_topOffFailed})");
+        if (made) ChatNote($"Craft confirmed ({_combinesCompleted}/{_totalCombines})");
+        else ChatLog($"Combine failed ({_topOffFailed})");
 
         if (_pendingBundlePairs.Count > 0)
         {
@@ -442,7 +443,7 @@ public class MissileCraftingManager
 
         _host.Log($"[RynthAi] MissileCraft: no {GetCategoryLabel(category)} wielded with launcher " +
                   $"0x{launcher!.Id:X8} '{launcher.Name}' (slot {launcher.WieldedLocation}); evaluating");
-        ChatLog($"No wielded {GetCategoryLabel(category)}s. Evaluating...");
+        ChatNote($"No wielded {GetCategoryLabel(category)}s. Evaluating...");
         SetState(CraftState.Evaluating);
     }
 
@@ -478,7 +479,7 @@ public class MissileCraftingManager
             if (bestExistingAmmo != null && InFight())
             {
                 _host.Log($"[RynthAi] MissileCraft: a fight is on - wielding '{bestExistingAmmo.Name}' now instead of crafting {bestCraftable.OutputName}.");
-                ChatLog($"In a fight: wielding {bestExistingAmmo.Name} now instead of crafting {bestCraftable.OutputName}");
+                ChatNote($"In a fight: wielding {bestExistingAmmo.Name} now instead of crafting {bestCraftable.OutputName}");
             }
             else
             {
@@ -490,7 +491,7 @@ public class MissileCraftingManager
         if (bestExistingAmmo != null)
         {
             _equipTargetId = bestExistingAmmo.Id;
-            ChatLog($"Equipping {bestExistingAmmo.Name}");
+            ChatNote($"Equipping {bestExistingAmmo.Name}");
             SetState(CraftState.EquippingAmmo);
             return;
         }
@@ -554,7 +555,7 @@ public class MissileCraftingManager
         _headBundleId  = first[0];
         _shaftBundleId = first[1];
 
-        ChatLog($"Crafting {recipe.OutputName} x{_totalCombines}");
+        ChatNote($"Crafting {recipe.OutputName} x{_totalCombines}");
         StatusMessage = $"Crafting {recipe.OutputName}...";
         _lastApplyAttempt = DateTime.MinValue;
         SetState(CraftState.Combining);
@@ -596,7 +597,7 @@ public class MissileCraftingManager
         {
             string making = _currentRecipe?.OutputName ?? "ammo";
             _host.Log($"[RynthAi] MissileCraft: a fight is on - {making} stopped after {_combinesCompleted} combine(s); wielding the ammo carried.");
-            ChatLog($"In a fight: stopped crafting {making} after {_combinesCompleted} combine(s), wielding the ammo carried");
+            ChatNote($"In a fight: stopped crafting {making} after {_combinesCompleted} combine(s), wielding the ammo carried");
             _pendingBundlePairs.Clear();
             _currentRecipe = null;
             _craftIsUpgrade = false;
@@ -700,8 +701,8 @@ public class MissileCraftingManager
 
                 _host.UseFor((uint)targetId, "Crafting", "missile crafting: wield the new ammo");
                 LastAmmoEquipAt = RynthClock.Now;
-                ChatLog($"Equipped ammo (id=0x{targetId:X8})");
-                Reset($"Done: {_currentRecipe?.OutputName ?? "ammo"}");
+                ChatNote($"Equipped ammo (id=0x{targetId:X8})");
+                Reset($"Done: {_currentRecipe?.OutputName ?? "ammo"}", routine: true);
             }
             else
             {
@@ -750,6 +751,9 @@ public class MissileCraftingManager
             // AC files ammo as a missile weapon: wielded quarrels must not pass for the launcher
             // (no "crossbow" in the name reads as a bow, and arrows went on at the crossbow).
             if (WorldObjectCache.IsAmmo(item) || !IsPlayerWielded(item) || !LooksLikeMissileWeapon(item))
+                continue;
+            // A thrown weapon is its own ammo: no launcher, nothing to craft for (R-20261210-070737-27ff).
+            if (CombatManager.IsThrownWeapon(item))
                 continue;
 
             // The launcher's AmmoType when known (a crossbow not named so is still a crossbow), else its name.
@@ -922,12 +926,15 @@ public class MissileCraftingManager
         _phaseStart = RynthClock.Now;
     }
 
-    private void Reset(string reason)
+    private void Reset(string reason, bool routine = false)
     {
         if (_topOff)
             FinishTopOff(reason);   // the top-off's own summary line (crafting's are quiet for it)
         else if (State != CraftState.Idle || reason.IndexOf("bundle", StringComparison.OrdinalIgnoreCase) >= 0)
-            ChatLog(reason);
+        {
+            if (routine) ChatNote(reason);
+            else ChatLog(reason);
+        }
 
         StatusMessage = reason;
         State = CraftState.Idle;
@@ -947,6 +954,13 @@ public class MissileCraftingManager
     {
         try { return FightIsOn?.Invoke() == true; }
         catch { return false; }
+    }
+
+    /// <summary>A routine step (Settings > General > Chat Messages > Progress notes); problems use <see cref="ChatLog"/>.</summary>
+    private void ChatNote(string msg)
+    {
+        if (_settings.ChatStatus || _topOff || _topOffQuiet) { ChatLog(msg); return; }
+        try { _host.Log($"[RynthAi Craft] {msg}"); } catch { }
     }
 
     private void ChatLog(string msg)

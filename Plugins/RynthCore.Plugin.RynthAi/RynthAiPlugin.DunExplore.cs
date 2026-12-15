@@ -29,7 +29,7 @@ namespace RynthCore.Plugin.RynthAi;
 /// the doors (state 5) for a lever: /ra dunnav-explore lever &lt;id&gt; walks to it (through no shut door),
 /// uses it (or steps onto a pressure plate) and watches the door. Opened: the walk is laid again with
 /// the rooms behind that door first (it shuts again on its own); not opened: back to waiting, the
-/// result in radunexploreinfo[]. Which lever is the caller's choice (a script or a meta);
+/// result in radunexploreinfo[]. Which lever is the Lua script's choice (it knows ACE's lever links);
 /// RynthAi only walks, uses and watches. A shut door that opens by itself does the same as a lever.
 ///
 /// Stuck (2026-11-14, Tom on DreamWeave: "a spider web thing, definitely not in the dats" in a doorway of
@@ -193,7 +193,10 @@ public sealed partial class RynthAiPlugin
     /// <summary>The door opener gave up on a door (DoorInteractionController): a shut door to an explore.</summary>
     private void NoteExploreDoorRefused(uint doorId, string why)
     {
-        if (_dunExplore is not { Active: true } || doorId == 0) return;
+        if (doorId == 0) return;
+        // The dungeon hunt too (RynthAiPlugin.DunHunt.cs): a door it walked to and couldn't open is shut to its walks.
+        if (_dunHunt.Active) { _exploreRefusedDoors[doorId] = why; _dunHuntCheckAt = 0; }
+        if (_dunExplore is not { Active: true }) return;
         _exploreRefusedDoors[doorId] = why;
         _dunExplore.NextCheckAt = 0;   // looked at on the next tick
     }
@@ -542,7 +545,7 @@ public sealed partial class RynthAiPlugin
     /// added to the run (and their openings closed); ones that have opened come back as
     /// <paramref name="opened"/>. True when anything changed.
     /// </summary>
-    private bool ScanShutDoorsInto(DunExploreRun run, uint landblock, List<ExploreDoor>? opened = null)
+    private bool ScanShutDoorsInto(DunExploreRun run, uint landblock, List<ExploreDoor>? opened = null, string label = "DunNav-Explore")
     {
         if (_objectCache == null || landblock == 0 || !Host.HasGetObjectPosition) return false;
         bool changed = false;
@@ -565,7 +568,7 @@ public sealed partial class RynthAiPlugin
                     run.Unshut(uid);
                     _exploreRefusedDoors.Remove(uid);
                     changed = true;
-                    Host.Log($"[RynthAi] DunNav-Explore: shut door 0x{uid:X8} '{known.Name}' is open now");
+                    Host.Log($"[RynthAi] {label}: shut door 0x{uid:X8} '{known.Name}' is open now");
                 }
                 continue;
             }
@@ -592,12 +595,12 @@ public sealed partial class RynthAiPlugin
             if (door.Edges.Count == 0)
             {
                 run.DoorsNowhere.Add(uid);
-                Host.Log($"[RynthAi] DunNav-Explore: door 0x{uid:X8} '{door.Name}' ({why}) stands in no opening the map knows: left alone");
+                Host.Log($"[RynthAi] {label}: door 0x{uid:X8} '{door.Name}' ({why}) stands in no opening the map knows: left alone");
                 continue;
             }
             run.Shut(door);
             changed = true;
-            Host.Log($"[RynthAi] DunNav-Explore: shut door 0x{uid:X8} '{door.Name}' ({why}) at ({x:F1},{y:F1},{z:F1}) cell {cell:X8}: "
+            Host.Log($"[RynthAi] {label}: shut door 0x{uid:X8} '{door.Name}' ({why}) at ({x:F1},{y:F1},{z:F1}) cell {cell:X8}: "
                      + $"{door.Edges.Count} opening(s) closed for the walk");
         }
         return changed;
@@ -830,12 +833,8 @@ public sealed partial class RynthAiPlugin
         var settings = _dashboard?.Settings;
         if (settings == null) return;
 
-        if (ServerPolicy.PatrolOff(Host))
-        {
-            EndDunExplore(run, DunExploreState.Stopped, "the server asks for no dungeon patrols here", clearRoute: true);
-            ChatLine(ServerPolicy.PatrolOffMessage);
-            return;
-        }
+        // (No ServerPolicy stop here on the PC build: the explore runs in DreamWeave Threads, which the owner
+        // OK'd for Tom to test, 2026-11-13. The release keeps it off there as the patrol. See TryBuildDunPatrol.)
 
         // Another route took the explore's place (a nav file, a meta's route, the patrol): it ends, that route stays.
         if (!ReferenceEquals(settings.CurrentRoute, run.Route) || !string.IsNullOrEmpty(settings.CurrentNavPath))
@@ -1076,7 +1075,7 @@ public sealed partial class RynthAiPlugin
     /// or a name in run.BlockerNames. New ones close their doorway (every cell pair of it) for the walk. True when
     /// anything was added.
     /// </summary>
-    private bool ScanBlockersInto(DunExploreRun run, uint landblock)
+    private bool ScanBlockersInto(DunExploreRun run, uint landblock, string label = "DunNav-Explore")
     {
         if (_objectCache == null || landblock == 0 || !Host.HasGetObjectPosition) return false;
         bool changed = false;
@@ -1105,15 +1104,15 @@ public sealed partial class RynthAiPlugin
             if (edges.Count == 0 || dw == null)
             {
                 run.BlockersNowhere.Add(uid);
-                Host.Log($"[RynthAi] DunNav-Explore: 0x{uid:X8} '{name}' at ({x:F1},{y:F1},{z:F1}) cell {cell:X8} stands in no doorway: left alone");
+                Host.Log($"[RynthAi] {label}: 0x{uid:X8} '{name}' at ({x:F1},{y:F1},{z:F1}) cell {cell:X8} stands in no doorway: left alone");
                 continue;
             }
             run.Blockers[uid] = name;
             run.BlockedEdges.UnionWith(edges);
             changed = true;
-            Host.Log($"[RynthAi] DunNav-Explore: 0x{uid:X8} '{name}' ({wo.ObjectClass}) at ({x:F1},{y:F1},{z:F1}) cell {cell:X8} stands in the doorway "
+            Host.Log($"[RynthAi] {label}: 0x{uid:X8} '{name}' ({wo.ObjectClass}) at ({x:F1},{y:F1},{z:F1}) cell {cell:X8} stands in the doorway "
                      + $"between cells {dw.CellA:X8} and {dw.CellB:X8} ({edges.Count} cell pair(s)): closed for the walk");
-            ChatLine($"[RynthAi] DunNav-Explore: {name} in the doorway between cells {dw.CellA:X8} and {dw.CellB:X8} → going round it; rooms only that way are left out.");
+            ChatLine($"[RynthAi] {label}: {name} in the doorway between cells {dw.CellA:X8} and {dw.CellB:X8} → going round it; rooms only that way are left out.");
         }
         return changed;
     }

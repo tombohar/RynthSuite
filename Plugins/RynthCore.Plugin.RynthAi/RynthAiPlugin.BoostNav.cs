@@ -1,3 +1,4 @@
+using System;
 using RynthCore.Plugin.RynthAi.LegacyUi;
 
 namespace RynthCore.Plugin.RynthAi;
@@ -10,6 +11,12 @@ namespace RynthCore.Plugin.RynthAi;
 // CorpseOpenController.BoostNavHoldsLoot, PetManager summons nothing). Buffing and vitals still run.
 // With no route, a Once route at its end ("when a 'once' nav route is at the end it should hunt
 // as well"), nav off, or the Outdoor Hunt walking from monster to monster, the flag does nothing: RynthAi hunts, fights and loots as with it off.
+// A camp spot (owner, 2026-11-02: "If a circular nav is loaded with one point and the character is
+// standing on it, it should fight. The idea is that if the character steps off that point it stops
+// fighting and goes back"): a Circular or Linear route whose points are all one spot (each within
+// the nav point reach of the first) is no route while the character stands on it: within the reach
+// to start, within the reach + CampSpotLeaveGraceYd to stay (a knockback or a caster's shuffle isn't
+// stepping off). Off it, Boost Nav applies: no fighting, and nav walks back to the spot.
 // The flag comes on quietly from NavLootPrio or a hunting meta's SetOpt, and a player who never
 // knew it was on saw only that the bot would not loot (R-20261102-041824-3f7c). So the first fight
 // or corpse it skips along a route says so, once per session.
@@ -22,6 +29,30 @@ public sealed partial class RynthAiPlugin
     internal const long BoostNavLootCheckMs = 2000;
 
     private bool _boostNavNoticeSaid;      // once per session (reset at logout)
+    private bool _boostNavCampSpotLogged;  // the last camp-spot state logged
+
+    /// <summary>On the camp spot, the character may move this far past the nav point reach before it counts as off it.</summary>
+    internal const double CampSpotLeaveGraceYd = 2.0;
+
+    /// <summary>
+    /// Every tick, before the arbiter: whether the character stands on a camp-spot route's spot
+    /// (LegacyUiSettings.BoostNavAtCampSpot, read by BoostNavRule). Only while Boost Nav is on.
+    /// </summary>
+    private void UpdateBoostNavCampSpot(LegacyUiSettings s)
+    {
+        bool on = false;
+        if (s.BoostNavPriority && s.IsMacroRunning && s.EnableNavigation && !IsFollowActive(s)
+            && BoostNavRule.IsCampSpotRoute(s.CurrentRoute, s.FollowNavMin)
+            && NavCoordinateHelper.TryGetNavCoords(Host, out double ns, out double ew))
+            on = BoostNavRule.OnCampSpot(s.CurrentRoute!, s.FollowNavMin, ns, ew, s.BoostNavAtCampSpot);
+        if (on != s.BoostNavAtCampSpot && (on || _boostNavCampSpotLogged))
+            Host.Log(on
+                ? "[RynthAi] Boost Nav: on the camp spot (a one-spot route): fighting here."
+                : "[RynthAi] Boost Nav: off the camp spot: not fighting, walking back to it.");
+        if (on) _boostNavCampSpotLogged = true;
+        else if (!s.BoostNavPriority) _boostNavCampSpotLogged = false;
+        s.BoostNavAtCampSpot = on;
+    }
     private long _boostNavLootCheckAt;     // CorpseNowMs of the last corpse look
 
     /// <summary>
@@ -78,6 +109,8 @@ internal static class BoostNavRule
         if (RynthAiPlugin.IsFollowActive(s)) return true;
         var route = s.CurrentRoute;
         if (route == null || route.Points.Count == 0) return false;
+        // Standing on a camp spot (a looping route that is one spot): no route, so it fights there.
+        if (s.BoostNavAtCampSpot) return false;
         // A hunt walk saved to a file (a nav path set) is a loaded route from then on.
         if (route.OutdoorHuntWalk && string.IsNullOrEmpty(s.CurrentNavPath)) return false;
         // Owner (2026-11-02): "When a 'once' nav route is at the end it should hunt as well." The nav
@@ -86,4 +119,37 @@ internal static class BoostNavRule
         // Linear routes never finish.
         return !s.NavRouteFinished();
     }
+
+    /// <summary>
+    /// A camp-spot route: Circular or Linear, plain waypoints only, all within the nav point reach
+    /// (<paramref name="followNavMin"/>, yards) of the first, so walking it never leaves the spot.
+    /// </summary>
+    public static bool IsCampSpotRoute(NavRouteParser? route, float followNavMin)
+    {
+        if (route == null || route.Points.Count == 0 || route.OutdoorHuntWalk) return false;
+        if (route.RouteType != NavRouteType.Circular && route.RouteType != NavRouteType.Linear) return false;
+        double reach = Reach(followNavMin);
+        NavPoint first = route.Points[0];
+        foreach (NavPoint p in route.Points)
+        {
+            if (!NavRouteParser.IsPlainWaypoint(p.Type)) return false;
+            if (Yards(p.NS - first.NS, p.EW - first.EW) >= reach) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The character at (<paramref name="ns"/>, <paramref name="ew"/>) stands on the camp spot: within
+    /// the reach of every point to step on, within the reach + CampSpotLeaveGraceYd to stay (<paramref name="wasOn"/>).
+    /// </summary>
+    public static bool OnCampSpot(NavRouteParser route, float followNavMin, double ns, double ew, bool wasOn)
+    {
+        double limit = Reach(followNavMin) + (wasOn ? RynthAiPlugin.CampSpotLeaveGraceYd : 0.0);
+        foreach (NavPoint p in route.Points)
+            if (Yards(p.NS - ns, p.EW - ew) >= limit) return false;
+        return true;
+    }
+
+    private static double Reach(float followNavMin) => Math.Max(LegacyUiSettings.FollowNavMinLowest, followNavMin);
+    private static double Yards(double dNs, double dEw) => Math.Sqrt(dNs * dNs + dEw * dEw) * 240.0;
 }

@@ -83,7 +83,7 @@ namespace RynthOracle.Tests
             string opened = Draw("Guide: a quest opened");
             Check(opened.Contains("Daily (every 20h") && opened.Contains("Go 12.3N, 45.6E") && opened.Contains("[x] stamped TestErrandStarted")
                   && opened.Contains("Sample Fang") && opened.Contains("Wiki page") && !opened.Contains("Run this quest"),
-                  "the opened quest: timer, Go buttons, ticked stamps, loot; no run controls in this version");
+                  "the opened quest: timer, Go buttons, ticked stamps, loot; no run controls without a runner");
             view.ShowGuide(GuideList.Story, "");
             string storyPage = Draw("Guide: Story");
             Check(storyPage.Contains("Test Story Quest") && !storyPage.Contains("Test Daily Errand"), "Story holds the one-time quests only");

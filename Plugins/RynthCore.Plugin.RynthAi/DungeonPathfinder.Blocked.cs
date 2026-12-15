@@ -224,10 +224,11 @@ internal static partial class DungeonPathfinder
     }
 
     /// <summary>GetGeometry's step: the cached graph of <paramref name="landblockKey"/> loses the doorways placed
-    /// objects stand across (both ways), then its ledges.</summary>
+    /// objects stand across (both ways), the openings a body doesn't fit through, then its ledges.</summary>
     private static void CloseMapBlocksOf(uint landblockKey, Dictionary<uint, DungeonNavNode> graph, DungeonGeometry geo)
     {
         CloseBlockedDoorwaysOf(landblockKey, graph, geo);
+        CloseTightOpeningsOf(landblockKey, graph, geo);
         CloseLedgesOf(landblockKey, graph, geo);
     }
 

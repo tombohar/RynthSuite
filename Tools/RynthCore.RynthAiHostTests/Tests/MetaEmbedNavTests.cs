@@ -12,8 +12,9 @@ using RynthCore.RynthAiTests.Harness;
 
 namespace RynthCore.RynthAiHostTests.Tests;
 
-// 2026-11-30 hot fix: embedded nav routes in metas only loaded a nav file; they should embed the
-// loaded route, so the meta still works with the .nav file deleted. The Meta panel's route picker stored a NavProfiles file
+// 2026-11-30 hot fix, Tom: "embedded nav routes in metas don't work properly, they simply load a nav
+// route right now. It should EMBED the nav route you have loaded so you can literally delete it off
+// your drive and it still works in the meta". The Meta panel's route picker stored a NavProfiles file
 // name and the meta was saved without the route, so the meta read the file at run time; and in a meta
 // with any NAVDATA block, a rule naming a route without one was blanked on load (no route at all).
 // Scratch folders only: the meta's NavProfiles is redirected through MetaSaver.NavFolder.

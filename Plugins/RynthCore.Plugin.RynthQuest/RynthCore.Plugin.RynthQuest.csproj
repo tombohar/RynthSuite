@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    RynthQuest (2026-12-02): runs a guide quest's walkthrough. RynthOracle's Guide tab starts a run over
+    the engine's plugin-command broker (Plugins\Shared\QuestRunMessages.cs); RynthNav walks to each
+    step ("rnav"), RynthAi talks, loots, walks dungeons and hands in ("questloot"). Its own window
+    (script windows, API v71) and /rq. SilentKelpie's quest runs (Forgejo rynth PR #12, in his
+    RynthOracle), re-implemented as a plugin of their own.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x86</PlatformTarget>
+    <RuntimeIdentifier>win-x86</RuntimeIdentifier>
+    <OutputType>Library</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+    <StripSymbols>false</StripSymbols>
+    <RootNamespace>RynthCore.Plugin.RynthQuest</RootNamespace>
+    <AssemblyName>RynthCore.Plugin.RynthQuest</AssemblyName>
+    <!-- The DLL's version; RynthQuestPlugin.Version and GetVersion say the same. -->
+    <Version>0.1.0</Version>
+    <Platforms>x86</Platforms>
+    <!-- Plugin manifest (embedded in the DLL; Plugins\Directory.Build.targets). minEngineApi is the
+         highest API use NOT behind a Has*/version check. The broker (v64, HasSendPluginCommand), script
+         windows (v71, HasUi) and the player's pose (HasGetPlayerPose) are each checked first; without
+         windows /rq status tells where the run stands. -->
+    <RynthPluginMinEngineApi>66</RynthPluginMinEngineApi>
+    <RynthPluginDescription>Runs a quest's walkthrough from RynthOracle's Guide tab: RynthNav walks each step, RynthAi talks, loots and hands in.</RynthPluginDescription>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\RynthCore\src\RynthCore.PluginCore\RynthCore.PluginCore.csproj" />
+    <ProjectReference Include="..\..\..\RynthCore\src\RynthCore.PluginSdk\RynthCore.PluginSdk.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The guide's quests (the format RynthOracle's Guide tab reads and sends with "run"). -->
+    <Compile Include="..\Shared\QuestGuideData.cs" Link="Shared\QuestGuideData.cs" />
+    <!-- The run's broker messages, the same file in RynthOracle. -->
+    <Compile Include="..\Shared\QuestRunMessages.cs" Link="Shared\QuestRunMessages.cs" />
+    <!-- How a chat command answers: the shared reply queue and colours. -->
+    <Compile Include="..\Shared\CommandReply.cs" Link="Shared\CommandReply.cs" />
+  </ItemGroup>
+
+</Project>

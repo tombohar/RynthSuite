@@ -438,7 +438,7 @@ internal sealed class LootEditorFace : IImGuiPanel
     {
         _msg = text;
         _msgOk = ok;
-        _msgAt = DateTime.Now;
+        _msgAt = RynthClock.Now;
     }
 
     // =====================================================================
@@ -940,7 +940,7 @@ internal sealed class LootEditorFace : IImGuiPanel
 
     private void MessageText(Vector2 at, float right, float h)
     {
-        if (_msg.Length == 0 || (_msgOk && (DateTime.Now - _msgAt).TotalSeconds > 10)) return;
+        if (_msg.Length == 0 || (_msgOk && (RynthClock.Now - _msgAt).TotalSeconds > 10)) return;
         var dl = ImGuiNET.ImGui.GetWindowDrawList();
         dl.PushClipRect(at, new Vector2(Math.Max(at.X + 1, right), at.Y + h), true);
         dl.AddText(new Vector2(at.X, at.Y + (h - ImGuiNET.ImGui.GetFontSize()) * 0.5f), _msgOk ? Green : Red, _msg);

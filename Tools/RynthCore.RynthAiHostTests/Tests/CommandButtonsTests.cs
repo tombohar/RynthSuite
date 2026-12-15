@@ -388,7 +388,7 @@ internal static class CommandButtonsTests
             Check.True(win.GetProperty("icon").GetString()!.Length > 0, "an icon for its header");
         }
         string all = SectionsManifest.Build(SectionsManifest.Views(), SectionsManifest.OwnSections,
-            dashboard: true, monsterStats: true, timedCommands: true, activeGear: true, featureSearch: true, commandButtons: true);
+            dashboard: true, monsterStats: true, timedCommands: true, activeGear: true, commandButtons: true, acMaps: true, tradeShop: true);
         using (var doc = System.Text.Json.JsonDocument.Parse(all))
             Check.True(doc.RootElement.GetProperty("windows").GetArrayLength() <= 8, "every RynthAi window fits the engine's 8");
 

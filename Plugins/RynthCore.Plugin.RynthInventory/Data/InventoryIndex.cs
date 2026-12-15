@@ -124,7 +124,7 @@ internal sealed class InventoryIndex
         var storageOwner = new Dictionary<(string, uint), (CharacterInfo Owner, StorageRecord Storage)>();
         foreach (CharacterInfo c in byKey.Values)
         {
-            string server = c.Server.Trim().ToLowerInvariant();
+            string server = RynthCore.Plugin.Shared.ServerNameKey.Compact(c.Server);
             foreach (StorageRecord st in c.Storage)
             {
                 var key = (server, st.Id);
@@ -180,8 +180,8 @@ internal sealed class InventoryIndex
         return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
     }
 
-    public static bool SameName(string? a, string? b) =>
-        string.Equals((a ?? "").Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+    /// <summary>Two server names are one server: the same compact key, so two spellings don't show as two groups.</summary>
+    public static bool SameName(string? a, string? b) => RynthCore.Plugin.Shared.ServerNameKey.Same(a, b);
 
     private static InventoryRow MakeRow(CharacterInfo c, ItemRecord it, StorageRecord? st, DateTime seen)
     {
@@ -298,7 +298,7 @@ internal sealed class InventoryIndex
         {
             var cs = new HashSet<string>();
             var ss = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (InventoryRow r in t.Holders) { cs.Add(r.Owner.Key); ss.Add(r.Owner.Server.Trim()); }
+            foreach (InventoryRow r in t.Holders) { cs.Add(r.Owner.Key); ss.Add(RynthCore.Plugin.Shared.ServerNameKey.Compact(r.Owner.Server)); }
             t.Characters = cs.Count;
             t.Servers = ss.Count;
             result.Totals.Add(t);

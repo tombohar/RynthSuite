@@ -3,16 +3,17 @@
 // AC won't walk a character off a ledge (it slides along the edge): a jump goes over. DreamWeave Thread
 // 0x0169: the last three monsters were in a cave 9-12 m under the top floor, and the one way down is a
 // 20 m shaft in the middle of a hall (four open-air cells, no rim). The dungeon map had no walk there, so
-// the character was left there; a jump by hand took it in.
+// the Threads script left them and stopped; Tom jumped him in by hand.
 //
 // A jump-down is one way (nobody climbs back up a ledge), so a walk takes one only when asked:
-// /ra dunnav-to <id> jump, which a script sends only when no monster left can be walked to. In a
+// /ra dunnav-to <id> jump, which threads.lua sends only when no monster left can be walked to. In a
 // Thread that is safe: the cache and the exit appear where you stand once it is cleared.
 //
 // A jump-down is an opening (a doorway of the map) from a cell standing on its own floor to a side whose
 // floor, under the opening, is more than LedgeMeters lower, however much: the ledges, found from the
 // openings themselves (a closed ledge is gone from the graph, not from the geometry). It lands in the cell
-// whose own floor is under the spot a short hop past the edge. No depth limit (2026-11-18: "No limit
+// whose own floor is under the spot a short hop past the edge, through an opening a body fits through (not a window
+// over the drop: DungeonPathfinder.Tight.cs, 2026-12-13). No depth limit (Tom, 2026-11-18: "No limit
 // on jump down"; the fall doesn't matter): it was 15 m, and the floor under the far side was looked for
 // only as deep as the ledge pass looks (18 m); now all the way down to the dungeon's lowest floor.
 
@@ -31,6 +32,15 @@ internal readonly record struct DungeonJump(uint From, uint Land, double X, doub
                                             double LandX, double LandY, double LandZ)
 {
     public double Drop => Z - LandZ;
+    /// <summary>No jump: stairs or a ramp the cells place (DungeonPathfinder.FindStairs), walked from (X, Y, Z) by
+    /// <see cref="Via"/> to (LandX, LandY, LandZ), up or down.</summary>
+    public bool Stairs { get; init; }
+    /// <summary>The stairs' corners between its two ends (none: one straight flight).</summary>
+    public (double X, double Y, double Z)[]? Via { get; init; }
+    /// <summary>The model stood on (stairs).</summary>
+    public uint Setup { get; init; }
+    /// <summary>What the step adds to a walk's length (metres): the jump's cost, or (stairs) the climb.</summary>
+    public double CostMeters(double jumpCostMeters) => Stairs ? Math.Abs(Z - LandZ) : jumpCostMeters;
 }
 
 internal static partial class DungeonPathfinder
@@ -40,6 +50,9 @@ internal static partial class DungeonPathfinder
     internal const double JumpDownStep = 3.0;
     /// <summary>A jump-down costs the path this much walk: any walk round is taken first.</summary>
     internal const double JumpCostMeters = 40.0;
+    /// <summary>A shortcut jump-down (<see cref="ShortcutJumps"/>) costs the hunt's walk this much: taken when the walk
+    /// round is longer by more.</summary>
+    internal const double ShortcutJumpCostMeters = 20.0;
     /// <summary>The jump's power (spacebar held, of 1000): a short hop over the edge.</summary>
     internal const int JumpHoldMs = 300;
     /// <summary>The walk lines up square to the edge from this far back ...</summary>
@@ -63,7 +76,8 @@ internal static partial class DungeonPathfinder
                 if (!graph.ContainsKey(from) || !graph.ContainsKey(to)) continue;
                 var (nx, ny) = d.NormalFrom(from);   // out of from, over the edge
                 if (OwnFloorInside(geo, from, d, -nx, -ny) is not { } top) continue;   // standing on nothing: no jump from there
-                if (FloorInside(geo, to, d, nx, ny, LedgeFloorFallback ? lowest : double.NaN) is not { } low) continue;
+                if (!BodyFitsThrough(d, top)) continue;   // a window, a slit: nobody jumps out through it (DungeonPathfinder.Tight.cs)
+                if (FloorInside(geo, to, d, nx, ny, LedgeFloorFallback ? lowest : double.NaN, near: from) is not { } low) continue;
                 double drop = top - low;
                 if (drop <= LedgeMeters) continue;
                 // Where the walk lines up and jumps from: nobody stands there inside something placed.
@@ -72,6 +86,28 @@ internal static partial class DungeonPathfinder
                 if (!TryLanding(graph, geo, d, nx, ny, top, lowest, solids, out uint land, out double lx, out double ly, out double lz) || land == from) continue;
                 list.Add(new DungeonJump(from, land, d.X, d.Y, top, nx, ny, lx, ly, lz));
             }
+        return list;
+    }
+
+    // ── Shortcuts (2026-12-05) ───────────────────────────────────────────────────
+    // Thread 0x0192 (Tom: "patrol struggles in this dungeon too, it's missing some important jumps"): ten pits on two
+    // levels, each a 2 m hop off a bridge or a platform, and 77-120 m round by the stairs. A jump-down was one way, so
+    // the hunt took one only when nothing else was left. One whose landing walks back up to where it jumped from strands
+    // nobody: it is a shortcut, and the hunt's walks take it when it saves more than ShortcutJumpCostMeters.
+
+    /// <summary>The jumps whose landing walks back (on foot, round <paramref name="hazards"/>) to the take-off cell.</summary>
+    /// <param name="stairs">The stairs links (FindStairs): the walk back may climb them.</param>
+    internal static List<DungeonJump> ShortcutJumps(Dictionary<uint, DungeonNavNode> graph, IReadOnlyList<DungeonJump> jumps,
+                                                    IReadOnlySet<uint>? hazards, IReadOnlyList<DungeonJump>? stairs = null)
+    {
+        var list = new List<DungeonJump>();
+        var back = new Dictionary<uint, Dictionary<uint, double>>();
+        foreach (var j in jumps)
+        {
+            if (j.Stairs || !graph.ContainsKey(j.From) || !graph.ContainsKey(j.Land) || (hazards != null && hazards.Contains(j.Land))) continue;
+            if (!back.TryGetValue(j.Land, out var reach)) back[j.Land] = reach = DungeonRouteMaker.WalkDistances(graph, j.Land, hazards, stairs);
+            if (reach.ContainsKey(j.From)) list.Add(j);
+        }
         return list;
     }
 
@@ -172,12 +208,12 @@ internal static partial class DungeonPathfinder
 
     /// <summary>
     /// A* from <paramref name="start"/> to <paramref name="goal"/> as <see cref="FindPath"/>, and the
-    /// jump-downs as one-way steps (each costs <see cref="JumpCostMeters"/> of walk). Each cell comes with
-    /// the jump taken into it (null: walked). Empty: unreachable even so.
+    /// jump-downs as one-way steps (each costs <paramref name="jumpCostMeters"/> of walk, JumpCostMeters unless
+    /// given). Each cell comes with the jump taken into it (null: walked). Empty: unreachable even so.
     /// </summary>
     internal static List<(uint Cell, DungeonJump? Jump)> FindPathWithJumps(
         uint start, uint goal, Dictionary<uint, DungeonNavNode> graph, IReadOnlyList<DungeonJump> jumps,
-        IReadOnlySet<uint>? hazardCells = null)
+        IReadOnlySet<uint>? hazardCells = null, double jumpCostMeters = JumpCostMeters)
     {
         var path = new List<(uint, DungeonJump?)>();
         if (!graph.ContainsKey(start) || !graph.ContainsKey(goal)) return path;
@@ -188,7 +224,7 @@ internal static partial class DungeonPathfinder
         var open = new PriorityQueue<uint, double>();
         var closed = new HashSet<uint>();
         open.Enqueue(start, H(graph[start], goalNode));
-        double jumpCost = JumpCostMeters / 240.0;   // nav units
+        double jumpCost = jumpCostMeters / 240.0;   // nav units
 
         while (open.Count > 0)
         {
@@ -215,7 +251,7 @@ internal static partial class DungeonPathfinder
                 foreach (var j in js)
                 {
                     var landNode = graph[j.Land];
-                    Relax(j.Land, H(cur, landNode) + jumpCost, j);
+                    Relax(j.Land, H(cur, landNode) + (j.Stairs ? 0 : jumpCost), j);
                 }
         }
         if (!closed.Contains(goal)) return path;
@@ -254,6 +290,19 @@ internal static partial class DungeonPathfinder
                 break;
             }
             var j = path[k].Jump!.Value;
+            if (j.Stairs)
+            {
+                // Stairs: the stretch to their near end, then along them (tight points: no corner cut on a flight), no jump.
+                double nNs = DungeonGeometry.WorldToNav(j.Y), nEw = DungeonGeometry.WorldToNav(j.X);
+                pts.AddRange(BuildPathPoints(cells, graph, geo, hazardCells, sNs, sEw, sZ, nNs, nEw, j.Z, out _));
+                foreach (var (x, y, z) in StairLine(j))
+                    pts.Add(new NavPoint { Type = NavPointType.Point, NS = DungeonGeometry.WorldToNav(y), EW = DungeonGeometry.WorldToNav(x), Z = z / 240.0, Doorway = true });
+                sNs = DungeonGeometry.WorldToNav(j.LandY);
+                sEw = DungeonGeometry.WorldToNav(j.LandX);
+                sZ = j.LandZ;
+                seg = k;
+                continue;
+            }
             double aNs = DungeonGeometry.WorldToNav(j.Y - j.Ny * JumpApproachMeters), aEw = DungeonGeometry.WorldToNav(j.X - j.Nx * JumpApproachMeters);
             // The stretch to the approach point: BuildPathPoints walks its legs round what the cells place, the leg
             // into the approach point too (the stretch's destination, 2026-11-18).
@@ -266,7 +315,10 @@ internal static partial class DungeonPathfinder
                 EW = DungeonGeometry.WorldToNav(j.X - j.Nx * JumpBackMeters),
                 Z = j.Z / 240.0,
                 JumpHeading = JumpHeadingOf(j.Nx, j.Ny),
-                JumpShift = false,
+                // Walking (Tom, 2026-11-24, landblock 0x0169: "it jumped way too far"): a jump down at a run
+                // keeps the run's speed all the way down. Off a 10.2 m ledge it landed well out past the floor
+                // under the edge (cell 0x01690121, not 0x01690135); at a walk the hop clears the edge and drops.
+                JumpShift = true,
                 JumpMs = JumpHoldMs,
                 Doorway = true,   // the tight reach: jump at the edge, not a metre short of it
             };
