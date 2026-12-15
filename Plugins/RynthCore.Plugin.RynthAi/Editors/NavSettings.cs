@@ -24,7 +24,7 @@ internal sealed class NavSettings
     public int DunPatrolCoverage { get; set; }
     public int DunPatrolSkipDeadEnds { get; set; } = 10;
     public bool DunPatrolAvoidFloors { get; set; } = true;
-    public float DunPatrolWallDistance { get; set; } = 1f;
+    public float DunPatrolWallDistance { get; set; } = 2.5f;
     public bool PatrolOnLogin { get; set; }
     public bool? HuntOnLogin { get; set; }
     public float? OutdoorHuntRange { get; set; }

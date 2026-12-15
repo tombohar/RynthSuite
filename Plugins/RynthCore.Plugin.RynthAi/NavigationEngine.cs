@@ -215,6 +215,9 @@ internal sealed partial class NavigationEngine
                                          && ReferenceEquals(_settings.CurrentRoute, _lastRoute);
 
     private INavRecoveryPlanner? _planner;
+    private int _levelDetourIdx = -1;   // the waypoint a map detour was last tried for (no straight walk to it)
+    private long _straightLookAt;       // when the straight walk to the waypoint is looked at next
+    private const long StraightLookMs = 200;
     private Detour? _detour;
     private int    _detourAttempts;          // detours tried (or failed to plan) for the current waypoint
     private bool   _detourGaveUpNotified;
@@ -421,9 +424,25 @@ internal sealed partial class NavigationEngine
     // point is behind the character: a corner cut toward the next point never qualifies.
     // Doorway and Jump points keep their own tight reach and sweep and never use it.
     private const double PassMinLegYd = 1.0;   // shorter approach: no reliable direction
+    // 2026-12-14 (Tusker Cave 0x5B46, the patrol on Mattekar): arrival, passing a point, the sweep-pass and the
+    // dense-waypoint skip all judged the flat distance, so in a dungeon a point on the floor 10 m above counted as
+    // reached by standing under it: the walk "arrived" at two points of the room overhead, then ran at a point
+    // 12 m up and into the wall below its ledge until the stuck ladder caught it. A point more than LevelReachM
+    // above or below the character (its recorded height; 0 = not recorded) is never reached, passed or skipped
+    // from another floor.
+    private const double LevelReachM = 2.5;
+
+    private bool OtherLevel(NavPoint p)
+    {
+        if (p.Z == 0.0) return false;
+        if (!_host.TryGetPlayerPose(out uint cell, out _, out _, out float lz, out _, out _, out _, out _) || cell == 0) return false;
+        if ((cell & 0xFFFF) < 0x100) return false;   // outdoors: the flat distance as always
+        return Math.Abs(p.Z * 240.0 - lz) > LevelReachM;
+    }
+
     private bool PassedThrough(NavPoint pt, double ns, double ew)
     {
-        if (Tight(pt) || double.IsNaN(_legStartNs)) return false;
+        if (Tight(pt) || double.IsNaN(_legStartNs) || OtherLevel(pt)) return false;
         double ux = (pt.NS - _legStartNs) * 240.0, uy = (pt.EW - _legStartEw) * 240.0;
         double len = Math.Sqrt(ux * ux + uy * uy);
         if (len < PassMinLegYd) return false;
@@ -768,6 +787,7 @@ internal sealed partial class NavigationEngine
         _firedRoute      = null;
 
         if (!TryGetPos(out double ns, out double ew)) return;
+        NoteSlide(ns, ew);
 
         // Route recovery. The area hold comes first: when the waypoint is in another
         // dungeon (or dungeon vs landscape) no detour or escape can reach it.
@@ -799,6 +819,11 @@ internal sealed partial class NavigationEngine
         }
         _campHoldAnnounced = false;
 
+        // Leaving the point is judged from where a stop would end (NavigationEngine.Slide.cs), the steering from where it is.
+        double steerNs = ns, steerEw = ew, steerDist = dist;
+        int nextIdx = PeekNext(idx, route);
+        dist = DistWithSlide(pt, nextIdx >= 0 ? route.Points[nextIdx] : null, ns, ew, out ns, out ew);
+
         // Corner gate (see NavmeshRaycast): on a walk along RynthNav's corners the turn waits for a clear raycast.
         bool cornerOpen = true;
         if (CornerGated(route))
@@ -817,12 +842,14 @@ internal sealed partial class NavigationEngine
             if (mapHeld) { cornerOpen = false; _mapHeldIdx = idx; }
         }
 
-        // Arrival check
-        if (dist < (mapHeld ? MapHeldReachYd : cornerOpen ? ReachFor(pt) : TightReachYd))
+        // Arrival check (on the point's own level: OtherLevel)
+        bool otherLevel = OtherLevel(pt);
+        if (dist < (mapHeld ? MapHeldReachYd : cornerOpen ? ReachFor(pt) : TightReachYd) && !otherLevel)
         {
             string held = _mapHeldIdx == idx ? $" (held to {MapHeldReachYd:F1}yd: no clear walk to the next on the dungeon map from where the walk got to)"
                         : _cornerHeldIdx == idx ? $" (corner held to {TightReachYd:F1}yd: no straight walk to the next on the navmesh)" : "";
             _host.Log($"Nav: arrived at [{idx}] dist={dist:F1}yd → advancing{held}");
+            _watchdogNs = double.NaN;   // getting on: in and out of a nook is under 2 yd in 5 s and no snag
             _closestDist = double.MaxValue;
             UpdateStatusLine(idx, dist, route, 0.0);
             // Advance before the jump: the Jumper pauses nav and later restores what it
@@ -854,7 +881,7 @@ internal sealed partial class NavigationEngine
 
         // Closest-approach detection — prevents circling: within the sweep radius, then
         // 0.3 yd farther out than the closest it came.
-        if (!mapHeld && _closestDist < SweepFor(pt) && dist > _closestDist + 0.3)
+        if (!mapHeld && _closestDist < SweepFor(pt) && dist > _closestDist + 0.3 && !otherLevel)
         {
             _host.Log($"Nav: sweep-pass [{idx}] closest={_closestDist:F1} now={dist:F1}yd → advancing");
             _closestDist = double.MaxValue;
@@ -864,9 +891,28 @@ internal sealed partial class NavigationEngine
             if (pt.Type == NavPointType.Jump) FireJump(pt, idx);
             return;
         }
-        _closestDist = Math.Min(_closestDist, dist);
+        if (!otherLevel) _closestDist = Math.Min(_closestDist, dist);
 
-        SteerToWaypoint(idx, pt, route, ns, ew, dist, cornerOpen);
+        // No clear straight walk to it on the dungeon map: the map's way there at once (through the doorways, up the
+        // ramp), not a run at the wall until the stuck ladder steps in. Once per waypoint. 2026-12-15 (Tusker Cave, the
+        // sunken ramp at the portal-in spot, 5B460114): on another level only until then, so a patrol point down in the
+        // ramp, the next one 1.3 m up beside it across the ramp's side, had the character run at the side wall, turning.
+        // Looked at all the way there, not only on leaving the last point: the character slides on a metre past it before
+        // the turn takes (Crystalline's door at (100,-64): along the wall from there, into the door's frame). A walk back from
+        // a fight looks for itself (RejoinInSight).
+        if (RecoveryEnabled && _planner != null && _detour == null && _levelDetourIdx != idx && Now >= _straightLookAt)
+        {
+            _straightLookAt = Now + StraightLookMs;
+            bool blocked = _planner.StraightWalkInSight(pt) == false;
+            if (blocked && _detourAttempts >= MaxDetourAttempts - 1) _levelDetourIdx = idx;   // the last one is the stuck ladder's
+            if (blocked
+                && TryStartDetour(route, idx, otherLevel
+                    ? $"[{idx}] is on another level ({Math.Abs(pt.Z * 240.0 - (_host.TryGetPlayerPose(out _, out _, out _, out float pz, out _, out _, out _, out _) ? pz : 0)):F0} m up or down) with no straight walk to it"
+                    : $"no straight walk to [{idx}]", skipAhead: false))
+                return;
+        }
+
+        SteerToWaypoint(idx, pt, route, steerNs, steerEw, steerDist, cornerOpen);
     }
 
     public void Stop()
@@ -961,11 +1007,20 @@ internal sealed partial class NavigationEngine
     // on ([16]->[17]) and on the loop's way back; the way back stays out of reach (the patrol's order). Nothing in sight:
     // the map's way to the waypoint (a recovery detour, through the doorways). The map can't say (outdoors, not loaded):
     // as before.
+    //
+    // 2026-12-14 (Tusker Cave 0x5B46, Pyreal's port of this): the window was 8 legs / 80 yd back and 3 legs / 45 yd on.
+    // In a dungeon where the patrol goes in and out of a hub's side rooms, 80 yd back along the route is often a few
+    // metres away in a straight line, so after each fight the character walked back onto an earlier leg, ran the little
+    // loop of side rooms it had just done, came back to the waypoint, got pulled into the next fight and did it again
+    // ("aimlessly running back and forth", three times at waypoints 35-36 in a minute). A spot that far behind costs a
+    // whole loop walked again; the map's own way to the waypoint (TryStartDetour, through the doorways) is shorter. The
+    // window is now the legs right next to the waypoint: 2 back (at most 15 yd of route) and 2 on (at most 20 yd).
+    // Nothing in that window in sight: the map's way to the waypoint, as before.
 
-    private const int    InSightLegsBack   = 8;      // legs into the waypoint looked along, back along the route
-    private const double InSightBackYd     = 80.0;   // ... at most this much route behind it
-    private const int    InSightLegsAhead  = 3;      // legs out of it looked along
-    private const double InSightAheadYd    = 45.0;   // ... passing over at most this much route before one starts
+    private const int    InSightLegsBack   = 2;      // legs into the waypoint looked along, back along the route
+    private const double InSightBackYd     = 15.0;   // ... at most this much route behind it
+    private const int    InSightLegsAhead  = 2;      // legs out of it looked along
+    private const double InSightAheadYd    = 20.0;   // ... passing over at most this much route before one starts
     private const double InSightSkipCost   = 0.5;    // a spot ahead costs this much of the route it passes over
     private const double InSightStepYd     = 3.0;    // spots along a leg this far apart (and the one nearest the character)
     private const double InSightMaxYd      = 60.0;   // spots farther than this from the character aren't tried
@@ -991,6 +1046,7 @@ internal sealed partial class NavigationEngine
         if (!TryGetPos(out double ns, out double ew)) return false;
 
         var target = route.Points[idx];
+        _levelDetourIdx = idx;   // looked at here
         if (_planner.StraightWalkInSight(target) != false) return false;   // a clear walk, or the map can't say
 
         var spots = InSightSpots(route, idx, ns, ew);
@@ -1310,6 +1366,7 @@ internal sealed partial class NavigationEngine
         _stuckCount     = 0;
         _recoveryKind   = RecoveryKind.Jump;
         _closestDist    = double.MaxValue;
+        _levelDetourIdx = -1;
         _watchdogNs     = double.NaN;
         _watchdogEw     = double.NaN;
         _hasGoodHeading = false;
@@ -1716,6 +1773,7 @@ internal sealed partial class NavigationEngine
         _closestDist = double.MaxValue;
         _cornerHeldIdx = -1;
         _mapHeldIdx = -1;
+        _straightLookAt = Now + (long)(_slideSec * 1250.0);   // the walk on is looked at from where the slide ends
         _portalState = PortalState.None;
         // Reaching a waypoint is progress: the next snag gets a fresh detour budget.
         _detourAttempts       = 0;
@@ -1783,6 +1841,8 @@ internal sealed partial class NavigationEngine
                     if (MapHoldsTurn(candidate, after >= 0 ? route.Points[after] : null, cDist, curNs, curEw))
                         break;
                 }
+                if (OtherLevel(candidate))
+                    break; // right above or below on another floor: still to be walked to (OtherLevel)
 
                 int beforeSkip = _settings.ActiveNavIndex;
                 AdvanceOneIndex(route);
@@ -2932,6 +2992,9 @@ internal sealed partial class NavigationEngine
         return Math.Sqrt(cx * cx + cy * cy);
     }
 
+    /// <summary>Stuck this near a waypoint the patrol laid, it is passed (BeginRecovery).</summary>
+    private const double PatrolBlockedYd = 4.0;
+
     private void BeginRecovery(NavRouteParser route)
     {
         // The waypoint is in another area: no detour or escape can reach it, and
@@ -2949,6 +3012,25 @@ internal sealed partial class NavigationEngine
         _lastStuckAt    = Now;
         _lastStuckCount = _stuckCount;
         StopMovement();
+
+        // A patrol waypoint the map put on top of something it doesn't know is there (a room's middle with a
+        // crystal on it): this near, the room has been looked into. Only the patrol's own: a player's route
+        // never skips a waypoint.
+        int at = _settings.ActiveNavIndex;
+        if (route.PatrolWalk && IndexValid(at, route) && route.Points[at].Type == NavPointType.Point
+            && TryGetPos(out double hereNs, out double hereEw))
+        {
+            double dN = route.Points[at].NS - hereNs, dE = route.Points[at].EW - hereEw;
+            double yd = Math.Sqrt(dN * dN + dE * dE) * 240.0;
+            if (yd <= PatrolBlockedYd)
+            {
+                _host.Log($"Nav: patrol waypoint [{at}] is blocked {yd:F1}yd off - passing it | {where}");
+                _stuckCount = 0;
+                _settings.NavIsStuck = false;
+                Advance(route);
+                return;
+            }
+        }
 
         // Escalation ladder, keyed on how many consecutive watchdog windows have
         // passed without real movement. Each rung is tried once per stuck streak;
@@ -3524,7 +3606,7 @@ internal sealed partial class NavigationEngine
         return TryStartDetour(route, idx, why);
     }
 
-    private bool TryStartDetour(NavRouteParser route, int idx, string reason)
+    private bool TryStartDetour(NavRouteParser route, int idx, string reason, bool skipAhead = true)
     {
         if (_planner == null) return false;
         if (_detourAttempts >= MaxDetourAttempts) { NotifyGaveUp(idx); return false; }
@@ -3532,7 +3614,8 @@ internal sealed partial class NavigationEngine
 
         _detourAttempts++;
         int number = ++_recoveryNumber;
-        int rejoin = PickRejoinIndex(route, idx, ns, ew, out int skipped);
+        int skipped = 0;
+        int rejoin = skipAhead ? PickRejoinIndex(route, idx, ns, ew, out skipped) : idx;
         string skipNote = skipped > 0 ? $" (passes over {skipped} waypoint(s))" : "";
 
         var plan = _planner.TryPlan(route.Points[rejoin], out string why);
@@ -3641,6 +3724,8 @@ internal sealed partial class NavigationEngine
         double dist = NavYd(p.NS - ns, p.EW - ew);
         double look = Math.Min(LookaheadYards, 2.0);
         var next = d.Index + 1 < d.Points.Count ? d.Points[d.Index + 1] : route.Points[d.RejoinIdx];
+        double steerNs = ns, steerEw = ew, steerDist = dist;
+        dist = DistWithSlide(p, next, ns, ew, out ns, out ew);
         // A navmesh detour is RynthNav's path too: its corners wait for a clear raycast (the corner gate).
         bool cornerOpen = !d.Navmesh || NavmeshRaycast == null || CornerOpen(p, next, dist, look);
         // A map detour: the map turn gate (a point taken from a yard off headed for the next through a barrel stack, #78).
@@ -3670,6 +3755,7 @@ internal sealed partial class NavigationEngine
             return;
         }
         d.ClosestDist = Math.Min(d.ClosestDist, dist);
+        (ns, ew, dist) = (steerNs, steerEw, steerDist);
 
         // Aim point: blend toward the following point near arrival, but less than the
         // route does (doorways are narrow), and not at a corner the gate holds.
@@ -3793,6 +3879,7 @@ internal sealed partial class NavigationEngine
         if (!_isMovingForward || now - _lastForwardAssertMs >= ForwardReassertMs)
         {
             _host.SetAutoRunBy("Nav", true);
+            if (!_isMovingForward) _runSince = Now;
             _isMovingForward = true;
             _lastForwardAssertMs = now;
         }
@@ -3801,6 +3888,7 @@ internal sealed partial class NavigationEngine
     private void StopForward()
     {
         _host.SetAutoRunBy("Nav", false);
+        SlideStopped();
         _isMovingForward = false;
     }
 

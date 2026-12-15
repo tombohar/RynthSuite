@@ -50,6 +50,7 @@ internal static class NavEngineTests
         r.Add("nav engine (11-28): back from a fight, a clear walk to the waypoint (or a map that can't say): nothing changes", InSightClearOrUnknown);
         r.Add("nav engine (11-28): back from a fight, only the leg out of the waypoint in sight: goes on from there, passing over it", InSightAhead);
         r.Add("nav engine (11-28): back from a fight, nothing of the route near in sight: the map's way to the waypoint", InSightNoneFallsBack);
+        r.Add("nav engine (12-15): no straight walk to the next waypoint on the same level: the map's way there at once", NoStraightWalkSameLevel);
         r.Add("nav engine (11-28): a fight during the walk to the route in sight: looked at again from where it ends", InSightInterrupted);
         r.Add("nav engine (11-28): Lugian Excavations 0x02E7 on the real dats: the patrol's legs are clear walks, the 18:56 wall stuck isn't, and the route in sight is found from there and from the rooms off the route (if the dats are here)", InSightLugianRealDats);
         r.Add("use when passing (12-09): Lugian Excavations 0x02E7 on the real dats: an object along a patrol leg is in sight, one behind the 18:56 stuck's wall isn't (if the dats are here)", UseWhenPassingSightLugianRealDats);
@@ -997,6 +998,7 @@ internal static class NavEngineTests
             var nav = new Nav(Square(), idx: 2, planner: p);
             nav.E.KeepWaypointAfterPause = () => true;
             nav.Tick();
+            p.SightAsks.Clear();   // the walk to [2] from the start, asked once on its first tick (12-15)
             nav.E.Stop();
             At(14, 52);
             nav.Run(1.0);
@@ -1009,13 +1011,36 @@ internal static class NavEngineTests
 
         // A pause that hardly moved the character (half a yard): nothing between, nothing asked.
         FakeHost.Reset(); At(14, 40);
-        var q = new FakePlanner { InSight = _ => false };
+        var q = new FakePlanner { InSight = ClearFromStart };
         var still = new Nav(Square(), idx: 2, planner: q);
         still.Tick();
+        q.SightAsks.Clear();
         still.E.Stop();
         At(14.5, 40);
         still.Run(1.0);
-        Check.Eq(q.SightAsks.Count, 0, "a pause that moved under 1 yd: not asked");
+        Check.True(q.SightAsks.TrueForAll(a => ReferenceEquals(a.Target, still.S.CurrentRoute.Points[2])), "a pause that moved under 1 yd: no other spot of the route asked about");
+    }
+
+    // The walk to the waypoint is clear from where the character starts (14, 40), behind a wall from anywhere else.
+    private static bool? ClearFromStart(NavPoint _) => _n == 14 && _e == 40;
+
+    // 2026-12-15 (Tusker Cave, the sunken ramp at the portal-in spot): no straight walk to the next waypoint, on the
+    // same level: the map's way there at once (it ran at the ramp's side wall, turning); a clear walk: nothing asked again.
+    private static void NoStraightWalkSameLevel()
+    {
+        FakeHost.Reset(); At(14, 40);
+        var p = new FakePlanner { InSight = _ => false, GivePlan = true };
+        var nav = new Nav(Square(), idx: 2, planner: p);
+        nav.Tick();
+        Check.Eq(LogCount("(no straight walk to [2])"), 1, "the map's way to [2] at once");
+        Check.True(nav.Recovery.Contains("via fake planner"), $"walking it ({nav.Recovery})");
+
+        FakeHost.Reset(); At(14, 40);
+        var q = new FakePlanner { InSight = _ => true, GivePlan = true };
+        var nav2 = new Nav(Square(), idx: 2, planner: q);
+        nav2.Run(1.0);
+        Check.True(q.SightAsks.Count >= 1, "a clear walk: looked at on the way to [2]");
+        Check.Eq(nav2.Recovery, "none", "a clear walk: straight on");
     }
 
     private static void InSightAhead()
@@ -1042,7 +1067,7 @@ internal static class NavEngineTests
     private static void InSightNoneFallsBack()
     {
         FakeHost.Reset(); At(14, 40);
-        var p = new FakePlanner { InSight = _ => false, GivePlan = true };
+        var p = new FakePlanner { InSight = ClearFromStart, GivePlan = true };
         var nav = new Nav(Square(), idx: 2, planner: p);
         nav.E.KeepWaypointAfterPause = () => true;
         nav.Tick();
@@ -1055,7 +1080,7 @@ internal static class NavEngineTests
 
         // And no way on the map either: as before (straight on, the stuck escapes if it sticks).
         FakeHost.Reset(); At(14, 40);
-        var q = new FakePlanner { InSight = _ => false };
+        var q = new FakePlanner { InSight = ClearFromStart };
         var nav2 = new Nav(Square(), idx: 2, planner: q);
         nav2.E.KeepWaypointAfterPause = () => true;
         nav2.Tick();
@@ -1103,7 +1128,7 @@ internal static class NavEngineTests
     {
         FakeHost.Reset(); At(14, 40);
         double walk = 530;
-        var p = new FakePlanner { InSight = _ => false, WalkYd = _ => walk };
+        var p = new FakePlanner { InSight = ClearFromStart, WalkYd = _ => walk };
         var nav = new Nav(Square(), idx: 2, planner: p);
         nav.E.KeepWaypointAfterPause = () => true;
         nav.Tick();
@@ -1293,6 +1318,7 @@ internal static class NavEngineTests
             var nav = new Nav(route, idx: 15, other: gp);
             nav.E.KeepWaypointAfterPause = () => true;
             nav.Tick();
+            gp.LastClear = null;   // the walk to [15] from the leg, asked on its first tick (12-15)
             nav.E.Stop();
             AtNav(stuck);
             var sw = System.Diagnostics.Stopwatch.StartNew();

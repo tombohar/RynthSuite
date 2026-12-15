@@ -115,6 +115,8 @@ public sealed class NavRouteParser
     /// from monster to monster, so it fights and loots as usual. Never set on a loaded route.
     /// </summary>
     public bool OutdoorHuntWalk { get; set; }
+    /// <summary>The dungeon patrol laid this route: its waypoints are the map's guesses, so a blocked one may be passed.</summary>
+    public bool PatrolWalk { get; set; }
 
     /// <summary>
     /// The corners of a RynthNav navmesh path laid on the fly (a script's ai.GoTo outdoors, 2026-11-18):

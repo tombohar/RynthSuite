@@ -161,7 +161,7 @@ internal static class PatrolSettingsTests
         Check.Near(o.SightMeters, 60.0, 1e-9, "sight 200 -> 60 m");
         Check.Eq(o.MaxDeadEndCells, 30, "dead ends 99 -> 30");
         Check.False(o.AvoidHazardFloors, "floors off");
-        Check.Near(o.WallClearance, 2.0, 1e-9, "walls 9 -> 2 m");
+        Check.Near(o.WallClearance, 4.0, 1e-9, "walls 9 -> 4 m");
         Check.Near(o.LookInRoomMeters, 3.0, 1e-9, "look-in -4 -> 3 m");
         s.DunPatrolCoverage = 1; s.DunPatrolSkipDeadEnds = 5; s.DunPatrolWallDistance = 1.5f; s.DunPatrolLookInSize = 20f; s.DunPatrolSightYd = 25f;
         o = RynthAiPlugin.PatrolOptionsFrom(s);

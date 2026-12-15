@@ -2428,6 +2428,7 @@ public sealed partial class RynthAiPlugin
             ring  == 0               ? "monsters exist but ALL out of engage range (nav not closing distance?)." :
             poss == 0 && losBlk > 0  ? "monsters in range but LOS-blocked (behind walls)." :
             poss == 0                ? "monsters in range but all filtered (blacklist / not-attackable)." :
+            s.LastCombatSkipReason == "no-ammo" ? "out of ammo: nothing the launcher in hand can fire is worn." :
             s.ActiveTargetId == 0    ? "candidates exist but none acquired yet (should engage next tick)." :
                                        "engaged — should be attacking; if not, check busy / cast cadence.";
         ChatLine($"[RynthAi] likely: {why}");
@@ -3978,8 +3979,9 @@ public sealed partial class RynthAiPlugin
         if (explore is { BlockedEdges.Count: > 0 }) graph = DungeonPathfinder.WithoutOpenings(graph, explore.BlockedEdges, w.StartCell);
         if (explore == null)
         {
-            if (_dunPatrolStuckLb != w.Landblock) { _dunPatrolStuckEdges.Clear(); _dunPatrolStuckSpots.Clear(); _dunPatrolStuckOpenings = 0; _dunPatrolStuckLb = w.Landblock; }
+            if (_dunPatrolStuckLb != w.Landblock) { _dunPatrolStuckEdges.Clear(); _dunPatrolStuckSpots.Clear(); _dunPatrolShutDoors.Clear(); _dunPatrolStuckOpenings = 0; _dunPatrolStuckLb = w.Landblock; }
             if (_dunPatrolStuckEdges.Count > 0) graph = DungeonPathfinder.WithoutOpenings(graph, _dunPatrolStuckEdges, w.StartCell);
+            foreach (var shut in _dunPatrolShutDoors.Values) graph = DungeonPathfinder.WithoutOpenings(graph, shut, w.StartCell);
         }
         // The explore's shut doors (a lever opens them): their openings are closed for its walk and the start.
         if (explore is { DoorEdges.Count: > 0 }) graph = DungeonPathfinder.WithoutOpenings(graph, explore.DoorEdges, w.StartCell);
@@ -4092,7 +4094,7 @@ public sealed partial class RynthAiPlugin
         if (route.Points.Count == 0 && explore == null)
         {
             refusal = DunBuildRefusal.EmptyRoute;
-            error = "[RynthAi] DunNav-Patrol: no walkable route from here — you're standing in or surrounded by a hazard. Move to safe ground and retry.";
+            error = "[RynthAi] DunNav-Patrol: there's nowhere to walk to from here (a drop, a lever, or a hazard all round). Move on and press Patrol again.";
             return null;
         }
 
@@ -4164,6 +4166,7 @@ public sealed partial class RynthAiPlugin
         // hazard is sighted in this same landblock.
         _dunPatrolActive        = true;
         _dunPatrolRoute         = route;
+        route.PatrolWalk        = true;
         _dunPatrolLandblock     = b.World.Landblock;
         _dunPatrolFollowTriedLb = uint.MaxValue;
         _dunPatrolHazardVersion = _objectCache?.HazardVersion ?? 0;
@@ -4252,6 +4255,9 @@ public sealed partial class RynthAiPlugin
         // The character went into another dungeon while patrolling: the patrol follows (not after a death).
         if (TickPatrolFollow(settings)) return;
         if (_objectCache == null) return;
+
+        // A door it couldn't open: round it; one of those opened since: through it again (RynthAiPlugin.PatrolDoors.cs).
+        if (TickPatrolDoors()) return;
 
         // Stuck for good where the map says the way is open (every detour used up): close that opening and lay
         // the patrol round it (RynthAiPlugin.DunExplore.cs, TryFindStuckOpening; the explore does the same).

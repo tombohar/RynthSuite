@@ -140,6 +140,26 @@ internal sealed class DungeonGeometry
         }
     }
 
+    /// <summary>Makes <see cref="FloorMap"/> the first time it is asked for (GetGeometry sets it).</summary>
+    internal Func<DungeonFloorMap?>? FloorMapSource;
+    private DungeonFloorMap? _floorMap;
+    private readonly object _floorMapGate = new();
+
+    /// <summary>Where a character can stand here and walk to (DungeonFloorMap); null when it can't be made.</summary>
+    internal DungeonFloorMap? FloorMap
+    {
+        get
+        {
+            lock (_floorMapGate)
+            {
+                var make = FloorMapSource;
+                FloorMapSource = null;
+                if (make != null) { try { _floorMap = make(); } catch { _floorMap = null; } }
+                return _floorMap;
+            }
+        }
+    }
+
     public int DoorwayCount => _doorways.Count;
     public int FloorCellCount => _floors.Count;
 

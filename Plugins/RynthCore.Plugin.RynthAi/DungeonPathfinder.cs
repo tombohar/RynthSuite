@@ -47,6 +47,9 @@ internal sealed class DungeonNavNode
     /// monster in one of these cells is known to the client (DungeonHunt).
     /// </summary>
     public uint[]? Visible;
+    /// <summary>A cell of the floor map's graph (DungeonPathfinder.FloorPatrol.cs): its neighbours are the cells its floor
+    /// joins, so none of them is a drop, whatever the two origins' heights say.</summary>
+    public bool OnFloor;
 }
 
 internal static partial class DungeonPathfinder
@@ -67,6 +70,7 @@ internal static partial class DungeonPathfinder
     // Near-zero horizontal distance (rooms stacked vertically) is always a drop.
     internal static bool IsDropEdge(DungeonNavNode a, DungeonNavNode b)
     {
+        if (a.OnFloor && b.OnFloor) return false;   // the floor map joined them
         double dZ = Math.Abs(b.Z - a.Z);
         if (dZ < 0.5) return false; // trivially flat
 
@@ -883,7 +887,20 @@ internal static partial class DungeonPathfinder
         // One build: every walk round of it counts (HolesWalkedRound / HolesLeft), and the patrol's notes say so.
         using var holes = CountHoles();
         bool outermost = _holeCountDepth == 1;
+        // On the floor map (DungeonPathfinder.FloorPatrol.cs); on the cells and their openings, below, only without one.
+        if (outermost && geo != null)
+        {
+            LastPortalAvoidance = null;
+            var onFloor = BuildFloorPatrol(graph, startCell, hazardCells, geo, (options ?? DungeonPatrolOptions.Default).Clamped(), portals, startAt);
+            if (onFloor != null) return onFloor;
+        }
         var route = BuildPatrolRouteCore(graph, startCell, hazardCells, geo, options, portals, startAt);
+        // The cells' heights are guesses (halfway between two origins), and a point off its level is never reached
+        // (NavigationEngine.OtherLevel): the floor's own height under each.
+        if (outermost && geo?.FloorMap is { } floor)
+            foreach (var p in route.Points)
+                if (floor.SpotNear(DungeonGeometry.NavToWorld(p.EW), DungeonGeometry.NavToWorld(p.NS), p.Z * 240.0) is >= 0 and int spot)
+                    p.Z = RouteZ(floor.At(spot).Z) / 240.0;
         if (outermost && PointLog != null && (HolesWalkedRound > 0 || HolesLeft > 0))
             MainRouteNote = (MainRouteNote == null ? "" : MainRouteNote + "; ")
                           + $"objects and holes: {HolesWalkedRound} leg(s) walked round" + (HolesLeft > 0 ? $", {HolesLeft} with no way round" : "");

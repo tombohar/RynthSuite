@@ -57,7 +57,7 @@ internal static partial class DungeonPathfinder
     // its cell origin, which is inside the end cap.
     // The patrol's is a setting (DungeonPatrolOptions.WallClearance, Settings "Distance From
     // Walls"); this default is what dunnav paths and recovery detours always use.
-    internal const double WallClearance = DungeonPatrolOptions.WallClearanceDefault;
+    internal const double WallClearance = 1.0;   // the patrol's own default is 2.5 since 2026-12-14
     // How far a point may be pushed off where its rule put it to get that clearance.
     private const double DoorwayPushMax = 2.0, CornerPushMax = 1.5, MiddlePushMax = 4.5;
 
@@ -109,12 +109,27 @@ internal static partial class DungeonPathfinder
             return null;
         }
         _cachedGeometry = DungeonGeometry.Build(graph, portals, floors, walls);
+        _cachedGeometry.FloorMapSource = () => BuildFloorMap(landblockKey, cellDat, los);
         _geoLandblock   = landblockKey;
         AddPlacedObjectsTo(landblockKey, _cachedGeometry, cellDat);
         // Doorways placed objects stand across (a spider web: DungeonPathfinder.Blocked.cs), then ledges
         // (DungeonPathfinder.Ledges.cs): closed in the cached graph, so every walk goes round them.
         if (ReferenceEquals(graph, _cachedGraph)) { CloseMapBlocksOf(landblockKey, graph, _cachedGeometry); _ledgesClosedOn = graph; }
         return _cachedGeometry;
+    }
+
+    // The floor map of the landblock, from the collision polygons of its cells and of what they place. The openings from the
+    // dat again: the cached graph has the ledges closed.
+    private static DungeonFloorMap? BuildFloorMap(uint landblockKey, DatDatabase cellDat, DungeonLOS los)
+    {
+        var polys = new List<(uint, Vector3[])>();
+        foreach (var p in los.GetDungeonCollisionPolygons(landblockKey)) polys.Add((p.CellId, p.Vertices));
+        var objects = new List<(uint, Vector3[])>();
+        if (StaticMeshSource?.Invoke(landblockKey) is { } statics)
+            foreach (var s in statics) if (s.Mesh.MeshTriangles is { Length: >= 3 } t) objects.Add((s.CellId, t));
+        var openings = new List<(uint, uint)>();
+        foreach (var n in BuildGraph(landblockKey, cellDat).Values) foreach (uint nb in n.Neighbors) openings.Add((n.CellId, nb));
+        return DungeonFloorMap.Build(landblockKey, polys, objects, openings);
     }
 
     // ── Rooms ────────────────────────────────────────────────────────────────
@@ -197,6 +212,19 @@ internal static partial class DungeonPathfinder
         IReadOnlySet<uint>? hazardCells, DungeonGeometry geo, DungeonPatrolOptions o)
     {
         var rooms = BuildRooms(graph, geo, hazardCells);
+        var walk = RoomWalk(graph, startCell, mainRoute, hazardCells, rooms);
+        if (walk == null) return null;
+        var steps = new List<Step>(walk.Count);
+        foreach (var e in walk) steps.Add(new Step(e.From, e.To, e.Key));
+        var route = new NavRouteParser { RouteType = NavRouteType.Circular };
+        route.Points.AddRange(EmitSteps(graph, geo, rooms, steps, closed: true, null, 0, null, 0, o, out _));
+        return route;
+    }
+
+    // The closed walk over the rooms taking every doorway once, as doorway steps; null when there is nothing to walk.
+    private static List<RoomEdge>? RoomWalk(Dictionary<uint, DungeonNavNode> graph, uint startCell, HashSet<uint> mainRoute,
+                                            IReadOnlySet<uint>? hazardCells, DungeonRooms rooms)
+    {
         var patrolRooms = new HashSet<int>();
         foreach (uint c in mainRoute)
             if (rooms.RoomOf.TryGetValue(c, out int r)) patrolRooms.Add(r);
@@ -250,13 +278,7 @@ internal static partial class DungeonPathfinder
             var back = RoomBfs(adj, cur, r => r == startRoom);
             if (back != null) walk.AddRange(back);
         }
-        if (walk.Count == 0) return null;
-
-        var steps = new List<Step>(walk.Count);
-        foreach (var e in walk) steps.Add(new Step(e.From, e.To, e.Key));
-        var route = new NavRouteParser { RouteType = NavRouteType.Circular };
-        route.Points.AddRange(EmitSteps(graph, geo, rooms, steps, closed: true, null, 0, null, 0, o, out _));
-        return route;
+        return walk.Count == 0 ? null : walk;
     }
 
     /// <summary>

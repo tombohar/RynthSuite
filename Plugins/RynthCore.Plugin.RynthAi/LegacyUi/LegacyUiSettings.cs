@@ -146,7 +146,7 @@ public sealed class LegacyUiSettings
     public int   DunPatrolCoverage;              // PatrolCoverage: 0 whole dungeon, 1 loops only, 2 everything, 3 sweep
     public int   DunPatrolSkipDeadEnds = 10;     // whole dungeon: dead-end areas of up to this many cells are skipped (0 = none)
     public bool  DunPatrolAvoidFloors = true;    // lava/acid floor cells (HazardTextures.txt) kept out of the patrol
-    public float DunPatrolWallDistance = 1.0f;   // metres every patrol point keeps from walls where there is room
+    public float DunPatrolWallDistance = 2.5f;   // metres every patrol point keeps from walls where there is room
     public float DunPatrolLookInSize = 10.0f;    // rooms this big (m) the patrol only skirts get a walk to their middle
     public float DunPatrolSightYd = 20.0f;       // sweep: how far a monster notices you, so how far apart the lanes may be
     /// <summary>
@@ -535,6 +535,9 @@ public sealed class LegacyUiSettings
     // the waypoint nav is heading for.
     public int   NavLabelMode;
     public bool  NavGuideLine;
+    // Nav Marker Display > Ring Style: 0 Flat (rings of Nav3D triangles lying on the floor, the same in every client),
+    // 1 Band (the engine's own Nav3DAddRing, as before 2026-12-15).
+    public int   NavRingStyle;
     public double MaxMonRange = 12.0;
     public bool SummonPets;
     public int CustomPetRange = 5;
@@ -964,6 +967,8 @@ public sealed class LegacyUiSettings
     /// <summary>A weakness pick (Auto) swaps only for at least this % more damage than the weapon
     /// in hand (WeaponPlanner.KeepInHand). Damage tab, slayer and Monsters rule picks always swap. 0 = off.</summary>
     public int WeaponSwapMinGainPct = 20;
+    /// <summary>The most weapon swaps that land inside a minute (WeaponSwapTracker.MaxSwapsPerWindow). 0 = no limit.</summary>
+    public int WeaponSwapsPerMinute = 4;
     /// <summary>
     /// Slayer Must Match Element (2026-12-08, WeaponPlanner step 2): a slayer of the monster is used
     /// only when its element is the one wanted (the Monsters rule's damage type, else the monster's
@@ -1013,6 +1018,12 @@ public sealed class LegacyUiSettings
     /// than ACE flies them) and nonsense values become 40.</summary>
     public static float MigrateMagicArcVelocity(float saved)
         => float.IsFinite(saved) && saved > 0f && saved != 25.0f ? saved : Raycasting.MissileBallistics.AceArcSpellSpeed;
+
+    /// <summary>A saved DunPatrolWallDistance under today's default: the old default (1.0 m, before 2026-12-14, when the
+    /// patrol hugged corners at ramps and steps) is taken as never set and moves to the new default, so players don't
+    /// have to change it by hand; a value someone chose stays. Nonsense becomes the default.</summary>
+    public static float MigrateDunPatrolWallDistance(float saved)
+        => float.IsFinite(saved) && saved > 0f && Math.Abs(saved - 1.0f) > 0.001f ? saved : (float)DungeonPatrolOptions.WallClearanceDefault;
     /// <summary>
     /// Extra headroom (meters) a missile's arc must have at mid-flight for LoS to pass,
     /// on top of the modelled flight path (launch speed above, AC gravity 9.8). Covers
@@ -1176,6 +1187,9 @@ public sealed class LegacyUiSettings
     /// entries copied from another character removed). See TickPackSetup.
     /// </summary>
     public bool ProfileItemsChecked;
+    /// <summary>The first-run setup window (LegacyUi/FirstRunSetup.cs) was answered or skipped on this
+    /// profile (2026-12-15, work in progress). Off: it opens once after login. /ra setup opens it again.</summary>
+    public bool FirstRunSetupDone;
 
     public string SelectedProfile = "Default";
     [JsonIgnore] public NavRouteParser CurrentRoute { get; set; } = new();
@@ -1849,6 +1863,7 @@ public sealed class SettingsBridgePayload
     public int? WeaponSwapMinHealthPct { get; set; }
     public int? WeaponSwapMinGainPct { get; set; }
     public bool? TryElementsOnUnknown { get; set; }   // absent = unchanged
+    public int? WeaponSwapsPerMinute { get; set; }
     // Slayer Must Match Element (2026-12-08). Absent = unchanged.
     public bool? SlayerMatchesElement { get; set; }
 
@@ -1910,6 +1925,7 @@ public sealed class SettingsBridgePayload
     public bool ShowTerrainPassability { get; set; }
     // Absent from an older engine: -1 / null keep the plugin's value.
     public int NavLabelMode { get; set; } = -1;
+    public int NavRingStyle { get; set; } = -1;
     public bool? NavGuideLine { get; set; }
     public bool? NavResumeNearest { get; set; }
     // NavOverlay.TrackBreadcrumbs / ShowRouteMarkers: the Nav panel's "Breadcrumbs" and "Route

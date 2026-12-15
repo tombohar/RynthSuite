@@ -127,11 +127,12 @@ public partial class CombatManager
     }
 
     /// <summary>A thrown weapon (a missile weapon that isn't ammo): its own ammo. By DefaultCombatStyle when it is
-    /// known (a thrown weapon needn't stack, R-20261210-070737-27ff), else by stacking.</summary>
+    /// known (a thrown weapon needn't stack, R-20261210-070737-27ff), else by stacking or taking no ammo (MissileAmmo.IsThrown).</summary>
     internal static bool IsThrownWeapon(WorldObject? wo)
     {
         if (wo == null || wo.ObjectClass != AcObjectClass.MissileWeapon || IsAmmoItem(wo)) return false;
-        return ThrownByStyle(wo) ?? wo.Values(LongValueKey.MaxStackSize, 0) > 1;
+        return ThrownByStyle(wo) ?? MissileAmmo.IsThrown(wo.Values(LongValueKey.MaxStackSize, 0) > 1,
+                                                       MissileAmmo.LauncherAmmoType(wo.Values((int)MissileAmmo.PropAmmoType, 0), wo.Name, stackable: false), 0);
     }
 
     /// <summary>The ammo type a weapon needs; 0 for anything but a launcher whose type is known (thrown, melee, wand).</summary>
