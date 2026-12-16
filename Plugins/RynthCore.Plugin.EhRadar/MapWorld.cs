@@ -25,6 +25,10 @@ namespace EhRadar
         public float BandLo = float.NaN, BandHi = float.NaN;
         public float[] Walls = new float[0];   // x0,y0,x1,y1, nx,ny (unit, into the floor), ramp (0/1) per wall edge
         public float[] LowerWalls = new float[0];   // x0,y0,x1,y1, z per edge of the levels below the band (24 m)
+        // the doorways between cells (x0,y0,x1,y1, bottom z, top z each, along the floor), by 8 m square: no wall is
+        // drawn across one where a corridor meets a room partway along its wall (the room's floor edge runs on past it)
+        public float[] Ways = new float[0];
+        public readonly Dictionary<long, List<int>> WayGrid = new Dictionary<long, List<int>>();
     }
 
     /// <summary>One outdoor landblock's land: colour per land point (lit), road strips, and whether it has land at all.</summary>
@@ -201,6 +205,7 @@ namespace EhRadar
                 double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
                 m.Ramp[i] = len > 1e-6 && Math.Abs(nz / len) < 0.97;
             }
+            Doorways(m, cells);
             _dungeon = m;
         }
 
@@ -315,6 +320,79 @@ namespace EhRadar
             return s;
         }
 
+        /// <summary>The cells' doorways (the upright ones; an opening in a floor or ceiling is not a doorway) as a line
+        /// along the floor, each opening once, filed by 8 m square.</summary>
+        private static void Doorways(DungeonMesh m, List<LosWorld.CellInfo> cells)
+        {
+            var ways = new List<float>(); var seen = new HashSet<(int, int, int)>();
+            foreach (LosWorld.CellInfo c in cells)
+                foreach (KeyValuePair<uint, float[]> way in c.Ways)
+                {
+                    float[] t = way.Value;
+                    float lo = float.MaxValue, hi = float.MinValue;
+                    for (int i = 2; i < t.Length; i += 3) { lo = Math.Min(lo, t[i]); hi = Math.Max(hi, t[i]); }
+                    if (hi - lo < 1) continue;
+                    // its ends: the two corners farthest apart seen from above
+                    float best = 0, ax = 0, ay = 0, bx = 0, by = 0;
+                    for (int i = 0; i + 2 < t.Length; i += 3)
+                        for (int j = i + 3; j + 2 < t.Length; j += 3)
+                        {
+                            float dx = t[j] - t[i], dy = t[j + 1] - t[i + 1], d = dx * dx + dy * dy;
+                            if (d > best) { best = d; ax = t[i]; ay = t[i + 1]; bx = t[j]; by = t[j + 1]; }
+                        }
+                    if (best < 0.25f) continue;
+                    if (!seen.Add(((int)Math.Round((ax + bx) * 5), (int)Math.Round((ay + by) * 5), (int)Math.Round(lo * 2)))) continue;
+                    int n = ways.Count / 6;
+                    ways.Add(ax); ways.Add(ay); ways.Add(bx); ways.Add(by); ways.Add(lo); ways.Add(hi);
+                    for (int gx = Sq(Math.Min(ax, bx) - 0.5f); gx <= Sq(Math.Max(ax, bx) + 0.5f); gx++)
+                        for (int gy = Sq(Math.Min(ay, by) - 0.5f); gy <= Sq(Math.Max(ay, by) + 0.5f); gy++)
+                        {
+                            long k = ((long)gx << 32) ^ (uint)gy;
+                            if (!m.WayGrid.TryGetValue(k, out List<int> l)) m.WayGrid[k] = l = new List<int>();
+                            l.Add(n);
+                        }
+                }
+            m.Ways = ways.ToArray();
+        }
+
+        private static int Sq(float v) => (int)Math.Floor(v / 8);
+
+        /// <summary>The parts (0..1 along it) of a wall edge that no doorway lies along: a doorway's ends both within
+        /// 25 cm of the edge's line, its bottom near the floor the edge belongs to.</summary>
+        private static List<(float, float)> Uncut(DungeonMesh m, int tri, float x0, float y0, float x1, float y1)
+        {
+            var cut = new List<(float, float)>(); var done = new HashSet<int>();
+            float dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy, len = (float)Math.Sqrt(len2), z = m.Z[tri];
+            for (int gx = Sq(Math.Min(x0, x1)); gx <= Sq(Math.Max(x0, x1)); gx++)
+                for (int gy = Sq(Math.Min(y0, y1)); gy <= Sq(Math.Max(y0, y1)); gy++)
+                {
+                    if (!m.WayGrid.TryGetValue(((long)gx << 32) ^ (uint)gy, out List<int> l)) continue;
+                    foreach (int n in l)
+                    {
+                        if (!done.Add(n)) continue;
+                        int o = n * 6;
+                        float[] W = m.Ways;
+                        if (z < W[o + 4] - 1 || z > W[o + 5]) continue;
+                        float ax = W[o] - x0, ay = W[o + 1] - y0, bx = W[o + 2] - x0, by = W[o + 3] - y0;
+                        if (Math.Abs(ax * dy - ay * dx) / len > 0.25f || Math.Abs(bx * dy - by * dx) / len > 0.25f) continue;
+                        float ta = (ax * dx + ay * dy) / len2, tb = (bx * dx + by * dy) / len2;
+                        float c0 = Math.Max(0, Math.Min(ta, tb)), c1 = Math.Min(1, Math.Max(ta, tb));
+                        if (c1 > c0) cut.Add((c0, c1));
+                    }
+                }
+            var keep = new List<(float, float)>();
+            if (cut.Count == 0) { keep.Add((0, 1)); return keep; }
+            cut.Sort();
+            float at = 0, min = 0.05f / len;
+            foreach (var (c0, c1) in cut)
+            {
+                if (c0 - at > min) keep.Add((at, c0));
+                at = Math.Max(at, c1);
+            }
+            if (1 - at > min) keep.Add((at, 1));
+            return keep;
+        }
+
         /// <summary>The walls of the band lo..hi: triangle edges no other triangle of the band shares, each with the
         /// side its floor is on; and the edges of the levels below (to 24 m), for their faint outlines.</summary>
         public static void Walls(DungeonMesh m, float lo, float hi)
@@ -350,15 +428,15 @@ namespace EhRadar
                 if (kv.Value != 1) continue;
                 var f = first[kv.Key];
                 float x0 = m.T[f.A], y0 = m.T[f.A + 1], x1 = m.T[f.B], y1 = m.T[f.B + 1];
-                w.Add(x0); w.Add(y0); w.Add(x1); w.Add(y1);
-                if (withSide)
+                float dx = x1 - x0, dy = y1 - y0, len = (float)Math.Sqrt(dx * dx + dy * dy);
+                float nx = -dy / len, ny = dx / len;
+                if ((m.T[f.C] - x0) * nx + (m.T[f.C + 1] - y0) * ny < 0) { nx = -nx; ny = -ny; }
+                foreach (var (t0, t1) in Uncut(m, f.Tri, x0, y0, x1, y1))
                 {
-                    float dx = x1 - x0, dy = y1 - y0, len = (float)Math.Sqrt(dx * dx + dy * dy);
-                    float nx = -dy / len, ny = dx / len;
-                    if ((m.T[f.C] - x0) * nx + (m.T[f.C + 1] - y0) * ny < 0) { nx = -nx; ny = -ny; }
-                    w.Add(nx); w.Add(ny); w.Add(m.Ramp[f.Tri] ? 1 : 0);
+                    w.Add(x0 + dx * t0); w.Add(y0 + dy * t0); w.Add(x0 + dx * t1); w.Add(y0 + dy * t1);
+                    if (withSide) { w.Add(nx); w.Add(ny); w.Add(m.Ramp[f.Tri] ? 1 : 0); }
+                    else w.Add(m.Z[f.Tri]);
                 }
-                else w.Add(m.Z[f.Tri]);
             }
             return w.ToArray();
         }
