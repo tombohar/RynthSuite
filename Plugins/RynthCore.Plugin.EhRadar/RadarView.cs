@@ -148,6 +148,8 @@ namespace EhRadar
         private float _panX, _panY;            // map metres; stays until "Me" is clicked, or the map changes (in or out, another dungeon)
         private bool _panning, _panOut; private int _panLb = -1;
         private Vector2 _meBtnMin, _meBtnMax; private bool _meBtn;
+        private Vector2 _rmA, _rmB, _rmC; private bool _resizing;   // the gold corner: drag it to size the radar
+        private Vector2 _rsMouse; private float _rsSide;             // where the drag on it began, and the size then
         private bool _out, _rot;
         private int _lb;
         private bool _dragOk;
@@ -220,6 +222,16 @@ namespace EhRadar
             // the pan: outdoors in world metres (kept across landblocks), in a dungeon in its own (dropped on leaving it)
             if (_out != _panOut || !_out && _lb != _panLb) { _panX = _panY = 0; _panning = false; }
             _panOut = _out; _panLb = _lb;
+            // the gold corner (12-16, JJ): the window is sized from the radar's own corner and kept square
+            if (_resizing && active)
+            {
+                // the corner sits about 0.85 of the way out along the diagonal, so the size changes by the drag / 0.85
+                // and the corner stays under the mouse
+                Vector2 dm = ImGui.GetMousePos() - _rsMouse;
+                float want = Math.Max(150f, _rsSide + (dm.X + dm.Y) / 2 / 0.854f);
+                ImGui.SetWindowSize(new Vector2(want, want) + ImGui.GetWindowSize() - new Vector2(w, hgt));
+            }
+            else if (!active) _resizing = false;
             if (_panning && active)
             {
                 Vector2 d = ImGui.GetIO().MouseDelta;
@@ -252,6 +264,7 @@ namespace EhRadar
             GoalArrow();
             DayNight();
             MeButton();
+            ResizeMark();
 
             Vector2 mouse = ImGui.GetMousePos();
             var pick = hovered ? Pick(mouse) : default;
@@ -266,7 +279,8 @@ namespace EhRadar
             if (pressed)
             {
                 _dragOk = false;
-                if (_meBtn && mouse.X >= _meBtnMin.X && mouse.X <= _meBtnMax.X && mouse.Y >= _meBtnMin.Y && mouse.Y <= _meBtnMax.Y) { _panX = _panY = 0; }
+                if (InTri(mouse, _rmA, _rmB, _rmC)) { _resizing = true; _rsMouse = mouse; _rsSide = Math.Min(w, hgt); }
+                else if (_meBtn && mouse.X >= _meBtnMin.X && mouse.X <= _meBtnMax.X && mouse.Y >= _meBtnMin.Y && mouse.Y <= _meBtnMax.Y) { _panX = _panY = 0; }
                 else if (Vector2.DistanceSquared(mouse, _nAt) <= (_b / 2 + 4) * (_b / 2 + 4)) { set.NorthUp = !set.NorthUp; set.Changed(); }
                 else if (_coordsCopy != null && mouse.X >= _coordsMin.X && mouse.X <= _coordsMax.X && mouse.Y >= _coordsMin.Y && mouse.Y <= _coordsMax.Y)
                 {
@@ -1134,6 +1148,36 @@ namespace EhRadar
                 _dl.PathArcTo(body, br + grow, (float)Math.PI, (float)(2 * Math.PI), 20);
                 _dl.PathFillConvex(col);
             }
+        }
+
+        /// <summary>12-16 (JJ: the window's resize grip is hard to see; the corner "up against the radar"): a gold
+        /// triangle against the bezel at the bottom-right, its long side along the rim, outlined in black, brighter
+        /// under the mouse. Dragging it sizes the radar (the window kept square, at least 150). The window itself has
+        /// no grip: the manifest's fitHeight, with the height asked for = the width (RadarPlugin.RenderEmbed).</summary>
+        private void ResizeMark()
+        {
+            float s = Math.Max(18f, ImGui.GetFontSize() * 1.5f);
+            var d = new Vector2(0.70710678f, 0.70710678f);
+            Vector2 m = _c + d * (_r + _b - 1);   // the middle of its long side, on the bezel's outer edge
+            _rmA = m + new Vector2(s / 2, -s / 2); _rmB = m + new Vector2(-s / 2, s / 2); _rmC = m + new Vector2(s / 2, s / 2);
+            bool over = _resizing || InTri(ImGui.GetMousePos(), _rmA, _rmB, _rmC);
+            uint gold = over ? Palette.Rgb(255, 226, 140) : Palette.Rgb(214, 180, 92), dark = Palette.Rgb(8, 6, 2);
+            _dl.AddTriangleFilled(_rmA, _rmC, _rmB, gold);
+            _dl.AddTriangle(_rmA, _rmC, _rmB, dark, 1.6f);
+            // two grooves across it, as a grip
+            for (int k = 1; k <= 2; k++)
+            {
+                float f = 0.33f * k;
+                _dl.AddLine(_rmC + new Vector2(-1, -s * f - 1), _rmC + new Vector2(-s * f - 1, -1), Palette.A(dark, 200), 1.4f);
+            }
+        }
+
+        private static bool InTri(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
+        {
+            float d1 = (p.X - b.X) * (a.Y - b.Y) - (a.X - b.X) * (p.Y - b.Y);
+            float d2 = (p.X - c.X) * (b.Y - c.Y) - (b.X - c.X) * (p.Y - c.Y);
+            float d3 = (p.X - a.X) * (c.Y - a.Y) - (c.X - a.X) * (p.Y - a.Y);
+            return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
         }
 
         /// <summary>Live things past the ring as small triangles on its rim, pointing their way (EH v0.5.339).</summary>

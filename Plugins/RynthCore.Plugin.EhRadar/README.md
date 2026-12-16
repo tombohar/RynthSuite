@@ -7,7 +7,7 @@ One frameless round window, "Radar", hosted through the sections manifest (`wind
   towns / lifestones / outdoor portals from a `places.tsv` beside the settings, when there is one. Wheel out to a world map.
 - Dungeons: the floors of your level, ramps warm, walls along the floor edges (open at doorways), lower levels dark and
   fading; where you have been this visit lit, the rest dimmed.
-- Drag inside the map to pan it; drag the rim to move the radar. The figure in the top-left corner (while panned) goes back to you.
+- Drag inside the map to pan it; drag the rim to move the radar; drag the gold corner (bottom right) to size it. The figure in the top-left corner (while panned) goes back to you.
 - Dots: monsters red, players green, NPCs blue, portals violet, doors, corpses X; farther creatures on the rim;
   selection ringed gold. Hover shows the name, click selects, double-click uses.
 - N on the rim: north-up / heading-up. Coordinates under the centre: click to copy. Rings with distances, gold ring at 77.7 m.

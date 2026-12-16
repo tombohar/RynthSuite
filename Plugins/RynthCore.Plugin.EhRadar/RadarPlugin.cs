@@ -24,7 +24,7 @@ namespace EhRadar
         internal static readonly byte[] SectionsJson = Encoding.UTF8.GetBytes(
             "{\"version\":1,\"windows\":[{\"id\":\"radar\",\"title\":\"" + WindowTitle + "\",\"surface\":\"window:radar\"," +
             "\"icon\":\"\",\"width\":300,\"height\":300,\"minWidth\":150,\"minHeight\":150,\"bar\":true,\"edgeToEdge\":true," +
-            "\"takeOver\":true,\"chrome\":\"none\",\"corner\":\"topRight\",\"server\":\"\"}]}\0");
+            "\"takeOver\":true,\"chrome\":\"none\",\"fitHeight\":true,\"corner\":\"topRight\",\"server\":\"\"}]}\0");
 
         // windows (sections manifest, render embed) and the live object list are newer than the SDK baseline
         public override uint MinimumApiVersion => 90;
@@ -164,7 +164,9 @@ namespace EhRadar
         /// <summary>RynthPluginRenderEmbed for "window:radar".</summary>
         internal int RenderEmbed(string surface, float width, float height, out float wantWidth, out float wantHeight)
         {
-            wantWidth = width; wantHeight = height;
+            // fitHeight (12-16): the height asked for is the width, so the window stays square and the host draws no
+            // resize grip of its own (the radar's gold corner sizes it)
+            wantWidth = width; wantHeight = width;
             if (surface != "window:radar") return 0;
             _view.Imperial = _set.Imperial;
             _view.AllLevels = _set.AllLevels;
