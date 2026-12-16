@@ -14,7 +14,8 @@
 // JJ 2026-12-13: "lets bring our shapes and looks back but just make it so that rynth themes impact the colors".
 // Every colour is worked out from the Rynth theme each frame (Palette): the default theme lands on EH's colours,
 // another theme recolours the radar; monsters stay red, players green, the selection gold, tinted to the theme.
-// Mouse: wheel zooms, click selects a dot, double-click uses it, drag elsewhere moves the window, N flips
+// Mouse: wheel zooms, click selects a dot, double-click uses it, drag the map to pan it (12-16, JJ; "Me" goes back),
+// drag the rim to move the window, N flips
 // north-up / heading-up, a click on the coordinates copies them.
 using System;
 using System.Collections.Generic;
@@ -142,7 +143,11 @@ namespace EhRadar
         public bool GoalOn; public float GoalX, GoalY; public string GoalText = "";
         private float _half;       // half the radar's square side (its corners sit outside the ring)
         private double _srvTime;   // the server's game clock (host time sync), for day and night
-        private float _meX, _meY, _meZ, _hd;   // map metres (world outdoors, landblock in a dungeon); heading (deg, clockwise from north)
+        private float _meX, _meY, _meZ, _hd;   // the map's centre: map metres (world outdoors, landblock in a dungeon); heading (deg, clockwise from north)
+        private float _pX, _pY;                // where I am (the centre is me plus the pan)
+        private float _panX, _panY;            // map metres; stays until "Me" is clicked, or the map changes (in or out, another dungeon)
+        private bool _panning, _panOut; private int _panLb = -1;
+        private Vector2 _meBtnMin, _meBtnMax; private bool _meBtn;
         private bool _out, _rot;
         private int _lb;
         private bool _dragOk;
@@ -208,10 +213,22 @@ namespace EhRadar
             int low = (int)(cell & 0xFFFF);
             _out = low < 0x100 || world == null || world.IsBuildingCell(_lb, low) != false;
             _rot = !set.NorthUp;
-            if (_out) { _meX = ((_lb >> 8) & 0xFF) * 192f + px; _meY = (_lb & 0xFF) * 192f + py; }
-            else { _meX = px; _meY = py; }
+            if (_out) { _pX = ((_lb >> 8) & 0xFF) * 192f + px; _pY = (_lb & 0xFF) * 192f + py; }
+            else { _pX = px; _pY = py; }
             _meZ = pz;
             _s = _out ? set.ScaleOut : set.ScaleIn;
+            // the pan: outdoors in world metres (kept across landblocks), in a dungeon in its own (dropped on leaving it)
+            if (_out != _panOut || !_out && _lb != _panLb) { _panX = _panY = 0; _panning = false; }
+            _panOut = _out; _panLb = _lb;
+            if (_panning && active)
+            {
+                Vector2 d = ImGui.GetIO().MouseDelta;
+                float rx = d.X / _s, ry = -d.Y / _s, dx = rx, dy = ry;
+                if (_rot) { double a = _hd * Math.PI / 180; float c = (float)Math.Cos(a), sn = (float)Math.Sin(a); dx = rx * c + ry * sn; dy = -rx * sn + ry * c; }
+                _panX -= dx; _panY -= dy;   // the map follows the mouse
+            }
+            else if (!active) _panning = false;
+            _meX = _pX + _panX; _meY = _pY + _panY;
 
             if (hovered && ImGui.GetIO().MouseWheel != 0)
             {
@@ -225,7 +242,7 @@ namespace EhRadar
             if (world == null) Note("no map files (client_cell_1.dat)");
             else if (_out) DrawOutdoors(world);
             else DrawDungeon(world);
-            Rings();
+            if (!Panned) Rings();   // distances from me: they'd sit off centre
             DrawThings(things, world);
             DrawMe();
             // ScaleBar() removed 12-15 (JJ): the labelled range rings already give the distances
@@ -234,6 +251,7 @@ namespace EhRadar
             RimMarks();
             GoalArrow();
             DayNight();
+            MeButton();
 
             Vector2 mouse = ImGui.GetMousePos();
             var pick = hovered ? Pick(mouse) : default;
@@ -248,14 +266,16 @@ namespace EhRadar
             if (pressed)
             {
                 _dragOk = false;
-                if (Vector2.DistanceSquared(mouse, _nAt) <= (_b / 2 + 4) * (_b / 2 + 4)) { set.NorthUp = !set.NorthUp; set.Changed(); }
+                if (_meBtn && mouse.X >= _meBtnMin.X && mouse.X <= _meBtnMax.X && mouse.Y >= _meBtnMin.Y && mouse.Y <= _meBtnMax.Y) { _panX = _panY = 0; }
+                else if (Vector2.DistanceSquared(mouse, _nAt) <= (_b / 2 + 4) * (_b / 2 + 4)) { set.NorthUp = !set.NorthUp; set.Changed(); }
                 else if (_coordsCopy != null && mouse.X >= _coordsMin.X && mouse.X <= _coordsMax.X && mouse.Y >= _coordsMin.Y && mouse.Y <= _coordsMax.Y)
                 {
                     bool ok = Clip.Copy(_coordsCopy);
                     h.WriteToChat(ok ? "[Radar] Copied " + _coordsCopy : "[Radar] Couldn't copy " + _coordsCopy, 1);
                 }
                 else if (pick.Id != 0) { if (!h.SelectItem(pick.Id)) h.SetSelectedObjectId(pick.Id); }
-                else _dragOk = true;
+                else if (Vector2.DistanceSquared(mouse, _c) <= _r * _r) _panning = true;   // in the map: pan
+                else _dragOk = true;   // the rim and the corners: move the window
             }
             if (hovered && pick.Id != 0 && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) h.UseObject(pick.Id);
             if (_dragOk && active) h.PanelDragWithLastItem(); else if (!active) _dragOk = false;
@@ -575,7 +595,7 @@ namespace EhRadar
             }
 
             // my level's floors, ramps warm; dimmed where I haven't been this visit (12-16, Shooter), lit where I have
-            MapWorld.Explore(m, _meX, _meY, _meZ, blo, bhi);
+            MapWorld.Explore(m, _pX, _pY, _meZ, blo, bhi);
             for (int i = 0; i < m.Count; i++)
             {
                 float z = m.Z[i];
@@ -875,14 +895,18 @@ namespace EhRadar
             _dl.AddCircle(p, r, _pal.Edge, 14, 1.2f);
         }
 
+        private bool Panned => _panX * _panX + _panY * _panY > 1;
+
         private void DrawMe()
         {
             float s = Math.Max(6f, Math.Min(10f, _s * 1.6f));
+            Vector2 me = V(_pX, _pY);
+            if (!Inside(me, s * 1.5f)) return;   // panned away from me
             double a = (_rot ? 0 : _hd) * Math.PI / 180;
             float sin = (float)Math.Sin(a), cos = (float)Math.Cos(a);
-            Vector2 At(float fx, float fy) => new Vector2(_c.X + fx * cos - fy * sin, _c.Y + fx * sin + fy * cos);
+            Vector2 At(float fx, float fy) => new Vector2(me.X + fx * cos - fy * sin, me.Y + fx * sin + fy * cos);
             Vector2 tip = At(0, -s * 1.25f), right = At(s * 0.8f, s * 0.85f), notch = At(0, s * 0.35f), left = At(-s * 0.8f, s * 0.85f);
-            _dl.AddCircleFilled(_c, s * 1.5f, _pal.MeHalo, 24);
+            _dl.AddCircleFilled(me, s * 1.5f, _pal.MeHalo, 24);
             _dl.AddTriangleFilled(tip, right, notch, _pal.Me);
             _dl.AddTriangleFilled(tip, notch, left, _pal.Me);
             _dl.AddLine(tip, right, _pal.MeEdge, 1.4f); _dl.AddLine(right, notch, _pal.MeEdge, 1.4f);
@@ -993,7 +1017,7 @@ namespace EhRadar
         private void GoalArrow()
         {
             if (!GoalOn || !_out) return;
-            float dx = GoalX - _meX, dy = GoalY - _meY;
+            float dx = GoalX - _pX, dy = GoalY - _pY;
             double m = Math.Sqrt(dx * dx + dy * dy);
             if (m < 5) { GoalOn = false; return; }
             double bearing = Math.Atan2(dx, dy) * 180 / Math.PI;
@@ -1089,6 +1113,29 @@ namespace EhRadar
             _dl.AddText(font, fs, at, ink, txt);
         }
 
+        /// <summary>While the map is panned: a head-and-shoulders figure on a plate in the top-left corner (12-16, JJ:
+        /// in place of the word "Me"), gold outlined in black as the minutes are; a click puts me back in the middle.</summary>
+        private void MeButton()
+        {
+            _meBtn = Panned;
+            if (!_meBtn) return;
+            float side = Math.Max(26f, ImGui.GetFontSize() * 2.3f);
+            Vector2 at = _c + new Vector2(-_half + 6, -_half + 4);
+            _meBtnMin = at; _meBtnMax = at + new Vector2(side, side);
+            bool over = ImGui.IsMouseHoveringRect(_meBtnMin, _meBtnMax);
+            uint ink = Palette.Rgb(255, 226, 140), dark = Palette.Rgb(8, 6, 2);
+            _dl.AddRectFilled(_meBtnMin, _meBtnMax, Palette.A(over ? Palette.Rgb(60, 44, 16) : Palette.Rgb(10, 8, 20), 235), 4f);
+            _dl.AddRect(_meBtnMin, _meBtnMax, Palette.A(ink, over ? 255 : 190), 4f, ImDrawFlags.None, 1.5f);
+            Vector2 head = at + new Vector2(side * 0.5f, side * 0.36f), body = at + new Vector2(side * 0.5f, side * 0.92f);
+            float hr = side * 0.17f, br = side * 0.34f;
+            foreach (var (grow, col) in new[] { (1.6f, dark), (0f, ink) })
+            {
+                _dl.AddCircleFilled(head, hr + grow, col, 20);
+                _dl.PathArcTo(body, br + grow, (float)Math.PI, (float)(2 * Math.PI), 20);
+                _dl.PathFillConvex(col);
+            }
+        }
+
         /// <summary>Live things past the ring as small triangles on its rim, pointing their way (EH v0.5.339).</summary>
         private void RimMarks()
         {
@@ -1115,9 +1162,9 @@ namespace EhRadar
             string caption, coords;
             if (_out)
             {
-                double ew = (_meX / 24.0 - 1019.5) / 10, ns = (_meY / 24.0 - 1019.5) / 10;
+                double ew = (_pX / 24.0 - 1019.5) / 10, ns = (_pY / 24.0 - 1019.5) / 10;
                 coords = Math.Abs(ns).ToString("0.0") + (ns >= 0 ? "N" : "S") + ", " + Math.Abs(ew).ToString("0.0") + (ew >= 0 ? "E" : "W");
-                caption = Catalog.NearestTown(_meX, _meY, 1500);
+                caption = Catalog.NearestTown(_pX, _pY, 1500);
                 _coordsCopy = coords;
             }
             else
