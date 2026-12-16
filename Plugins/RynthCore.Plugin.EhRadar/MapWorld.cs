@@ -29,6 +29,10 @@ namespace EhRadar
         // drawn across one where a corridor meets a room partway along its wall (the room's floor edge runs on past it)
         public float[] Ways = new float[0];
         public readonly Dictionary<long, List<int>> WayGrid = new Dictionary<long, List<int>>();
+        // where I have been this visit (MapWorld.Explore): pieces of floor triangles (tri, x,y,...), and where last marked
+        public readonly List<(int Tri, float[] P)> Seen = new List<(int, float[])>();
+        public readonly HashSet<(int, int, int)> SeenSq = new HashSet<(int, int, int)>();   // 1 m squares, 2 m height steps (walls)
+        public float SeenX = float.NaN, SeenY, SeenZ;
     }
 
     /// <summary>One outdoor landblock's land: colour per land point (lit), road strips, and whether it has land at all.</summary>
@@ -392,6 +396,66 @@ namespace EhRadar
             if (1 - at > min) keep.Add((at, 1));
             return keep;
         }
+
+        /// <summary>12-16 (Shooter): where I have been this visit. Each time I have moved 1.5 m, the floors of my level
+        /// (lo..hi) within <see cref="SeenR"/> of me are kept as seen: a 24-sided circle cut to each floor triangle it
+        /// touches. Kept with the dungeon, so leaving it forgets them.</summary>
+        public static void Explore(DungeonMesh m, float x, float y, float z, float lo, float hi)
+        {
+            if (!float.IsNaN(m.SeenX) && (x - m.SeenX) * (x - m.SeenX) + (y - m.SeenY) * (y - m.SeenY) < 1.5f * 1.5f && Math.Abs(z - m.SeenZ) < 1) return;
+            m.SeenX = x; m.SeenY = y; m.SeenZ = z;
+            int gz = (int)Math.Floor(z / 2);
+            // already seen all round (a bot's second lap): nothing new to keep, so a long session doesn't pile up pieces
+            bool all = m.SeenSq.Contains(((int)Math.Floor(x), (int)Math.Floor(y), gz));
+            for (int k = 0; k < 8 && all; k++)
+                all = m.SeenSq.Contains(((int)Math.Floor(x + 0.8f * SeenR * (float)Math.Cos(k * Math.PI / 4)), (int)Math.Floor(y + 0.8f * SeenR * (float)Math.Sin(k * Math.PI / 4)), gz));
+            if (all) return;
+            for (int gx = (int)Math.Floor(x - SeenR); gx <= (int)Math.Floor(x + SeenR); gx++)
+                for (int gy = (int)Math.Floor(y - SeenR); gy <= (int)Math.Floor(y + SeenR); gy++)
+                    if ((gx + 0.5f - x) * (gx + 0.5f - x) + (gy + 0.5f - y) * (gy + 0.5f - y) <= (SeenR + 0.7f) * (SeenR + 0.7f)) m.SeenSq.Add((gx, gy, gz));
+            const int N = 24;
+            var circle = new List<(float, float)>(N);
+            for (int k = 0; k < N; k++) circle.Add((x + SeenR * (float)Math.Cos(k * 2 * Math.PI / N), y + SeenR * (float)Math.Sin(k * 2 * Math.PI / N)));
+            float[] T = m.T;
+            for (int i = 0; i < m.Count; i++)
+            {
+                if (m.Z[i] < lo || m.Z[i] > hi) continue;
+                int o = i * 9;
+                float x0 = Math.Min(T[o], Math.Min(T[o + 3], T[o + 6])), x1 = Math.Max(T[o], Math.Max(T[o + 3], T[o + 6]));
+                float y0 = Math.Min(T[o + 1], Math.Min(T[o + 4], T[o + 7])), y1 = Math.Max(T[o + 1], Math.Max(T[o + 4], T[o + 7]));
+                if (x1 < x - SeenR || x0 > x + SeenR || y1 < y - SeenR || y0 > y + SeenR) continue;
+                List<(float, float)> p = circle;
+                float area = (T[o + 3] - T[o]) * (T[o + 7] - T[o + 1]) - (T[o + 6] - T[o]) * (T[o + 4] - T[o + 1]);
+                if (Math.Abs(area) < 1e-6f) continue;
+                for (int e = 0; e < 3 && p.Count >= 3; e++)
+                {
+                    float ax = T[o + e * 3], ay = T[o + e * 3 + 1], bx = T[o + (e + 1) % 3 * 3], by = T[o + (e + 1) % 3 * 3 + 1];
+                    var q = new List<(float, float)>(p.Count + 2);
+                    for (int k = 0; k < p.Count; k++)
+                    {
+                        var (px, py) = p[k]; var (nx, ny) = p[(k + 1) % p.Count];
+                        float sp = ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) * area, sn = ((bx - ax) * (ny - ay) - (by - ay) * (nx - ax)) * area;
+                        if (sp >= 0) q.Add((px, py));
+                        if (sp >= 0 != sn >= 0) { float t = sp / (sp - sn); q.Add((px + (nx - px) * t, py + (ny - py) * t)); }
+                    }
+                    p = q;
+                }
+                if (p.Count < 3) continue;
+                var f = new float[p.Count * 2];
+                for (int k = 0; k < p.Count; k++) { f[k * 2] = p[k].Item1; f[k * 2 + 1] = p[k].Item2; }
+                m.Seen.Add((i, f));
+            }
+        }
+
+        /// <summary>Have I been near this spot (a wall's) at about this height this visit?</summary>
+        public static bool WasSeen(DungeonMesh m, float x, float y, float z)
+        {
+            int gx = (int)Math.Floor(x), gy = (int)Math.Floor(y), gz = (int)Math.Floor(z / 2);
+            return m.SeenSq.Contains((gx, gy, gz)) || m.SeenSq.Contains((gx, gy, gz - 1)) || m.SeenSq.Contains((gx, gy, gz + 1));
+        }
+
+        /// <summary>How near (metres) a floor must come to me to count as where I have been.</summary>
+        public const float SeenR = 5f;
 
         /// <summary>The walls of the band lo..hi: triangle edges no other triangle of the band shares, each with the
         /// side its floor is on; and the edges of the levels below (to 24 m), for their faint outlines.</summary>

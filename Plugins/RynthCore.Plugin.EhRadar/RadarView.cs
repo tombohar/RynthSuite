@@ -565,20 +565,34 @@ namespace EhRadar
             for (int i = 0; i + 6 < W.Length; i += 7)
             {
                 if (Math.Abs(W[i] - _meX) > reach || Math.Abs(W[i + 1] - _meY) > reach) continue;
-                Vector2 a = V(W[i], W[i + 1]), b = V(W[i + 2], W[i + 3]);
-                Line(a, b, Palette.A(P.Glow, 70), glow * 2.4f);
-                Line(a, b, Palette.A(P.Glow, 140), glow * 1.4f);
+                foreach (var (t0, t1, seen) in Runs(m, W, i))
+                {
+                    if (!seen) continue;
+                    Vector2 a = V(W[i] + (W[i + 2] - W[i]) * t0, W[i + 1] + (W[i + 3] - W[i + 1]) * t0), b = V(W[i] + (W[i + 2] - W[i]) * t1, W[i + 1] + (W[i + 3] - W[i + 1]) * t1);
+                    Line(a, b, Palette.A(P.Glow, 70), glow * 2.4f);
+                    Line(a, b, Palette.A(P.Glow, 140), glow * 1.4f);
+                }
             }
 
-            // my level's floors, ramps warm
+            // my level's floors, ramps warm; dimmed where I haven't been this visit (12-16, Shooter), lit where I have
+            MapWorld.Explore(m, _meX, _meY, _meZ, blo, bhi);
             for (int i = 0; i < m.Count; i++)
             {
                 float z = m.Z[i];
                 if (z < blo || z > bhi) continue;
                 int o = i * 9;
                 if (Math.Abs(T[o] - _meX) > reach || Math.Abs(T[o + 1] - _meY) > reach) continue;
-                uint col = m.Ramp[i] ? P.Ramp : P.Floor;
+                uint col = Palette.Mix(m.Ramp[i] ? P.Ramp : P.Floor, P.Bg, Unseen);
                 Tri(V(T[o], T[o + 1]), col, V(T[o + 3], T[o + 4]), col, V(T[o + 6], T[o + 7]), col);
+            }
+            foreach (var (tri, p) in m.Seen)
+            {
+                float z = m.Z[tri];
+                if (z < blo || z > bhi) continue;
+                if (Math.Abs(p[0] - _meX) > reach || Math.Abs(p[1] - _meY) > reach) continue;
+                uint col = m.Ramp[tri] ? P.Ramp : P.Floor;
+                Vector2 a = V(p[0], p[1]);
+                for (int k = 2; k + 3 < p.Length; k += 2) Tri(a, col, V(p[k], p[k + 1]), col, V(p[k + 2], p[k + 3]), col);
             }
 
             // lit along the walls, fading over 2.2 m inward (EH: lit squared)
@@ -588,12 +602,18 @@ namespace EhRadar
                 if (Math.Abs(W[i] - _meX) > reach || Math.Abs(W[i + 1] - _meY) > reach) continue;
                 uint lit = W[i + 6] > 0 ? P.RampLit : P.FloorLit;
                 float nx = W[i + 4], ny = W[i + 5];
-                Vector2 p0 = V(W[i], W[i + 1]), p1 = V(W[i + 2], W[i + 3]);
-                Vector2 q0 = V(W[i] + nx * LitM * 0.4f, W[i + 1] + ny * LitM * 0.4f), q1 = V(W[i + 2] + nx * LitM * 0.4f, W[i + 3] + ny * LitM * 0.4f);
-                Vector2 r0 = V(W[i] + nx * LitM, W[i + 1] + ny * LitM), r1 = V(W[i + 2] + nx * LitM, W[i + 3] + ny * LitM);
-                uint full = Palette.A(lit, 230), mid = Palette.A(lit, 95), none = Palette.A(lit, 0);
-                Quad(p0, full, p1, full, q1, mid, q0, mid);
-                Quad(q0, mid, q1, mid, r1, none, r0, none);
+                foreach (var (t0, t1, seen) in Runs(m, W, i))
+                {
+                    float ax = W[i] + (W[i + 2] - W[i]) * t0, ay = W[i + 1] + (W[i + 3] - W[i + 1]) * t0;
+                    float bx = W[i] + (W[i + 2] - W[i]) * t1, by = W[i + 1] + (W[i + 3] - W[i + 1]) * t1;
+                    Vector2 p0 = V(ax, ay), p1 = V(bx, by);
+                    Vector2 q0 = V(ax + nx * LitM * 0.4f, ay + ny * LitM * 0.4f), q1 = V(bx + nx * LitM * 0.4f, by + ny * LitM * 0.4f);
+                    Vector2 r0 = V(ax + nx * LitM, ay + ny * LitM), r1 = V(bx + nx * LitM, by + ny * LitM);
+                    float k = seen ? 1f : 0.3f;
+                    uint full = Palette.A(lit, (int)(230 * k)), mid = Palette.A(lit, (int)(95 * k)), none = Palette.A(lit, 0);
+                    Quad(p0, full, p1, full, q1, mid, q0, mid);
+                    Quad(q0, mid, q1, mid, r1, none, r0, none);
+                }
             }
 
             // 12-15 (JJ: "levels all", and up must read different from down): the levels above as a pale see-through
@@ -625,9 +645,13 @@ namespace EhRadar
             for (int i = 0; i + 6 < W.Length; i += 7)
             {
                 if (Math.Abs(W[i] - _meX) > reach || Math.Abs(W[i + 1] - _meY) > reach) continue;
-                Vector2 a = V(W[i], W[i + 1]), b = V(W[i + 2], W[i + 3]);
-                Line(a, b, Palette.A(P.Wall, 115), wallPx + 2f);
-                Line(a, b, P.Wall, wallPx);
+                foreach (var (t0, t1, seen) in Runs(m, W, i))
+                {
+                    Vector2 a = V(W[i] + (W[i + 2] - W[i]) * t0, W[i + 1] + (W[i + 3] - W[i + 1]) * t0), b = V(W[i] + (W[i + 2] - W[i]) * t1, W[i + 1] + (W[i + 3] - W[i + 1]) * t1);
+                    if (!seen) { Line(a, b, Palette.Mix(P.Wall, P.Bg, Unseen), wallPx); continue; }
+                    Line(a, b, Palette.A(P.Wall, 115), wallPx + 2f);
+                    Line(a, b, P.Wall, wallPx);
+                }
             }
 
             // door spans are worked out against these walls
@@ -636,6 +660,30 @@ namespace EhRadar
         }
 
         private float[] _walls;
+
+        /// <summary>How far toward the background floors and walls I haven't been to this visit are drawn (0 = as lit).</summary>
+        private const float Unseen = 0.55f;
+
+        private readonly List<(float, float, bool)> _runs = new List<(float, float, bool)>();
+
+        /// <summary>A wall edge (at <paramref name="i"/> in <paramref name="W"/>) in runs (0..1 along it) where I have or
+        /// haven't been this visit, judged a metre at a time.</summary>
+        private List<(float, float, bool)> Runs(DungeonMesh m, float[] W, int i)
+        {
+            _runs.Clear();
+            float dx = W[i + 2] - W[i], dy = W[i + 3] - W[i + 1];
+            int n = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(dx * dx + dy * dy)));
+            float start = 0; bool cur = false;
+            for (int k = 0; k < n; k++)
+            {
+                float t = (k + 0.5f) / n;
+                bool s = MapWorld.WasSeen(m, W[i] + dx * t, W[i + 1] + dy * t, _meZ);
+                if (k == 0) cur = s;
+                else if (s != cur) { _runs.Add((start, (float)k / n, cur)); start = (float)k / n; cur = s; }
+            }
+            _runs.Add((start, 1, cur));
+            return _runs;
+        }
 
         /// <summary>The 10 m lines (x = 10k or y = 10k) across one floor triangle.</summary>
         private void GridOn(float[] T, int o, bool alongX)
