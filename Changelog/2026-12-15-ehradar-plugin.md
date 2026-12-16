@@ -9,7 +9,10 @@ Project ACX's own repo, where it was built and tested on rynth-host with Matteka
 - One frameless round window ("Radar", sections manifest `window:radar`), on the Rynth bar and open at start.
 - Outdoors: land by terrain, roads, buildings, trees and rocks, and towns / lifestones / portal names from a
   places.tsv the player puts beside the radar's settings (none ships with it). Wheel out to a world map.
-- Dungeons: the floors of your level, ramps warm, walls along the floor edges, lower levels fading.
+- Dungeons: the floors of your level, ramps warm, walls along the floor edges, open at doorways, lower levels fading.
+  Where you have been this visit is lit and the rest dimmed (5 m round your path; forgotten on leaving).
+- Drag inside the map to pan it, drag the rim to move the radar, drag the gold corner on the bezel (bottom right) to
+  size it (kept square). While panned, a head-and-shoulders button in the top-left corner puts you back in the middle.
 - Dots for monsters, players, NPCs, portals, doors and corpses; hover names, click selects, double-click uses.
 - Range rings (metric or imperial), a day/night medallion (the server's clock, or ACE's when the client sends none),
   N/E/S/W on the bezel, north-up or heading-up.
