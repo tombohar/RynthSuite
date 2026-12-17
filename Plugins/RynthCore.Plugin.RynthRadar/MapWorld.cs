@@ -1,5 +1,5 @@
-// EH Radar for Rynth - MapWorld.cs
-// The map's data from the game's own dat files (EmpyreanHand's LosWorld reader, Los.cs), read on one worker thread
+// RynthRadar - MapWorld.cs
+// The map's data from the game's own dat files (LosWorld, Los.cs), read on one worker thread
 // so the render thread never waits on a file: dungeon floors (LosWorld.Cells), the land points of each outdoor
 // landblock (LosWorld.Land: terrain type, road bits, height), buildings, walls and trees (LosWorld.Load), and which
 // indoor cells are town buildings (LosWorld.BuildingCells). The render thread asks; a missing piece is queued and
@@ -9,9 +9,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
-using EmpyreanHand;
 
-namespace EhRadar
+namespace RynthRadar
 {
     /// <summary>A dungeon's floors, in landblock metres: 9 floats a triangle, with its mean height and slope.</summary>
     internal sealed class DungeonMesh
@@ -72,7 +71,7 @@ namespace EhRadar
         private MapWorld(LosWorld los, string folder)
         {
             _los = los; Folder = folder;
-            _worker = new Thread(Work) { IsBackground = true, Name = "EhRadar map reader", Priority = ThreadPriority.BelowNormal };
+            _worker = new Thread(Work) { IsBackground = true, Name = "RynthRadar map reader", Priority = ThreadPriority.BelowNormal };
             _worker.Start();
         }
 
@@ -213,7 +212,7 @@ namespace EhRadar
             _dungeon = m;
         }
 
-        // terrain colours 0-31 (AC's TerrainType), EH's muted set (MapLand.cs)
+        // terrain colours 0-31 (AC's TerrainType), a muted set
         private static readonly int[] Ground =
         {
             0x6E685C, 0x5C7C3E, 0xBED2DC, 0x467634, 0x586442, 0x68543C, 0x343036, 0x806C4E,

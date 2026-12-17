@@ -12,8 +12,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <IlcOptimizationPreference>Size</IlcOptimizationPreference>
     <StripSymbols>false</StripSymbols>
-    <RootNamespace>EhRadar</RootNamespace>
-    <AssemblyName>RynthCore.Plugin.EhRadar</AssemblyName>
+    <RootNamespace>RynthRadar</RootNamespace>
+    <AssemblyName>RynthCore.Plugin.RynthRadar</AssemblyName>
     <Platforms>x86</Platforms>
     <NoWarn>$(NoWarn);CS0649;CS0169;CS0414;CS8632;CA1416</NoWarn>
     <!-- Plugin manifest (embedded in the DLL; Plugins\Directory.Build.targets). minEngineApi is the
@@ -22,7 +22,7 @@
     <RynthPluginMinEngineApi>90</RynthPluginMinEngineApi>
     <RynthPluginDescription>A round radar that is also the map: monsters, players, doors and portals, dungeon floors, day/night and a gold arrow to coordinates you post.</RynthPluginDescription>
     <!-- Publish straight to the plugin's launcher-registered home (mirrors RynthVision). -->
-    <PublishDir>C:\Games\RynthSuite\EhRadar\</PublishDir>
+    <PublishDir>C:\Games\RynthSuite\RynthRadar\</PublishDir>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,7 +1,7 @@
 // The map's data from the game's own files (client_cell_1.dat, client_portal.dat): dungeon and building cells (walls,
 // floors, ceilings), the solid objects standing in them, building shells, outdoor objects, the scenery (trees, rocks)
-// and the ground; objects without solid polygons by their collision cylinders and spheres. EmpyreanHand's reader, cut
-// down to what the radar draws (its line-of-sight and missile-arc tests are left out). The code is our own; for the
+// and the ground; objects without solid polygons by their collision cylinders and spheres. The reader is cut
+// down to what the radar draws (no line-of-sight or missile-arc tests). The code is our own; for the
 // files' layouts we read ACE.DatLoader (DatDatabase, EnvCell, Environment/CellStruct, GfxObj, SetupModel,
 // LandblockInfo, CellLandblock).
 using System;
@@ -9,7 +9,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 
-namespace EmpyreanHand
+namespace RynthRadar
 {
     /// <summary>A little-endian reader over one dat file's bytes.</summary>
     internal sealed class LosRd
@@ -192,7 +192,7 @@ namespace EmpyreanHand
         private readonly Dictionary<int, LosBlock> _blocks = new Dictionary<int, LosBlock>();
         private readonly List<int> _order = new List<int>();
         private readonly HashSet<int> _loading = new HashSet<int>();
-        private const int Keep = 9;   // (EhRadar uses its own caches)
+        private const int Keep = 9;   // (RynthRadar uses its own caches)
         private volatile bool _closed;
         // parsed models (touched only while reading a landblock, under _readLock)
         private readonly object _readLock = new object();
@@ -662,7 +662,7 @@ namespace EmpyreanHand
             }
             // v0.5.276: no part with solid polygons = the server collides with the setup's cylinders, else its spheres
             // (ACE PhysicsObj.FindObjCollisions): trees, rocks, pillars. Each as a solid of triangles. (Idea from
-            // RynthSuite, which reads these too; EH stopped reading before them.)
+            // RynthSuite, which reads these too; this reader stops before them.)
             if (tris.Count == 0 && !hooks)
             {
                 uint cyl = r.U32();

@@ -1,18 +1,18 @@
-// EH Radar for Rynth - RadarView.cs
+// RynthRadar - RadarView.cs
 // The round radar that is also the map (JJ 2026-12-07: "for the most part the radar can serve as the map with mouse
-// wheel in and out capability"): EmpyreanHand's RMapWindow look, drawn with ImGui for rynth-host. rynth-host sends the
-// client draw lists and only the font picture, so EH's pictures are rebuilt from triangles and lines:
+// wheel in and out capability"), drawn with ImGui for rynth-host. rynth-host sends the
+// client draw lists and only the font picture, so everything is drawn from triangles and lines:
 //   - a dungeon: my level's floors night-blue, lit along the walls (fading inward), ramps warm, the faint 10 m
 //     dungeon grid, cyan-white walls with a soft glow outside them, the levels below dark and fading with depth;
 //   - outdoors: the land by terrain type, lit from the north-west, roads, roofs with a lit rim and a drop shadow,
-//     walls, trees with a lit side, rocks; towns, lifestones and portals from EH's catalog; wheel out to a world map;
-//   - EH's marks: monsters, players, NPCs as dots, portals glowing rings with their names, doors as a bar across the
+//     walls, trees with a lit side, rocks; towns, lifestones and portals from the places catalog; wheel out to a world map;
+//   - marks: monsters, players, NPCs as dots, portals glowing rings with their names, doors as a bar across the
 //     doorway (dashed when open), corpses as an X, the selection ringed gold, me as the arrow; the rest as small
 //     triangles on the rim pointing their way;
-//   - EH's rings: round steps, the thrown ring (40 m) and the bow ring (78 m); the bronze bezel with ticks and
+//   - rings: round steps, the thrown ring (40 m) and the bow ring (78 m); the bronze bezel with ticks and
 //     N/E/S/W (they turn in heading-up), the place name and coordinates low inside, a scale bar.
 // JJ 2026-12-13: "lets bring our shapes and looks back but just make it so that rynth themes impact the colors".
-// Every colour is worked out from the Rynth theme each frame (Palette): the default theme lands on EH's colours,
+// Every colour is worked out from the Rynth theme each frame (Palette): the default theme lands on the radar's own colours,
 // another theme recolours the radar; monsters stay red, players green, the selection gold, tinted to the theme.
 // Mouse: wheel zooms, click selects a dot, double-click uses it, drag the map to pan it (12-16, JJ; "Me" goes back),
 // drag the rim to move the window, N flips
@@ -25,9 +25,9 @@ using ImGuiNET;
 using RynthCore.Plugin.Shared.RynthUi;
 using RynthCore.PluginSdk;
 
-namespace EhRadar
+namespace RynthRadar
 {
-    /// <summary>The radar's colours from the Rynth theme (ImGui ABGR). Default theme = EH's palette.</summary>
+    /// <summary>The radar's colours from the Rynth theme (ImGui ABGR). Default theme = the radar's own palette.</summary>
     internal sealed class Palette
     {
         public uint Bg, Floor, FloorLit, Ramp, RampLit, Wall, Glow, Lower, LowerEdge, Grid;
@@ -59,7 +59,7 @@ namespace EhRadar
             _key = key;
             uint black = Rgb(0, 0, 0), white = Rgb(255, 255, 255);
 
-            // a dungeon: EH 13,15,23 / 44,74,104 / 84,134,170 / 178,228,246 / 40,84,110 / 104,84,50 / 156,124,70
+            // a dungeon: 13,15,23 / 44,74,104 / 84,134,170 / 178,228,246 / 40,84,110 / 104,84,50 / 156,124,70
             Bg = Mix(bg, title, 0.35f);
             Floor = Mix(button, border, 0.6f);
             FloorLit = Mix(border, acc, 0.35f);
@@ -106,7 +106,7 @@ namespace EhRadar
             Coords = Mix(Rgb(240, 236, 220), txt, 0.5f);
             Note = mut;
 
-            // the bezel: EH's bronze (222,186,110 -> 70,50,26) from the theme's highlight
+            // the bezel: bronze (222,186,110 -> 70,50,26) from the theme's highlight
             BezelLight = Mix(Mix(Mix(Rgb(222, 186, 110), hi, 0.55f), acc, 0.14f), txt, 0.1f);
             BezelDark = Mix(Mix(Mix(Rgb(70, 50, 26), Scale(hi, 0.3f), 0.55f), Scale(acc, 0.3f), 0.18f), bg, 0.25f);
             BezelLine = A(Mix(Rgb(30, 20, 10), bg, 0.4f), 230);
@@ -126,7 +126,7 @@ namespace EhRadar
         private ImDrawListPtr _dl;
         private Vector2 _c, _uv;
         private float _r, _b, _s;              // map radius (px), bezel width, scale (px a metre)
-        // EH's gold arrow (v0.5.336-339; back on JJ's word 2026-12-15): a goal outdoors, in map metres; set from coordinates
+        // The gold arrow (JJ 2026-12-15): a goal outdoors, in map metres; set from coordinates
         // JJ types in chat or /radar arrow, cleared within 5 m or by /radar arrow off
         /// <summary>A distance in the radar's units: metres/km, or yards/miles (Settings.Imperial).</summary>
         public bool Imperial;
@@ -452,7 +452,7 @@ namespace EhRadar
                         }
                     if (_s >= 0.12f && t.Roads.Length > 0)
                     {
-                        // a darker rim under the road (EH's road edge)
+                        // a darker rim under the road
                         float th = Math.Max(1f, 13f * _s);
                         for (int i = 0; i + 3 < t.Roads.Length; i += 4)
                             Line(V(ox + t.Roads[i], oy + t.Roads[i + 1]), V(ox + t.Roads[i + 2], oy + t.Roads[i + 3]), _pal.RoadEdge, th + (_s >= 0.6f ? 2f : 0f));
@@ -511,7 +511,7 @@ namespace EhRadar
                         }
             }
 
-            // EH's catalog: towns, lifestones, outdoor portals (a live portal within 8 m stands for its row)
+            // the places catalog: towns, lifestones, outdoor portals (a live portal within 8 m stands for its row)
             bool acx = _h.TryGetWorldName(out string wn) && wn != null && wn.IndexOf("ACX", StringComparison.OrdinalIgnoreCase) >= 0;
             float far = _r / _s + 40;
             var livePortals = new List<Vector2>();
@@ -630,7 +630,7 @@ namespace EhRadar
                 for (int k = 2; k + 3 < p.Length; k += 2) Tri(a, col, V(p[k], p[k + 1]), col, V(p[k + 2], p[k + 3]), col);
             }
 
-            // lit along the walls, fading over 2.2 m inward (EH: lit squared)
+            // lit along the walls, fading over 2.2 m inward (lit squared)
             const float LitM = 2.2f;
             for (int i = 0; i + 6 < W.Length; i += 7)
             {
@@ -827,7 +827,7 @@ namespace EhRadar
 
         private float Rad() => Math.Max(2.6f, Math.Min(5.5f, _s * 0.75f));
 
-        /// <summary>EH's rings: round steps inside the bow shot (up to three, 16 px apart at least), the thrown ring
+        /// <summary>The rings: round steps inside the bow shot (up to three, 16 px apart at least), the thrown ring
         /// (40 m) and the bow ring (78 m), 100 m steps past it; labels north-east of me where they fit.</summary>
         private void Rings()
         {
@@ -977,7 +977,7 @@ namespace EhRadar
             _dl.AddLine(notch, left, _pal.MeEdge, 1.4f); _dl.AddLine(left, tip, _pal.MeEdge, 1.4f);
         }
 
-        /// <summary>EH's scale bar: a round number of metres at least 40 px long, low on the left inside the ring.</summary>
+        /// <summary>The scale bar: a round number of metres at least 40 px long, low on the left inside the ring.</summary>
         private void ScaleBar()
         {
             float[] steps = { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
@@ -1024,7 +1024,7 @@ namespace EhRadar
 
         // ------------------------------------------------------------------ the frame round it
 
-        /// <summary>EH's bezel: a bronze band (light top-left, dark bottom-right), a dark inner line and a highlight,
+        /// <summary>The bezel: a bronze band (light top-left, dark bottom-right), a dark inner line and a highlight,
         /// ticks every 30 degrees, N/E/S/W on discs (they turn in heading-up; N red north-up, accent heading-up).</summary>
         private void Bezel()
         {
@@ -1075,7 +1075,7 @@ namespace EhRadar
             }
         }
 
-        /// <summary>EH's gold arrow off the ring (v0.5.339): a swept gold dart sitting on the bezel and reaching out past it,
+        /// <summary>The gold arrow off the ring: a swept gold dart sitting on the bezel and reaching out past it,
         /// pointing at the goal; it slides round the ring as you turn. The distance sits just inside the map under it.
         /// Outdoors only; gone within 5 m (the goal is cleared).</summary>
         private void GoalArrow()
@@ -1116,7 +1116,7 @@ namespace EhRadar
             _dl.AddText(font, fs, at, Palette.Rgb(255, 228, 150), txt);
         }
 
-        /// <summary>Day or night (EH v0.5.344, back on JJ's word 2026-12-15): a medallion in the top-right corner off the ring, a gold
+        /// <summary>Day or night (JJ 2026-12-15): a medallion in the top-right corner off the ring, a gold
         /// sun by day, a pale moon by night, and the real minutes until it turns (orange at 5, red at 1). The server's game
         /// clock (host time sync) is the clock the retail client keeps: 476.25 s an hour, 16 hours a day, day from hour 4
         /// (Dawnsong) to 11; 0 on the clock is hour 8 plus 210 s (UtilityBelt's DerethTime, RynthSuite's DerethClock).</summary>
@@ -1230,7 +1230,7 @@ namespace EhRadar
             return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
         }
 
-        /// <summary>Live things past the ring as small triangles on its rim, pointing their way (EH v0.5.339).</summary>
+        /// <summary>Live things past the ring as small triangles on its rim, pointing their way.</summary>
         private void RimMarks()
         {
             float lim = 300 * _s;   // no farther than 300 m

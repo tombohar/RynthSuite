@@ -1,6 +1,6 @@
 using System;
 
-namespace EmpyreanHand
+namespace RynthRadar
 {
     /// <summary>One object of a scene, as the game's files give it (its size, spread and turning).</summary>
     internal struct SceneItem

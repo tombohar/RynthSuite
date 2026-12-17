@@ -1,10 +1,9 @@
-# EhRadar - a new plugin: EmpyreanHand's round radar
+# RynthRadar - a new plugin: a round radar that is also the map
 
 Date: 2026-12-15
-Plugin: RynthCore.Plugin.EhRadar 0.2.0 (new)
+Plugin: RynthCore.Plugin.RynthRadar 0.2.0 (new)
 
-The round radar from EmpyreanHand (Project ACX's VTank replacement), as a RynthSuite plugin. Brought over from
-Project ACX's own repo, where it was built and tested on rynth-host with Mattekar.
+A round radar that is also the map, as a RynthSuite plugin, built and tested on rynth-host with Mattekar.
 
 - One frameless round window ("Radar", sections manifest `window:radar`), on the Rynth bar and open at start.
 - Outdoors: land by terrain, roads, buildings, trees and rocks, and towns / lifestones / portal names from a

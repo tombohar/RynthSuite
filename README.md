@@ -37,13 +37,13 @@ Walks the character on a navmesh of the landscape, plans trips with portals and 
 places, and makes RynthAi nav routes on real walkable paths (`/rnav makeroute`, `makeloop`, `makepath`,
 `routeinfo`, and the "RynthNav.Routes" interface for other plugins). See [Docs/RYNTHNAV.md](Docs/RYNTHNAV.md).
 
-### EhRadar
+### RynthRadar
 
-EmpyreanHand's round radar as a plugin: one frameless round window that is also the map (wheel out to a world map).
+A round radar as a plugin: one frameless round window that is also the map (wheel out to a world map).
 Monsters, players, NPCs, portals, doors and corpses as dots; outdoor land, roads and buildings, or the floors of your
 dungeon level, read from the dats; range rings, a day/night medallion and a gold arrow to coordinates you post in chat.
 Colours follow the Rynth theme. `/radar` opens/closes; `/radar north`, `/radar units metric|imperial`,
-`/radar arrow <coords>|off`. See [Plugins/RynthCore.Plugin.EhRadar/README.md](Plugins/RynthCore.Plugin.EhRadar/README.md).
+`/radar arrow <coords>|off`. See [Plugins/RynthCore.Plugin.RynthRadar/README.md](Plugins/RynthCore.Plugin.RynthRadar/README.md).
 
 ---
 

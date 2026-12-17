@@ -1,8 +1,8 @@
-// EH Radar for Rynth - RadarPlugin.cs
+// RynthRadar - RadarPlugin.cs
 // The plugin: one window, "Radar", that rynth-host (or RynthCore) hosts through the sections manifest and draws
 // through RynthPluginRenderEmbed. Round and frameless, on the bar, open to begin with. /radar opens and closes it;
 // /radar north switches north-up / heading-up. Settings (zoom in and out of doors, north-up) are kept in
-// <suite dir>\EhRadar\settings.txt.
+// <suite dir>\RynthRadar\settings.txt.
 using System;
 using System.Globalization;
 using System.IO;
@@ -14,11 +14,11 @@ using RynthCore.Plugin.Shared.RynthUi;
 using RynthCore.PluginCore;
 using RynthCore.PluginSdk;
 
-namespace EhRadar
+namespace RynthRadar
 {
     public sealed class RadarPlugin : RynthPluginBase
     {
-        internal static readonly IntPtr NamePointer = Marshal.StringToHGlobalAnsi("EhRadar");
+        internal static readonly IntPtr NamePointer = Marshal.StringToHGlobalAnsi("RynthRadar");
         internal static readonly IntPtr VersionPointer = Marshal.StringToHGlobalAnsi("0.2.0");
         internal const string WindowTitle = "Radar";
         internal static readonly byte[] SectionsJson = Encoding.UTF8.GetBytes(
@@ -38,15 +38,16 @@ namespace EhRadar
 
         public override int Initialize()
         {
-            ImGuiNativeBinding.Ensure(m => Log("[EhRadar] " + m));
+            ImGuiNativeBinding.Ensure(m => Log("[RynthRadar] " + m));
             RynthUi.Init(Host);
             _reply = new CommandReply("[Radar]", (t, c) => Host.WriteToChat(t, c), t => Log(t));
             string suite = Environment.GetEnvironmentVariable("RYNTHSUITE_DIR");
             if (string.IsNullOrEmpty(suite)) suite = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RynthCore", "link");
-            _set = new Settings(Path.Combine(suite, "EhRadar", "settings.txt"));
-            Catalog.FilePath = Path.Combine(suite, "EhRadar", "places.tsv");
+            CarryOver(Path.Combine(suite, "EhRadar"), Path.Combine(suite, "RynthRadar"));
+            _set = new Settings(Path.Combine(suite, "RynthRadar", "settings.txt"));
+            Catalog.FilePath = Path.Combine(suite, "RynthRadar", "places.tsv");
             _world = MapWorld.Open(RynthCore.Plugin.Shared.ClientDataFolder.Find(Host), out string tried);
-            Log(_world != null ? "[EhRadar] map files: " + _world.Folder : "[EhRadar] no client_cell_1.dat / client_portal.dat in " + tried);
+            Log(_world != null ? "[RynthRadar] map files: " + _world.Folder : "[RynthRadar] no client_cell_1.dat / client_portal.dat in " + tried);
             _view = new RadarView();
             return 0;
         }
@@ -76,7 +77,7 @@ namespace EhRadar
             _reply?.Flush();
         }
 
-        // Coordinates as people write them: "61.4S, 82.5E", "61.4s 82.5e", "61S 82E" (EH's ChatCoords)
+        // Coordinates as people write them: "61.4S, 82.5E", "61.4s 82.5e", "61S 82E"
         private static readonly System.Text.RegularExpressions.Regex Coords = new(
             @"(?<![\w.])(\d{1,3}(?:\.\d+)?)\s*([NnSs])(?![A-Za-z])[\s,;/]*(\d{1,3}(?:\.\d+)?)\s*([EeWw])(?![A-Za-z])");
 
@@ -158,7 +159,21 @@ namespace EhRadar
         private int _errors;
         internal void LogError(Exception ex)
         {
-            if (++_errors <= 20) Log("[EhRadar] draw failed: " + ex.GetType().Name + ": " + ex.Message + " " + ex.StackTrace?.Split('\n')[0]);
+            if (++_errors <= 20) Log("[RynthRadar] draw failed: " + ex.GetType().Name + ": " + ex.Message + " " + ex.StackTrace?.Split('\n')[0]);
+        }
+
+        /// <summary>12-17: the radar was called EhRadar until this release. Its settings and the player's places list
+        /// move to the new folder once, the first time it starts (the old folder is left as it was).</summary>
+        private static void CarryOver(string oldDir, string newDir)
+        {
+            try
+            {
+                if (Directory.Exists(newDir) || !Directory.Exists(oldDir)) return;
+                Directory.CreateDirectory(newDir);
+                foreach (string f in Directory.GetFiles(oldDir))
+                    File.Copy(f, Path.Combine(newDir, Path.GetFileName(f)));
+            }
+            catch { }   // a fresh start then: default settings, no places list
         }
 
         /// <summary>RynthPluginRenderEmbed for "window:radar".</summary>

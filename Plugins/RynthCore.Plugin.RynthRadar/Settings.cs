@@ -1,9 +1,9 @@
-// EH Radar for Rynth - Settings.cs: zoom in and out of doors, north-up; <suite dir>\EhRadar\settings.txt.
+// RynthRadar - Settings.cs: zoom in and out of doors, north-up; <suite dir>\RynthRadar\settings.txt.
 using System;
 using System.Globalization;
 using System.IO;
 
-namespace EhRadar
+namespace RynthRadar
 {
     internal sealed class Settings
     {

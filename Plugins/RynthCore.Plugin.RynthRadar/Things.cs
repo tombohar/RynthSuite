@@ -1,16 +1,16 @@
-// EH Radar for Rynth - Things.cs
+// RynthRadar - Things.cs
 // What the radar marks: the objects the client knows (plugin API v69 GetLiveObjectIds), sorted into kinds once per
 // object and name (the weenie bitfield and item type, as RynthAi's radar does), with their places refreshed five
 // times a second on the plugin thread. And a places catalog when the player supplies one (places.tsv beside the radar's
 // settings: towns, lifestones, outdoor portals, and the dungeon each portal leads to, which names the dungeons). None
-// ships with the radar: the one EH had came from a server's world database.
+// ships with the radar: the list it started with came from a server's world database.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using RynthCore.PluginSdk;
 
-namespace EhRadar
+namespace RynthRadar
 {
     internal enum Kind : byte { None, Monster, Player, Npc, Vendor, Portal, Door, Corpse, Lifestone, Town, Place }
 
@@ -99,7 +99,7 @@ namespace EhRadar
         }
     }
 
-    /// <summary>EH's places catalog (built in): towns, lifestones and outdoor portals in world metres.</summary>
+    /// <summary>The places catalog: towns, lifestones and outdoor portals in world metres.</summary>
     internal static class Catalog
     {
         internal sealed class Place { public Kind Kind; public string Name; public float X, Y; public bool Acx; }
@@ -109,7 +109,7 @@ namespace EhRadar
 
         public static List<Place> Places { get { Load(); return _places; } }
 
-        /// <summary>The player's own catalog (EH's places.tsv format); none = no towns, lifestones or portal names beyond what the client knows.</summary>
+        /// <summary>The player's own catalog (the places.tsv format); none = no towns, lifestones or portal names beyond what the client knows.</summary>
         internal static string FilePath;
 
         private static void Load()
