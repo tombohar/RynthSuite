@@ -22,7 +22,7 @@ internal sealed class NavMarkerRenderer
     private const uint ColorRed3D    = 0xFFFF4444;
     private const uint ColorLine3D   = 0xFF0088FF;
     private const uint ColorPortal3D = 0xFFFF44FF;  // magenta — live portal target
-    // Flat rings (Ring Style Flat): EmpyreanHand's route colours, green for the waypoint nav is on, cyan for the rest.
+    // Flat rings (Ring Style Flat): the route colours: green for the waypoint nav is on, cyan for the rest.
     private const uint ColorFlatActive = 0xFF46FF82;
     private const uint ColorFlatOther  = 0xFF50C8FF;
 
