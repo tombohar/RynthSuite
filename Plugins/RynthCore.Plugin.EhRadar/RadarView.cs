@@ -176,6 +176,7 @@ namespace EhRadar
 
         public void Draw(RynthCoreHost h, MapWorld world, Things things, Settings set, float w, float hgt)
         {
+            if (KeepPlace(set)) return;   // moved back this frame: draw from the next, at the right spot
             Vector2 origin = ImGui.GetCursorScreenPos();
             if (w < 40 || hgt < 40) return;
             _h = h;
@@ -694,6 +695,55 @@ namespace EhRadar
         }
 
         private float[] _walls;
+
+        // ----- where the window sits (12-16) -----
+        // The host keeps a window's place only while the game's screen keeps its size. Mattekar's Status Only shrinks it
+        // to a small window, the window gets pushed inside, and nothing moves it back when the 3D world returns. So the
+        // radar keeps its own place: the nearest screen corner and the gap to it, saved in its settings; put back when the
+        // screen changes size (if it fits there) and on the first frame (the host doesn't save places between starts).
+        private Vector2 _placeScreen; private bool _placeDone, _squeezed;
+
+        /// <summary>True when it moved the window this frame.</summary>
+        private bool KeepPlace(Settings set)
+        {
+            Vector2 screen = ImGui.GetIO().DisplaySize, pos = ImGui.GetWindowPos(), size = ImGui.GetWindowSize();
+            if (screen.X < 50 || screen.Y < 50 || size.X < 20) return false;
+            bool same = Math.Abs(screen.X - _placeScreen.X) < 1 && Math.Abs(screen.Y - _placeScreen.Y) < 1;
+            if (!_placeDone || !same)
+            {
+                _placeDone = true; _placeScreen = screen;
+                if (PlaceAt(set.Place, size, screen, out Vector2 at))
+                {
+                    _squeezed = false;
+                    if (Vector2.DistanceSquared(at, pos) > 1) { ImGui.SetWindowPos(at); return true; }
+                }
+                else if (set.Place.Length > 0) _squeezed = true;   // too small a screen for its spot: back when it grows
+                return false;
+            }
+            if (_squeezed) return false;
+            string now = PlaceOf(pos, size, screen);
+            if (now != set.Place) { set.Place = now; set.Changed(); }
+            return false;
+        }
+
+        private static string PlaceOf(Vector2 pos, Vector2 size, Vector2 screen)
+        {
+            bool right = pos.X + size.X / 2 > screen.X / 2, bottom = pos.Y + size.Y / 2 > screen.Y / 2;
+            float dx = right ? screen.X - (pos.X + size.X) : pos.X, dy = bottom ? screen.Y - (pos.Y + size.Y) : pos.Y;
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}{1},{2:0},{3:0}", bottom ? "b" : "t", right ? "r" : "l", dx, dy);
+        }
+
+        private static bool PlaceAt(string place, Vector2 size, Vector2 screen, out Vector2 at)
+        {
+            at = default;
+            string[] p = (place ?? "").Split(',');
+            if (p.Length != 3 || p[0].Length != 2) return false;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (!float.TryParse(p[1], System.Globalization.NumberStyles.Float, inv, out float dx)
+                || !float.TryParse(p[2], System.Globalization.NumberStyles.Float, inv, out float dy)) return false;
+            at = new Vector2(p[0][1] == 'r' ? screen.X - size.X - dx : dx, p[0][0] == 'b' ? screen.Y - size.Y - dy : dy);
+            return at.X >= -2 && at.Y >= -2 && at.X + size.X <= screen.X + 2 && at.Y + size.Y <= screen.Y + 2;
+        }
 
         /// <summary>How far toward the background floors and walls I haven't been to this visit are drawn (0 = as lit).</summary>
         private const float Unseen = 0.55f;

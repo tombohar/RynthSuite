@@ -13,6 +13,8 @@ Project ACX's own repo, where it was built and tested on rynth-host with Matteka
   Where you have been this visit is lit and the rest dimmed (5 m round your path; forgotten on leaving).
 - Drag inside the map to pan it, drag the rim to move the radar, drag the gold corner on the bezel (bottom right) to
   size it (kept square). While panned, a head-and-shoulders button in the top-left corner puts you back in the middle.
+- Keeps its place: the nearest screen corner and the gap to it, saved in its settings. Put back after Mattekar's Status
+  Only (which shrinks the screen and pushes windows inside) and on the next start (the host doesn't save places).
 - Dots for monsters, players, NPCs, portals, doors and corpses; hover names, click selects, double-click uses.
 - Range rings (metric or imperial), a day/night medallion (the server's clock, or ACE's when the client sends none),
   N/E/S/W on the bezel, north-up or heading-up.

@@ -14,6 +14,9 @@ namespace EhRadar
         public bool Imperial;
         /// <summary>Dungeons: also draw the levels above mine, faintly (/radar levels all|mine).</summary>
         public bool AllLevels;
+        /// <summary>12-16 (JJ: "keeps moving from where I set it when it restores the 3d world"): where the window sits,
+        /// as the nearest screen corner and the gap to it ("tr,12,40"); empty until it is placed. RadarView.KeepPlace.</summary>
+        public string Place = "";
         private long _dirtyAt = -1;
         private readonly string _file;
 
@@ -28,7 +31,7 @@ namespace EhRadar
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_file));
-                File.WriteAllText(_file, string.Format(CultureInfo.InvariantCulture, "scaleIn={0}\nscaleOut={1}\nnorthUp={2}\nimperial={3}\nlevels={4}\n", ScaleIn, ScaleOut, NorthUp ? 1 : 0, Imperial ? 1 : 0, AllLevels ? "all" : "mine"));
+                File.WriteAllText(_file, string.Format(CultureInfo.InvariantCulture, "scaleIn={0}\nscaleOut={1}\nnorthUp={2}\nimperial={3}\nlevels={4}\nplace={5}\n", ScaleIn, ScaleOut, NorthUp ? 1 : 0, Imperial ? 1 : 0, AllLevels ? "all" : "mine", Place));
             }
             catch { }
         }
@@ -48,6 +51,7 @@ namespace EhRadar
                     if (k == "northUp") NorthUp = v != "0";
                     if (k == "imperial") Imperial = v == "1";
                     if (k == "levels") AllLevels = v == "all";
+                    if (k == "place") Place = v;
                 }
             }
             catch { }
