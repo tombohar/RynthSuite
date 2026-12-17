@@ -147,6 +147,7 @@ public sealed class LegacyUiSettings
     public int   DunPatrolSkipDeadEnds = 10;     // whole dungeon: dead-end areas of up to this many cells are skipped (0 = none)
     public bool  DunPatrolAvoidFloors = true;    // lava/acid floor cells (HazardTextures.txt) kept out of the patrol
     public float DunPatrolWallDistance = 2.5f;   // metres every patrol point keeps from walls where there is room
+    public bool  DunPatrolWallOneMetre;           // 1.0 m, the old default, was chosen in the window: don't move it on load
     public float DunPatrolLookInSize = 10.0f;    // rooms this big (m) the patrol only skirts get a walk to their middle
     public float DunPatrolSightYd = 20.0f;       // sweep: how far a monster notices you, so how far apart the lanes may be
     /// <summary>
@@ -1019,9 +1020,9 @@ public sealed class LegacyUiSettings
     public static float MigrateMagicArcVelocity(float saved)
         => float.IsFinite(saved) && saved > 0f && saved != 25.0f ? saved : Raycasting.MissileBallistics.AceArcSpellSpeed;
 
-    /// <summary>A saved DunPatrolWallDistance under today's default: the old default (1.0 m, before 2026-12-14, when the
-    /// patrol hugged corners at ramps and steps) is taken as never set and moves to the new default, so players don't
-    /// have to change it by hand; a value someone chose stays. Nonsense becomes the default.</summary>
+    /// <summary>A saved DunPatrolWallDistance of 1.0 m, the old default (before 2026-12-14, when the patrol hugged corners at
+    /// ramps and steps), is taken as never set and moves to the new default, so players don't have to change it by hand;
+    /// any other value stays. Nonsense becomes the default. A profile with DunPatrolWallOneMetre chose 1.0 m: not asked.</summary>
     public static float MigrateDunPatrolWallDistance(float saved)
         => float.IsFinite(saved) && saved > 0f && Math.Abs(saved - 1.0f) > 0.001f ? saved : (float)DungeonPatrolOptions.WallClearanceDefault;
     /// <summary>

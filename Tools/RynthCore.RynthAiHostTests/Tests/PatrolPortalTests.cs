@@ -465,6 +465,13 @@ internal static class PatrolPortalTests
             var opt = new DungeonPatrolOptions { Coverage = PatrolCoverage.Everything, AvoidHazardFloors = false, LookInRoomMeters = 20 };
             // The Surface Portal (weenie 11218, 0x7028905D): cell 028902BA, local (110, -3.77927, -23.995).
             var p = new PatrolPortal { Id = 0x7028905D, Name = "Surface Portal", Cell = nook, X = 2 * 192 + 110, Y = 0x89 * 192 - 3.77927, Z = -23.995 };
+            // The patrol as shipped (over the floor map): out of the portal, the rest still walked.
+            var floor = DungeonPathfinder.BuildPatrolRoute(graph, start, null, geo, opt, new[] { p });
+            KeptOut(floor, p, "Tiny Hive, floor map");
+            Check.True(floor.Points.Count > 220, $"floor map: the rest of the dungeon still patrolled ({floor.Points.Count} points)");
+            // The cell walk (the fallback), at the wall distance its numbers below were taken at.
+            DungeonPathfinder.FloorPatrolEnabled = false;
+            opt = opt with { WallClearance = 1.0 };
 
             var before = DungeonPathfinder.BuildPatrolRoute(graph, start, null, geo, opt);
             // 355 points in the report. 252 since 2026-12-12: the top 0.7 m of each corridor's vault at a ramp's foot was a
@@ -480,7 +487,7 @@ internal static class PatrolPortalTests
             Check.True(route.Points.Count > 220, $"the rest of the dungeon still patrolled ({route.Points.Count} points)");
             Console.WriteLine("    " + r.Describe());
         }
-        finally { DungeonPathfinder.InvalidateCache(); }
+        finally { DungeonPathfinder.FloorPatrolEnabled = true; DungeonPathfinder.InvalidateCache(); }
     }
 
     // ── The plugin side ──────────────────────────────────────────────────────

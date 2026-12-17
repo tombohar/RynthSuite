@@ -1324,13 +1324,12 @@ internal static class NavEngineTests
             var sw = System.Diagnostics.Stopwatch.StartNew();
             nav.Run(0.3);
             sw.Stop();
-            string line = FakeHost.Logs.FirstOrDefault(l => l.Contains("walking to the route in sight first")) ?? "(none)";
+            // The route in sight from here ([16]->[17]) is outside the narrow window (12-14: the legs next to the
+            // waypoint only), so it takes the map's way to [15].
+            string line = FakeHost.Logs.FirstOrDefault(l => l.Contains("no spot of the route near it in sight")) ?? "(none)";
             if (line == "(none)") foreach (var l in FakeHost.Logs.Where(l => l.Contains("Nav:"))) Console.WriteLine("      " + l);
-            Check.True(line.Contains("[16]->[17]"), "from there the route is in sight on [16]->[17] (also on the loop's way back, [47]->[48], out of reach)");
+            Check.True(line.Contains("[15]") && line.Contains("the map's way there"), "from there the map's way to [15]: " + line);
             Console.WriteLine($"    from the 18:56 stuck: {line.Replace("Nav: ", "")} [{sw.ElapsedMilliseconds} ms for the ticks]");
-            Check.True(line != "(none)" && gp.LastClear != null, "from there it walks to the route in sight");
-            if (gp.LastClear is { } spot)
-                Check.Eq(NavRecoveryPlanner.WalkInSightOn(geo, stuck.NS, stuck.EW, 0, spot), (bool?)true, "a spot it can walk to straight");
 
             // Every room off the route on the patrol's levels: the patrol heading for the waypoint nearest it, but no clear walk
             // there. How often is a route spot in sight found (the rest go to the map's way, through the doorways)?

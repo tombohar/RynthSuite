@@ -45,8 +45,11 @@ internal static class HoleTests
             foreach (var (x, y, cell, pits) in new[] { (85.0, -30.0, 0x039B0188u, 2), (87.6, -29.8, 0x039B0189u, 2), (100.0, -30.0, 0x039B018Du, 1), (107.7, -29.8, 0x039B018Eu, 1) })
             {
                 Check.True(graph.ContainsKey(cell), $"{cell:X8} is on the map");
-                foreach (bool on in new[] { false, true })
+                // null = the walk as shipped (over the floor map); false / true = over the cells (the fallback), holes off / on.
+                foreach (bool? holesOn in new bool?[] { null, false, true })
                 {
+                    bool on = holesOn ?? true;
+                    DungeonPathfinder.FloorPatrolEnabled = holesOn == null;
                     DungeonPathfinder.HoleWalksEnabled = on;
                     var w = new DunRouteWorld { Landblock = lb, PlayerCell = cell, StartCell = cell, X = ox + x, Y = oy + y, Z = 6.0, Graph = graph, Geo = geo };
                     var b = DungeonRouteMaker.TryBuildRoute(w, target, out string err);
@@ -56,15 +59,17 @@ internal static class HoleTests
                     int over = 0;
                     for (int i = 0; i + 1 < pts.Count; i++)
                         if (pts[i].Z * 240.0 >= 4 && pts[i + 1].Z * 240.0 >= 4 && !DungeonPathfinder.LegOnFloor(geo, pts[i], pts[i + 1])) over++;
-                    Console.WriteLine($"    from ({x}, {y}) in {cell:X8}, holes {(on ? "on" : "off")}: {pts.Count} points, {b.Yards:F0} yd, {over} walkway leg(s) off the floor");
+                    Console.WriteLine($"    from ({x}, {y}) in {cell:X8}, {(holesOn == null ? "floor map" : on ? "cells, holes on" : "cells, holes off")}: {pts.Count} points, {b.Yards:F0} yd, {over} walkway leg(s) off the floor");
                     if (on) Check.Eq(over, 0, $"from ({x}, {y}): no walkway leg over a pit");
-                    else Check.Eq(over, pits, $"from ({x}, {y}): as laid before, over {pits} pit(s)");
+                    // The wider wall distance (2.5 m, 2026-12-14) already steers round one of the two from the far rim.
+                    else Check.True(over >= 1 && over <= pits, $"from ({x}, {y}): without the hole walk-round, over a pit ({over} of {pits})");
                 }
             }
         }
         finally
         {
             DungeonPathfinder.HoleWalksEnabled = true;
+            DungeonPathfinder.FloorPatrolEnabled = true;
             loader.Dispose();
             DungeonPathfinder.InvalidateCache();
         }
@@ -91,7 +96,7 @@ internal static class HoleTests
             foreach (bool holes in new[] { false, true })
             {
                 DungeonPathfinder.HolesEnabled = holes;
-                var route = DungeonPathfinder.BuildExploreRoute(graph, 0x039B0177, null, geo, null, new[] { exit }, (606.0, 29720.0, 6.0), null, out _);
+                var route = DungeonPathfinder.BuildExploreRoute(graph, 0x039B0177, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, new[] { exit }, (606.0, 29720.0, 6.0), null, out _);
                 int over = 0;
                 var pts = route.Points;
                 for (int i = 0; i + 1 < pts.Count; i++)

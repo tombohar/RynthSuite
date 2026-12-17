@@ -40,12 +40,15 @@ internal static class ObstacleMergeTests
             Console.WriteLine($"    0x0169: {round} cylinder or sphere statics; {DungeonPathfinder.PlacedNote}");
             Check.True(round > 0, "the loader gives 0x0169 statics that are cylinders or spheres");
 
+            foreach (bool floorMap in new[] { true, false })   // as shipped, then the cell walk (the fallback)
+            {
+            DungeonPathfinder.FloorPatrolEnabled = floorMap;
             var kinds = new Dictionary<NavPoint, string>();
             DungeonPathfinder.KindLog = kinds;
             var route = DungeonPathfinder.BuildPatrolRoute(graph, (lb << 16) | 0x016A, null, geo, DungeonPatrolOptions.Default with { Coverage = PatrolCoverage.Everything });
             DungeonPathfinder.KindLog = kindBefore;
             var pts = route.Points;
-            Check.True(pts.Any(p => kinds.TryGetValue(p, out var k) && k == "cell-walk"), $"the patrol from 016A is the cell walk ({pts.Count} points)");
+            if (!floorMap) Check.True(pts.Any(p => kinds.TryGetValue(p, out var k) && k == "cell-walk"), $"the patrol from 016A is the cell walk ({pts.Count} points)");
 
             // Every leg, the closing one too, walked on the floor it follows: nothing placed in a body's way.
             int inside = 0, through = 0;
@@ -68,9 +71,11 @@ internal static class ObstacleMergeTests
             Console.WriteLine($"    0x0169 patrol: {pts.Count} points, {inside} inside an object, {through} leg(s) through one; {DungeonPathfinder.HolesWalkedRound} walked round, {DungeonPathfinder.HolesLeft} with no way round");
             Check.Eq(inside, 0, "no patrol point inside a placed object");
             Check.Eq(through, 0, "no patrol leg through one (20 went through before the cell walk walked round them)");
+            }
         }
         finally
         {
+            DungeonPathfinder.FloorPatrolEnabled = true;
             DungeonPathfinder.KindLog = kindBefore;
             DungeonPathfinder.StaticMeshSource = before;
             DungeonPathfinder.InvalidateCache();

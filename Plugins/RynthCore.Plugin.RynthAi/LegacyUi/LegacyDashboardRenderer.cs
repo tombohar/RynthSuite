@@ -2044,7 +2044,11 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.DunPatrolCoverage is int patrolCoverage)    s.DunPatrolCoverage     = Math.Clamp(patrolCoverage, 0, (int)PatrolCoverage.Sweep);
             if (p.DunPatrolSkipDeadEnds is int patrolSpurs)   s.DunPatrolSkipDeadEnds = Math.Clamp(patrolSpurs, DungeonPatrolOptions.MaxDeadEndCellsMin, DungeonPatrolOptions.MaxDeadEndCellsMax);
             if (p.DunPatrolAvoidFloors is bool patrolFloors)  s.DunPatrolAvoidFloors  = patrolFloors;
-            if (p.DunPatrolWallDistance is float patrolWalls) s.DunPatrolWallDistance = (float)Math.Clamp(LegacyUiSettings.MigrateDunPatrolWallDistance(patrolWalls), DungeonPatrolOptions.WallClearanceMin, DungeonPatrolOptions.WallClearanceMax);
+            if (p.DunPatrolWallDistance is float patrolWalls)
+            {
+                s.DunPatrolWallDistance = (float)Math.Clamp(patrolWalls, DungeonPatrolOptions.WallClearanceMin, DungeonPatrolOptions.WallClearanceMax);
+                s.DunPatrolWallOneMetre = Math.Abs(s.DunPatrolWallDistance - 1.0f) <= 0.001f;
+            }
             if (p.DunPatrolLookInSize is float patrolLookIn)  s.DunPatrolLookInSize   = (float)Math.Clamp(patrolLookIn, DungeonPatrolOptions.LookInRoomMin, DungeonPatrolOptions.LookInRoomMax);
             if (p.DunPatrolSightYd is float patrolSight)      s.DunPatrolSightYd      = (float)Math.Clamp(patrolSight, DungeonPatrolOptions.SightMin, DungeonPatrolOptions.SightMax);
             // Outdoor hunt: absent (an older engine) = unchanged.
@@ -2470,7 +2474,9 @@ internal sealed partial class LegacyDashboardRenderer
         dst.DunPatrolCoverage        = tmp.DunPatrolCoverage;
         dst.DunPatrolSkipDeadEnds    = tmp.DunPatrolSkipDeadEnds;
         dst.DunPatrolAvoidFloors     = tmp.DunPatrolAvoidFloors;
-        dst.DunPatrolWallDistance    = LegacyUiSettings.MigrateDunPatrolWallDistance(tmp.DunPatrolWallDistance);
+        // The old 1.0 m default moves to the new one; 1.0 m chosen in the window stays.
+        dst.DunPatrolWallDistance    = tmp.DunPatrolWallOneMetre ? tmp.DunPatrolWallDistance : LegacyUiSettings.MigrateDunPatrolWallDistance(tmp.DunPatrolWallDistance);
+        dst.DunPatrolWallOneMetre    = tmp.DunPatrolWallOneMetre;
         dst.DunPatrolLookInSize      = tmp.DunPatrolLookInSize;
         dst.DunPatrolSightYd         = tmp.DunPatrolSightYd;
         dst.OutdoorHuntRange         = tmp.OutdoorHuntRange;
