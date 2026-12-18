@@ -446,6 +446,7 @@ internal sealed partial class LegacyDashboardRenderer
         if (string.IsNullOrWhiteSpace(charName)) return;
 
         string safeChar = SanitizeFileName(charName);
+        _charName = charName.Trim();
         _serverFolder = ResolveServerFolder(safeChar);
         _charFolder = Path.Combine(_settingsRoot, safeChar);
         MigrateToServerFolder(safeChar);
@@ -1644,6 +1645,7 @@ internal sealed partial class LegacyDashboardRenderer
                 WeaponSwapMinHealthPct     = s.WeaponSwapMinHealthPct,
                 WeaponSwapMinGainPct       = s.WeaponSwapMinGainPct,
                 TryElementsOnUnknown       = s.TryElementsOnUnknown,
+                WeaponSwapsPerMinute       = s.WeaponSwapsPerMinute,
                 SlayerMatchesElement       = s.SlayerMatchesElement,
                 // Spell Combat
                 SpellCastIntervalMs        = s.SpellCastIntervalMs,
@@ -1689,6 +1691,7 @@ internal sealed partial class LegacyDashboardRenderer
                 NavSlopeSink               = s.NavSlopeSink,
                 ShowTerrainPassability     = s.ShowTerrainPassability,
                 NavLabelMode               = NavLabelModes.Clamp(s.NavLabelMode),
+                NavRingStyle               = Math.Clamp(s.NavRingStyle, 0, 1),
                 NavGuideLine               = s.NavGuideLine,
                 NavResumeNearest           = s.NavResumeNearest,
                 TrackBreadcrumbs           = s.NavOverlay.TrackBreadcrumbs,
@@ -1966,6 +1969,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.WeaponSwapMinHealthPct is int wsHealth)     s.WeaponSwapMinHealthPct = Math.Clamp(wsHealth, 0, 100);
             if (p.WeaponSwapMinGainPct is int wsGain)         s.WeaponSwapMinGainPct = Math.Clamp(wsGain, 0, 200);
             if (p.TryElementsOnUnknown is bool tryElements)   s.TryElementsOnUnknown = tryElements;
+            if (p.WeaponSwapsPerMinute is int wsPerMin)       s.WeaponSwapsPerMinute = Math.Clamp(wsPerMin, 0, 30);
             if (p.SlayerMatchesElement is bool slayerElem)    s.SlayerMatchesElement = slayerElem;   // absent = unchanged
             // Spell Combat
             s.SpellCastIntervalMs        = p.SpellCastIntervalMs;
@@ -2013,6 +2017,7 @@ internal sealed partial class LegacyDashboardRenderer
             s.NavSlopeSink               = p.NavSlopeSink;
             s.ShowTerrainPassability     = p.ShowTerrainPassability;
             if (p.NavLabelMode >= 0) s.NavLabelMode = NavLabelModes.Clamp(p.NavLabelMode);
+            if (p.NavRingStyle >= 0) s.NavRingStyle = Math.Clamp(p.NavRingStyle, 0, 1);
             if (p.NavGuideLine is bool guideLine) s.NavGuideLine = guideLine;
             if (p.NavResumeNearest is bool resumeNearest) s.NavResumeNearest = resumeNearest;   // absent = unchanged
             if (p.TrackBreadcrumbs is bool crumbs) s.NavOverlay.TrackBreadcrumbs = crumbs;        // absent = unchanged
@@ -2039,7 +2044,11 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.DunPatrolCoverage is int patrolCoverage)    s.DunPatrolCoverage     = Math.Clamp(patrolCoverage, 0, (int)PatrolCoverage.Sweep);
             if (p.DunPatrolSkipDeadEnds is int patrolSpurs)   s.DunPatrolSkipDeadEnds = Math.Clamp(patrolSpurs, DungeonPatrolOptions.MaxDeadEndCellsMin, DungeonPatrolOptions.MaxDeadEndCellsMax);
             if (p.DunPatrolAvoidFloors is bool patrolFloors)  s.DunPatrolAvoidFloors  = patrolFloors;
-            if (p.DunPatrolWallDistance is float patrolWalls) s.DunPatrolWallDistance = (float)Math.Clamp(patrolWalls, DungeonPatrolOptions.WallClearanceMin, DungeonPatrolOptions.WallClearanceMax);
+            if (p.DunPatrolWallDistance is float patrolWalls)
+            {
+                s.DunPatrolWallDistance = (float)Math.Clamp(patrolWalls, DungeonPatrolOptions.WallClearanceMin, DungeonPatrolOptions.WallClearanceMax);
+                s.DunPatrolWallOneMetre = Math.Abs(s.DunPatrolWallDistance - 1.0f) <= 0.001f;
+            }
             if (p.DunPatrolLookInSize is float patrolLookIn)  s.DunPatrolLookInSize   = (float)Math.Clamp(patrolLookIn, DungeonPatrolOptions.LookInRoomMin, DungeonPatrolOptions.LookInRoomMax);
             if (p.DunPatrolSightYd is float patrolSight)      s.DunPatrolSightYd      = (float)Math.Clamp(patrolSight, DungeonPatrolOptions.SightMin, DungeonPatrolOptions.SightMax);
             // Outdoor hunt: absent (an older engine) = unchanged.
@@ -2465,7 +2474,9 @@ internal sealed partial class LegacyDashboardRenderer
         dst.DunPatrolCoverage        = tmp.DunPatrolCoverage;
         dst.DunPatrolSkipDeadEnds    = tmp.DunPatrolSkipDeadEnds;
         dst.DunPatrolAvoidFloors     = tmp.DunPatrolAvoidFloors;
-        dst.DunPatrolWallDistance    = tmp.DunPatrolWallDistance;
+        // The old 1.0 m default moves to the new one; 1.0 m chosen in the window stays.
+        dst.DunPatrolWallDistance    = tmp.DunPatrolWallOneMetre ? tmp.DunPatrolWallDistance : LegacyUiSettings.MigrateDunPatrolWallDistance(tmp.DunPatrolWallDistance);
+        dst.DunPatrolWallOneMetre    = tmp.DunPatrolWallOneMetre;
         dst.DunPatrolLookInSize      = tmp.DunPatrolLookInSize;
         dst.DunPatrolSightYd         = tmp.DunPatrolSightYd;
         dst.OutdoorHuntRange         = tmp.OutdoorHuntRange;
@@ -2674,6 +2685,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.WeaponSwapMinHealthPct   = Math.Clamp(tmp.WeaponSwapMinHealthPct, 0, 100);
         dst.WeaponSwapMinGainPct     = Math.Clamp(tmp.WeaponSwapMinGainPct, 0, 200);
         dst.TryElementsOnUnknown     = tmp.TryElementsOnUnknown;
+        dst.WeaponSwapsPerMinute     = Math.Clamp(tmp.WeaponSwapsPerMinute, 0, 30);
         dst.SlayerMatchesElement     = tmp.SlayerMatchesElement;
         dst.UseNativeAttack          = tmp.UseNativeAttack;
         dst.WieldUnlistedWandWhenNoneListed = tmp.WieldUnlistedWandWhenNoneListed;
@@ -2704,6 +2716,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.BuffRules                = tmp.BuffRules;
         dst.MetaRules                = tmp.MetaRules;
         dst.ProfileItemsChecked      = tmp.ProfileItemsChecked;
+        dst.FirstRunSetupDone        = tmp.FirstRunSetupDone;
         dst.SelectedProfile          = tmp.SelectedProfile;
         dst.ActiveNavIndex           = tmp.ActiveNavIndex;
         dst.ShowAdvancedWindow       = tmp.ShowAdvancedWindow;
@@ -2785,6 +2798,7 @@ internal sealed partial class LegacyDashboardRenderer
         dst.ForceServerFeatures      = tmp.ForceServerFeatures;
         dst.ShowTerrainPassability   = tmp.ShowTerrainPassability;
         dst.NavLabelMode             = NavLabelModes.Clamp(tmp.NavLabelMode);
+        dst.NavRingStyle             = Math.Clamp(tmp.NavRingStyle, 0, 1);
         dst.NavGuideLine             = tmp.NavGuideLine;
         dst.GiveQueueIntervalMs      = LegacyUiSettings.MigrateGiveQueueIntervalMs(tmp.GiveQueueIntervalMs);
         dst.T11ItemAugsOverride      = tmp.T11ItemAugsOverride;   // obsolete (RynthILT's now): carried for its one-time import

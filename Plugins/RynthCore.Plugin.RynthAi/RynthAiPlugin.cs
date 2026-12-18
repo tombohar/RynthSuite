@@ -124,6 +124,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     // Openings the patrol couldn't get through (something not on the dungeon map in them, 2026-11-14: a spider
     // web spawned in a doorway), closed for its laps in that dungeon until it is in another one.
     private readonly HashSet<ulong> _dunPatrolStuckEdges = new();
+    private readonly Dictionary<uint, HashSet<ulong>> _dunPatrolShutDoors = new();   // doors it can't open -> the openings they stand in (RynthAiPlugin.PatrolDoors.cs)
     private int _dunPatrolStuckOpenings;   // the openings _dunPatrolStuckEdges closes (one can be two cell pairs)
     private readonly List<PatrolPortal> _dunPatrolStuckSpots = new();   // spots in a room it got stuck at for good: walked round
     private uint _dunPatrolStuckLb;
@@ -586,6 +587,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         // Callers save first (Shutdown, OnLogout); after this nothing writes to this
         // character's profile until the next login loads one.
         _dashboard?.ResetCharacterSession();
+        _firstRunOffered = false;   // the next login offers the first-run setup again if its profile hasn't had it
+        _firstRunAnswers = null;
         // The learned-damage store is per character too: write it, then detach it.
         try { _damageStore?.SaveIfDirty(); _damageStore?.SetCharacter(string.Empty); } catch { }
         SetXpTableCharacter(string.Empty);   // the learned XP per kill too (saved first)
@@ -676,7 +679,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         // Plans the detours: the dungeon cell graph indoors, RynthNav's navmesh outdoors.
         // Reads the raycast geometry and hazards through the fields, so it follows their
         // (re)creation; dropped with the engine at teardown.
-        _navPlanner = new NavRecoveryPlanner(Host, () => _raycast, () => _objectCache?.GetHazardCells());
+        _navPlanner = new NavRecoveryPlanner(Host, () => _raycast, () => _objectCache?.GetHazardCells()) { ShutOpenings = PatrolShutOpenings };
         _navigationEngine.SetRecoveryPlanner(_navPlanner);
         _navigationEngine.EscapeRoom = _navPlanner.EscapeRoom;   // in a dungeon, a burst turns to where the map has room
         // A route is joined at a waypoint in sight. Asked on the tick's thread only: a route picked in the Nav panel loads
@@ -1252,7 +1255,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ["EnvironmentImpactLimit"] = (1, 10), ["EnvironmentImpactWindowSec"] = (5, 120),
         ["EnvironmentApproachMeters"] = (1, 30), ["EnvironmentMinDistance"] = (1, 30), ["EnvironmentSkipSec"] = (5, 300),
         ["KitePullMeters"] = (3, 100),
-        ["WeaponSwapSettleMs"] = (0, 3000), ["WeaponSwapMinHealthPct"] = (0, 100), ["WeaponSwapMinGainPct"] = (0, 200),
+        ["WeaponSwapSettleMs"] = (0, 3000), ["WeaponSwapMinHealthPct"] = (0, 100), ["WeaponSwapMinGainPct"] = (0, 200), ["WeaponSwapsPerMinute"] = (0, 30),
         ["PetMinMonsters"] = (1, 20),
         ["SpellCastIntervalMs"] = (100, 1500), ["StuckCastBreakMs"] = (0, 60000), ["RecoveryRetryMs"] = (200, 5000), ["AttackSpellIntervalMs"] = (0, 5000), ["MinRingTargets"] = (1, 20), ["MinBlastTargets"] = (1, 20), ["BlastRange"] = (0, 100), ["MinWallTargets"] = (1, 20), ["WallRange"] = (0, 100),
         ["MinSkillLevelTier1"] = (1, 500), ["MinSkillLevelTier2"] = (1, 500), ["MinSkillLevelTier3"] = (1, 500), ["MinSkillLevelTier4"] = (1, 500),
@@ -1260,7 +1263,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ["MonsterRange"] = (1, 200), ["MonsterDisengageRange"] = (0, 200), ["TargetSelection"] = (0, 3), ["RingRange"] = (1, 50), ["ApproachRange"] = (1, 50),
         ["CorpseApproachRangeMax"] = (0.5, 50), ["CorpseApproachRangeMin"] = (0.5, 20),
         ["FollowNavMin"] = (0.5, 20), ["NavRingThickness"] = (1, 16), ["NavLineThickness"] = (1, 16),
-        ["NavHeightOffset"] = (-5, 5), ["NavSlopeSink"] = (0, 8), ["NavLabelMode"] = (0, 2), ["OpenDoorRange"] = (0.1, 70), ["MovementMode"] = (0, 0),
+        ["NavHeightOffset"] = (-5, 5), ["NavSlopeSink"] = (0, 8), ["NavLabelMode"] = (0, 2), ["NavRingStyle"] = (0, 1), ["OpenDoorRange"] = (0.1, 70), ["MovementMode"] = (0, 0),
         ["NavStopTurnAngle"] = (1, 90), ["NavResumeTurnAngle"] = (1, 45), ["NavDeadZone"] = (0.5, 20), ["NavSweepMult"] = (0.5, 10),
         ["NavLookaheadYards"] = (0, 30), ["NavShortcutYards"] = (0, 10), ["NavTurnRateDegPerSec"] = (30, 720), ["NavTier1TurnSpeed"] = (0.5, 15), ["PostPortalDelaySec"] = (0, 30),
         ["NavOffTrackYards"] = (160, 1000), ["NavMaxDetourAttempts"] = (1, 10),
@@ -1642,6 +1645,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             Guard(TickStep.EngineCommands, DrainEngineCommands);          // fellowship command buttons (RynthCore's Fellowship section)
             Guard(TickStep.PropertyDump, () => TickPropertyDump());       // /ub propertydump: waits for the ID, chat in chunks
             if (_loginComplete) Guard(TickStep.PackSetup, () => _dashboard?.TickPackSetup(_objectCache, _playerId));   // new/copied profile items
+            if (_loginComplete) Guard(TickStep.FirstRun, TickFirstRun);   // first-run setup window (RynthAiPlugin.FirstRun.cs)
 
             // /ra pause <sec>: restart the macro once the window elapses. Cleared by
             // an explicit /ra start or /ra stop, so a manual decision always wins.
@@ -3836,7 +3840,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             return;
         }
 
-        if (!trimmed.StartsWith("/ra", StringComparison.OrdinalIgnoreCase))
+        // "/ra" or "/ra ...", not every line starting with those letters ("/radar off" is another plugin's)
+        if (!trimmed.StartsWith("/ra ", StringComparison.OrdinalIgnoreCase) && !trimmed.Equals("/ra", StringComparison.OrdinalIgnoreCase))
             return;
 
         string[] parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -4459,6 +4464,11 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "ammo":         HandleAmmoCommand(parts); break;           // RynthAiPlugin.Ammo.cs
             case "petelement":   HandlePetElementCommand(parts); break;     // RynthAiPlugin.PetElement.cs
             case "why":          HandleWhyCommand(parts); break;       // RynthAiPlugin.Why.cs
+            case "setup":                                                   // RynthAiPlugin.FirstRun.cs
+                if (_dashboard == null || !_loginComplete) { ReplyFail("[RynthAi] Log in first: setup is per character."); break; }
+                OpenFirstRunSetup();
+                ReplyOk("[RynthAi] Setup window open.");
+                break;
             case "ghost":
             case "ghosts":       HandleGhostsCommand(cmd, parts); break;
             case "start":

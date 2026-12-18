@@ -197,7 +197,11 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             return polys;
         }
 
-        private List<MapPolygon> LoadDungeonMapFloorPolygons(uint landblockKey)
+        /// <summary>Every collision (physics) polygon of the landblock's cells, whatever way it faces: floors, walls,
+        /// ramps, ceilings (DungeonFloorMap). Not cached: the floor map keeps what it makes of them.</summary>
+        internal List<MapPolygon> GetDungeonCollisionPolygons(uint landblockKey) => LoadDungeonMapFloorPolygons(landblockKey, floorsOnly: false);
+
+        private List<MapPolygon> LoadDungeonMapFloorPolygons(uint landblockKey, bool floorsOnly = true)
         {
             var result = new List<MapPolygon>();
             if (_cellDat == null || _portalDat == null) return result;
@@ -246,7 +250,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                             nz += (a.X - b.X) * (a.Y + b.Y);
                         }
                         float len = MathF.Sqrt(nx * nx + ny * ny + nz * nz);
-                        if (len < 0.0001f || MathF.Abs(nz) / len < 0.4f) continue;
+                        if (len < 0.0001f || (floorsOnly && MathF.Abs(nz) / len < 0.4f)) continue;
                         result.Add(new MapPolygon { Vertices = worldVerts, CellX = cx, CellY = cy, CellZ = cz, IsPortal = false, IsFloor = true, CellId = cellId });
                     }
                 }

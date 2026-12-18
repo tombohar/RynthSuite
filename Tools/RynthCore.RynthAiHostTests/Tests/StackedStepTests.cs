@@ -48,11 +48,11 @@ internal static class StackedStepTests
 
             DungeonPathfinder.CloseStackedSteps = false;
             DungeonPathfinder.MainRouteNote = null;
-            var old = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, null, null, null, null, out var oldPlan);
+            var old = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, null, null, null, out var oldPlan);
             int oldStacked = Stacked(old.Points, graph, geo);
             DungeonPathfinder.CloseStackedSteps = true;
             DungeonPathfinder.MainRouteNote = null;
-            var route = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, null, null, null, null, out var plan);
+            var route = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, null, null, null, out var plan);
             string note = DungeonPathfinder.MainRouteNote ?? "";
             Console.WriteLine($"    0x0278: as laid {old.Points.Count} points, {oldStacked} stacked, {oldPlan.Order.Count} rooms; now {route.Points.Count} points, {plan.Order.Count} rooms; {note}");
             Check.True(oldStacked >= 1, "as laid, the walk has the step 6 m up in 1 m");
@@ -75,7 +75,7 @@ internal static class StackedStepTests
             Check.True(graphNow[0x0278012C].Neighbors.Contains(0x02780156), "the ramp's own opening, 012C > 0156, is as it was");
             DungeonPathfinder.CloseStackedSteps = false;
             DungeonPathfinder.MainRouteNote = null;
-            var laid = DungeonPathfinder.BuildExploreRoute(graphNow, 0x02780369, null, geoNow, null, null, null, null, out var laidPlan);
+            var laid = DungeonPathfinder.BuildExploreRoute(graphNow, 0x02780369, null, geoNow, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, null, null, null, out var laidPlan);
             Console.WriteLine($"    0x0278 today: as laid {laid.Points.Count} points, {Stacked(laid.Points, graphNow, geoNow)} stacked, {laidPlan.Order.Count} rooms");
             Check.Eq(Stacked(laid.Points, graphNow, geoNow), 0, "today's walk as laid has no stacked step");
             Check.True(laidPlan.Order.Count >= oldPlan.Order.Count * 0.9, $"the rooms still walked ({laidPlan.Order.Count} of {oldPlan.Order.Count})");

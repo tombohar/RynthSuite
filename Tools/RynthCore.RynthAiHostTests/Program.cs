@@ -209,6 +209,7 @@ internal static class Program
         LootByNameTests.Register(runner);
         NavOverlayTests.Register(runner);
         ActionPacingTests.Register(runner);
+        FirstRunSetupTests.Register(runner);
         HazardEscapeTests.Register(runner);
         HazardFloorTests.Register(runner);
         ManaStoneChoiceTests.Register(runner);
@@ -312,6 +313,7 @@ AmmoAutoPluginTests.Register(runner);
         RuleInheritanceTests.Register(runner);
         PickRuleTests.Register(runner);
         EditorWindowsTests.Register(runner);
+        FloorPatrolTests.Register(runner);
         return runner.Run("RynthAi host tests", args.Length > 0 ? args[0] : null);
     }
 }

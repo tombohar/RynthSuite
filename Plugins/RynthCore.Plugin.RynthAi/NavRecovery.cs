@@ -102,6 +102,9 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
     private readonly Func<MainLogic?> _raycast;
     private readonly Func<IReadOnlySet<uint>?> _hazards;
 
+    /// <summary>Openings the patrol found shut (RynthAiPlugin.PatrolDoors.cs): no way back goes through them either.</summary>
+    internal Func<HashSet<ulong>?>? ShutOpenings;
+
     // Per-session caches (dropped with this object).
     private readonly Dictionary<uint, bool> _dungeonLandblock = new();
 
@@ -162,7 +165,8 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
         try
         {
             var geo = DungeonPathfinder.GetGeometry(lb, cellDat, _raycast()?.GeometryLoader?.DungeonLOS);
-            return geo == null ? null : WalkInSightOn(geo, pNs, pEw, lz, target);
+            if (geo == null) return null;
+            return geo.FloorMap is { } floor ? WalkOnFloor(floor, pNs, pEw, lz, target) : WalkInSightOn(geo, pNs, pEw, lz, target);
         }
         catch { return null; }
     }
@@ -208,6 +212,62 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
         var from = new NavPoint { Type = NavPointType.Point, NS = pNs, EW = pEw, Z = ph / 240.0 };
         var to   = new NavPoint { Type = NavPointType.Point, NS = target.NS, EW = target.EW, Z = th / 240.0 };
         return DungeonPathfinder.StraightWalkClear(geo, from, to);
+    }
+
+    /// <summary>
+    /// The straight walk from the character to <paramref name="target"/> on the floor map (DungeonFloorMap): every step on
+    /// floor, a body's width clear, and ending on the point's own floor, not under or over it. Null when the character isn't
+    /// on the map's floor.
+    /// </summary>
+    internal static bool? WalkOnFloor(DungeonFloorMap floor, double pNs, double pEw, double pz, NavPoint target)
+    {
+        double px = DungeonGeometry.NavToWorld(pEw), py = DungeonGeometry.NavToWorld(pNs);
+        if (floor.Stand(px, py, pz, 1.0) < 0) return null;
+        bool clear = floor.StraightWalk(px, py, pz, DungeonGeometry.NavToWorld(target.EW), DungeonGeometry.NavToWorld(target.NS),
+                                        StraightWalkRoom, out double endZ);
+        return clear && (target.Z == 0.0 || Math.Abs(endZ - target.Z * 240.0) <= SameFloorM);
+    }
+
+    /// <summary>A straight walk keeps the body's width off walls; a drop's edge may be nearer.</summary>
+    private const double StraightWalkRoom = 0.34;
+    /// <summary>The floor a walk ends on is the point's own when it is this near its height.</summary>
+    private const double SameFloorM = 1.0;
+    /// <summary>A way back keeps this far from walls where there is room.</summary>
+    private const double WayBackRoom = 1.5;
+
+    /// <summary>The way on the floor map from the character to the point: the corners of the walk, the point itself left out. No
+    /// plan when the walk is straight (<paramref name="inRoomYd"/> its length) or there is none.</summary>
+    private NavRecoveryPlan? PlanOnFloor(DungeonFloorMap floor, double pNs, double pEw, double pz, double tNs, double tEw, double tz,
+                                         out string why, out double inRoomYd)
+    {
+        why = string.Empty;
+        inRoomYd = -1;
+        int from = floor.Stand(DungeonGeometry.NavToWorld(pEw), DungeonGeometry.NavToWorld(pNs), pz, 3.0, 2.5);
+        int to = floor.Stand(DungeonGeometry.NavToWorld(tEw), DungeonGeometry.NavToWorld(tNs), tz, 3.0, 2.5);
+        if (from < 0) { why = "you aren't on the dungeon's floor map"; return null; }
+        if (to < 0) { why = "nobody can stand at the waypoint on the dungeon's floor map"; return null; }
+        var avoid = new DungeonFloorMap.Avoid { Cells = _hazards(), Openings = ShutOpenings?.Invoke() };
+        var path = floor.Path(from, to, WayBackRoom, avoid);
+        if (path == null) { why = "no walkable way on the dungeon's floor map"; return null; }
+        var pulled = floor.Pull(path, WayBackRoom, avoid);
+        // The character beside the floor a body fits on (a metre past a point, along the wall: Crystalline's door, 2026-12-15): back onto it first.
+        bool beside = WalkOnFloor(floor, pNs, pEw, pz, new NavPoint { NS = tNs, EW = tEw, Z = tz / 240.0 }) == false;
+        if (pulled.Count <= 2 && !beside) { inRoomYd = NavYd(tNs - pNs, tEw - pEw); why = "the straight walk is clear on the dungeon's floor map"; return null; }
+        var plan = new NavRecoveryPlan { Planner = "dungeon floor map" };
+        if (beside && pulled.Count > 1)
+        {
+            var (nx, ny, _) = floor.At(pulled[1]);
+            int aside = floor.StepAside(DungeonGeometry.NavToWorld(pEw), DungeonGeometry.NavToWorld(pNs), pz, nx, ny, avoid);
+            pulled[0] = aside >= 0 ? aside : pulled[0];
+        }
+        for (int i = beside && pulled.Count > 1 ? 0 : 1; i < pulled.Count - 1; i++)
+        {
+            var p = floor.At(pulled[i]);
+            plan.Points.Add(new NavPoint { Type = NavPointType.Point, NS = DungeonGeometry.WorldToNav(p.Y), EW = DungeonGeometry.WorldToNav(p.X), Z = DungeonPathfinder.RouteZ(p.Z) / 240.0,
+                                           Doorway = floor.ClearOf(pulled[i]) < 1.2 });
+        }
+        plan.LengthYd = PathLengthYd(pNs, pEw, plan.Points, tNs, tEw);
+        return plan;
     }
 
     private NavRecoveryPlan? Plan(NavPoint target, out string why, out double inRoomYd)
@@ -261,6 +321,12 @@ internal sealed class NavRecoveryPlanner : INavRecoveryPlanner
         if (cellDat == null) { why = "dungeon data not loaded yet"; return null; }
 
         uint lb = playerCell >> 16;
+        if (IsDungeonLandblock(lb, cellDat)
+            && DungeonPathfinder.GetGeometry(lb, cellDat, _raycast()?.GeometryLoader?.DungeonLOS)?.FloorMap is { } floorMap)
+        {
+            applicable = true;
+            return PlanOnFloor(floorMap, pNs, pEw, pz, tNs, tEw, tz, out why, out inRoomYd);
+        }
         var graph = DungeonPathfinder.GetGraph(lb, cellDat);
         if (graph.Count == 0) { why = "no cell graph here"; return null; }
 

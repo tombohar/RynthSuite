@@ -281,7 +281,7 @@ internal static class OffhandTests
         FakeHost.Ints.Remove((Bow, 46));
         Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)Bow)]!), MainHandKind.Launcher, "no style, no stack: a launcher as before");
         FakeHost.Ints.Remove((ThrownAxe, 46));
-        Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)ThrownAxe)]!), MainHandKind.Launcher, "no style, no stack: a launcher as before");
+        Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)ThrownAxe)]!), MainHandKind.Thrown, "no style, no stack, but it takes no ammo: thrown (MissileAmmo.IsThrown)");
         FakeHost.Ints[(ThrownAxe, 11)] = 250;
         Check.Eq(CombatManager.MainKindOf(rig.Cache[unchecked((int)ThrownAxe)]!), MainHandKind.Thrown, "no style but a stack: thrown as before");
         FakeHost.Ints.Remove((ThrownAxe, 11));

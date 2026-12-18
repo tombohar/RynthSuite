@@ -39,6 +39,8 @@ internal static class MissileAmmo
     public const uint PropValidLocations = 9, PropMaxStackSize = 11, PropStackSize = 12, PropAmmoType = 50;
     public const int AmmoSlot = 0x00800000, MissileWeaponSlot = 0x00400000;
     public const int Arrow = 0x1, Bolt = 0x2, Atlatl = 0x4;
+    /// <summary>Every AmmoType there is: arrow, bolt and atlatl, their crystal and their chorizite kinds.</summary>
+    public const int KnownAmmoTypes = 0x1FF;
     /// <summary>DamageType Base: prismatic ammo, the launcher decides the element.</summary>
     public const int DamageTypeBase = 0x10000000;
 
@@ -49,13 +51,24 @@ internal static class MissileAmmo
     public static int LauncherAmmoType(int ammoTypeProp, string? name, bool stackable)
     {
         if (stackable) return 0;                       // thrown: its own ammo
-        if (ammoTypeProp > 0) return ammoTypeProp;
+        if ((ammoTypeProp & KnownAmmoTypes) != 0) return ammoTypeProp;   // a type no ammo has says nothing
         string n = name ?? "";
         if (n.IndexOf("crossbow", StringComparison.OrdinalIgnoreCase) >= 0) return Bolt;
         if (n.IndexOf("atlatl", StringComparison.OrdinalIgnoreCase) >= 0) return Atlatl;
         if (n.IndexOf("bow", StringComparison.OrdinalIgnoreCase) >= 0) return Arrow;
         return 0;
     }
+
+    /// <summary>DefaultCombatStyle (int 46, in an identify) of a thrown weapon.</summary>
+    public const int PropDefaultCombatStyle = 46, ThrownStyle = 0x80;
+
+    /// <summary>
+    /// A missile weapon in the missile-weapon slot is thrown: it stacks, or it needs no ammo type and nothing
+    /// says otherwise (a server's thrown weapons need not stack: Project ACX's bombs are single and never run
+    /// out). <paramref name="combatStyle"/>: 0 = not identified yet.
+    /// </summary>
+    public static bool IsThrown(bool stackable, int launcherType, int combatStyle) =>
+        stackable || (launcherType == 0 && combatStyle is 0 or ThrownStyle);
 
     /// <summary>A stack's ammo type: AmmoType when known, else the name (arrow, quarrel/bolt, dart). 0 = not ammo we know.</summary>
     public static int AmmoTypeOf(int ammoTypeProp, string? name)

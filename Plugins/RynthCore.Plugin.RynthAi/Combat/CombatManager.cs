@@ -4900,6 +4900,33 @@ public partial class CombatManager : IDisposable
     // continuously and would flood the log at ~30 lines/sec otherwise (which
     // it did before this fix — bot lived ~64s under that load and the file-
     // write contention may have helped trigger AC's idle-exit timeout).
+    // The log's answer to "why isn't it attacking": a target held this long with no attack sent names the step
+    // that held the last cycle (LastCombatSkipReason), again every HoldRepeatMs while it stays so.
+    private const double HoldFirstMs = 4000, HoldRepeatMs = 15_000;
+    private int _holdTargetId;
+    private DateTime _holdSince = DateTime.MinValue, _holdLoggedAt = DateTime.MinValue;
+
+    private void LogCombatHold()
+    {
+        DateTime now = RynthClock.Now;
+        if (!_settings.IsMacroRunning || !_settings.EnableCombat || activeTargetId == 0)
+        {
+            _holdTargetId = 0;
+            return;
+        }
+        if (_holdTargetId != activeTargetId)
+        {
+            _holdTargetId = activeTargetId;
+            _holdSince = now;
+            _holdLoggedAt = DateTime.MinValue;
+        }
+        DateTime since = lastAttackCmd > _holdSince ? lastAttackCmd : _holdSince;
+        if ((now - since).TotalMilliseconds < HoldFirstMs || (now - _holdLoggedAt).TotalMilliseconds < HoldRepeatMs) return;
+        _holdLoggedAt = now;
+        _host.Log($"[CombatHold] no attack at 0x{activeTargetId:X8} '{_worldFilter[activeTargetId]?.Name}' for {(now - since).TotalSeconds:0} s: " +
+                  $"last held by '{LastCombatSkipReason}' (action '{_settings.BotAction}', mode {CurrentCombatMode}, busy {BusyCount}, {DescribeTargetPos(activeTargetId)})");
+    }
+
     private string _lastCombatStateKey = "";
     private void LogCombatStateIfChanged()
     {
@@ -5426,6 +5453,7 @@ public partial class CombatManager : IDisposable
 
         NotePriorityZeroRules();
         LogCombatStateIfChanged();
+        LogCombatHold();
         WatchNativeStance();   // a stance change mid-fight: the first swing back is the regular attack
 
         // Environment-impact throttle: follow our spell projectiles, judge finished casts, and
@@ -7019,6 +7047,7 @@ public partial class CombatManager : IDisposable
     /// </summary>
     private WeaponSwapTracker.Step SwapStepFor(int chosenId, int inHandId, bool forThisMonster, string? source)
     {
+        SwapTracker.MaxSwapsPerWindow = _settings.WeaponSwapsPerMinute > 0 ? _settings.WeaponSwapsPerMinute : int.MaxValue;
         DateTime now = RynthClock.Now;
         FoldServerAnswer(SwapTracker, now);
         var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster);
@@ -8549,7 +8578,7 @@ public partial class CombatManager : IDisposable
             return true;
 
         // A thrown weapon (throwing axe/club, shuriken, javelin, phial) sits in the
-        // missile-weapon slot and is its own ammo. Launchers don't stack; thrown weapons do.
+        // missile-weapon slot and is its own ammo (a server's may be single: MissileAmmo.IsThrown).
         // Without this, a thrown-weapon character never counted as having ammo and combat
         // held its target in the wrong mode forever.
         if ((loc & MissileWeaponSlot) != 0 && IsThrownWeapon(item))

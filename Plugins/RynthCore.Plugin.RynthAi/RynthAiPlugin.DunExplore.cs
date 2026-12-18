@@ -196,7 +196,7 @@ public sealed partial class RynthAiPlugin
         if (doorId == 0) return;
         // The dungeon hunt too (RynthAiPlugin.DunHunt.cs): a door it walked to and couldn't open is shut to its walks.
         if (_dunHunt.Active) { _exploreRefusedDoors[doorId] = why; _dunHuntCheckAt = 0; }
-        if (_dunExplore is not { Active: true }) return;
+        if (_dunExplore is not { Active: true }) { NotePatrolDoorRefused(doorId, why); return; }
         _exploreRefusedDoors[doorId] = why;
         _dunExplore.NextCheckAt = 0;   // looked at on the next tick
     }

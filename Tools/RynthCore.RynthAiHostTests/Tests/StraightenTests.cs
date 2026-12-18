@@ -92,10 +92,10 @@ internal static class StraightenTests
             var exit = new PatrolPortal { Id = 0x700ED032, Name = "Thread Exit", Cell = 0x00ED0351, X = 180.0, Y = 45160.0, Z = -0.1 };
             // As laid, for comparison: the rooms that walk crosses.
             DungeonPathfinder.StraightenEnabled = false;
-            var laid = DungeonPathfinder.BuildExploreRoute(graph, start, null, geo, null, new[] { exit }, (sx, sy, 0), null, out var laidPlan);
+            var laid = DungeonPathfinder.BuildExploreRoute(graph, start, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, new[] { exit }, (sx, sy, 0), null, out var laidPlan);
             DungeonPathfinder.StraightenEnabled = true;
             DungeonPathfinder.MainRouteNote = null;
-            var route = DungeonPathfinder.BuildExploreRoute(graph, start, null, geo, null, new[] { exit }, (sx, sy, 0), null, out var plan);
+            var route = DungeonPathfinder.BuildExploreRoute(graph, start, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, new[] { exit }, (sx, sy, 0), null, out var plan);
             var pts = route.Points;
             Console.WriteLine($"    {pts.Count} points (laid in game before: 334), {plan.Order.Count} rooms in order; {DungeonPathfinder.MainRouteNote}");
             // Against the same walk laid unstraightened, waits left out. (2026-11-16: the explore walks into every dead

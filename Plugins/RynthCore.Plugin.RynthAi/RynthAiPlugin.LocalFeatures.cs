@@ -290,6 +290,7 @@ public sealed partial class RynthAiPlugin
             _castWarning?.Render();
             RenderTranslateWindow();
             RenderLootWhyWindow();
+            RenderFirstRunSetup();
             RenderHuntPanel();
             RenderCampWindow();
             RenderDfHeightPanel();
@@ -343,6 +344,7 @@ public sealed partial class RynthAiPlugin
             _itemInfoUi?.Render();
             _spellsUi?.Render();
             RenderLootWhyWindow();
+            RenderFirstRunSetup();
             RenderHuntPanel();
             RenderCampWindow();
             RenderDfHeightPanel();

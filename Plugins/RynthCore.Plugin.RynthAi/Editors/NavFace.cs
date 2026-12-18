@@ -1273,7 +1273,7 @@ internal sealed class NavFace : IImGuiPanel
         int dd = Stepper("##dead", "Skip dead ends up to", $"{s.DunPatrolSkipDeadEnds} cells", w);
         if (dd != 0) { s.DunPatrolSkipDeadEnds = Math.Clamp(s.DunPatrolSkipDeadEnds + dd, 0, 40); SaveSettings(); }
         int dw = Stepper("##walls", "Keep away from walls", $"{s.DunPatrolWallDistance:0.0} m", w);
-        if (dw != 0) { s.DunPatrolWallDistance = MathF.Round(Math.Clamp(s.DunPatrolWallDistance + dw * 0.1f, 0, 3) * 10) / 10; SaveSettings(); }
+        if (dw != 0) { s.DunPatrolWallDistance = MathF.Round(Math.Clamp(s.DunPatrolWallDistance + dw * 0.1f, 0, 4) * 10) / 10; SaveSettings(); }
         Vector2 p = Gui.GetCursorScreenPos();
         if (Toggle("##floors", "Keep off lava and acid floors", s.DunPatrolAvoidFloors, p, w, "Lava and acid floor cells stay out of the patrol"))
         { s.DunPatrolAvoidFloors = !s.DunPatrolAvoidFloors; SaveSettings(); }
