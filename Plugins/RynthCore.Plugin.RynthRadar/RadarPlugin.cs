@@ -179,9 +179,9 @@ namespace RynthRadar
         /// <summary>RynthPluginRenderEmbed for "window:radar".</summary>
         internal int RenderEmbed(string surface, float width, float height, out float wantWidth, out float wantHeight)
         {
-            // fitHeight (12-16): the height asked for is the width, so the window stays square and the host draws no
-            // resize grip of its own (the radar's gold corner sizes it)
-            wantWidth = width; wantHeight = width;
+            // fitHeight (12-16): the height asked for is the width and the plate's strip under the ring, so the ring stays
+            // round and the host draws no resize grip of its own (the radar's gold corner sizes it)
+            wantWidth = width; wantHeight = width + (surface == "window:radar" ? RadarView.PlateRoom : 0);
             if (surface != "window:radar") return 0;
             _view.Imperial = _set.Imperial;
             _view.AllLevels = _set.AllLevels;

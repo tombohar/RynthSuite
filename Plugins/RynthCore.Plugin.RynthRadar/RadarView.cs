@@ -157,7 +157,7 @@ namespace RynthRadar
         private RynthCoreHost _h;
         private readonly Palette _pal = new Palette();
         private Vector2 _nAt = new Vector2(-999), _coordsMin, _coordsMax;
-        private string _coordsCopy;
+        private string _coordsCopy, _plateTown;
         private readonly List<(Vector2 At, uint Id, string Name, Kind Kind)> _hits = new List<(Vector2, uint, string, Kind)>();
         private readonly List<(Vector2 Min, Vector2 Max)> _labels = new List<(Vector2, Vector2)>();
         private readonly HashSet<string> _labelled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -181,9 +181,9 @@ namespace RynthRadar
             if (w < 40 || hgt < 40) return;
             _h = h;
             _pal.Update();
-            float side = Math.Min(w, hgt);
+            float side = Math.Min(w, Math.Max(w / 2, hgt - PlateRoom));   // the ring's square; the plate is under it
             _half = side / 2;
-            _c = origin + new Vector2(w / 2, hgt / 2);
+            _c = origin + new Vector2(w / 2, side / 2);
             _b = Math.Max(11f, side / 18f);   // 12-15 (JJ: N/E/S/W hard to see): wider band, was side/24, min 8
             _r = side / 2 - _b - 10;   // room outside the bezel for the rim triangles
             _dl = ImGui.GetWindowDrawList();
@@ -218,6 +218,7 @@ namespace RynthRadar
             _rot = !set.NorthUp;
             if (_out) { _pX = ((_lb >> 8) & 0xFF) * 192f + px; _pY = (_lb & 0xFF) * 192f + py; }
             else { _pX = px; _pY = py; }
+            _plateTown = _out ? Catalog.NearestTown(_pX, _pY, 1500) : null;
             _meZ = pz;
             _s = _out ? set.ScaleOut : set.ScaleIn;
             // the pan: outdoors in world metres (kept across landblocks), in a dungeon in its own (dropped on leaving it)
@@ -230,7 +231,7 @@ namespace RynthRadar
                 // and the corner stays under the mouse
                 Vector2 dm = ImGui.GetMousePos() - _rsMouse;
                 float want = Math.Max(150f, _rsSide + (dm.X + dm.Y) / 2 / 0.854f);
-                ImGui.SetWindowSize(new Vector2(want, want) + ImGui.GetWindowSize() - new Vector2(w, hgt));
+                ImGui.SetWindowSize(new Vector2(want, want + PlateRoom) + ImGui.GetWindowSize() - new Vector2(w, hgt));
             }
             else if (!active) _resizing = false;
             if (_panning && active)
@@ -280,7 +281,7 @@ namespace RynthRadar
             if (pressed)
             {
                 _dragOk = false;
-                if (InTri(mouse, _rmA, _rmB, _rmC)) { _resizing = true; _rsMouse = mouse; _rsSide = Math.Min(w, hgt); }
+                if (InTri(mouse, _rmA, _rmB, _rmC)) { _resizing = true; _rsMouse = mouse; _rsSide = w; }
                 else if (_meBtn && mouse.X >= _meBtnMin.X && mouse.X <= _meBtnMax.X && mouse.Y >= _meBtnMin.Y && mouse.Y <= _meBtnMax.Y) { _panX = _panY = 0; }
                 else if (Vector2.DistanceSquared(mouse, _nAt) <= (_b / 2 + 4) * (_b / 2 + 4)) { set.NorthUp = !set.NorthUp; set.Changed(); }
                 else if (_coordsCopy != null && mouse.X >= _coordsMin.X && mouse.X <= _coordsMax.X && mouse.Y >= _coordsMin.Y && mouse.Y <= _coordsMax.Y)
@@ -525,7 +526,7 @@ namespace RynthRadar
                 Vector2 at = V(p.X, p.Y);
                 if (p.Kind == Kind.Town)
                 {
-                    if (p.Name == null || !_labelled.Add("town:" + p.Name)) continue;
+                    if (p.Name == null || p.Name == _plateTown || !_labelled.Add("town:" + p.Name)) continue;   // the plate has that one
                     Vector2 sz = ImGui.CalcTextSize(p.Name);
                     Vector2 tl = at - sz / 2;
                     if (!Inside(at, sz.X / 2) || Taken(tl, tl + sz)) continue;
@@ -1251,49 +1252,56 @@ namespace RynthRadar
             }
         }
 
+        /// <summary>Room under the ring for the plate's two lines: RadarPlugin.RenderEmbed asks for a window this much
+        /// taller than wide.</summary>
+        public static float PlateRoom => (float)Math.Ceiling(ImGui.GetFontSize() * PlateText * 2 + 12);
+        private const float PlateText = 1.5f;   // the plate's letters, times the panel's font
+
+        /// <summary>The plate under the ring (12-19: the small lines inside the map were hard to read): outdoors the town
+        /// I'm in or near and my coordinates, in a dungeon its name. Bold, gold on black, rounded as the minutes' plate by
+        /// the sun, edged as the bezel is. A click on it outdoors copies the coordinates.</summary>
         private void Captions()
         {
-            string caption, coords;
+            string[] lines;
             if (_out)
             {
                 double ew = (_pX / 24.0 - 1019.5) / 10, ns = (_pY / 24.0 - 1019.5) / 10;
-                coords = Math.Abs(ns).ToString("0.0") + (ns >= 0 ? "N" : "S") + ", " + Math.Abs(ew).ToString("0.0") + (ew >= 0 ? "E" : "W");
-                caption = Catalog.NearestTown(_pX, _pY, 1500);
-                _coordsCopy = coords;
+                _coordsCopy = Math.Abs(ns).ToString("0.0") + (ns >= 0 ? "N" : "S") + ", " + Math.Abs(ew).ToString("0.0") + (ew >= 0 ? "E" : "W");
+                lines = _plateTown == null ? new[] { _coordsCopy } : new[] { _plateTown, _coordsCopy };
             }
-            else
-            {
-                caption = Catalog.DungeonName(_lb) ?? "Dungeon";
-                coords = null;
-            }
-            float bottom = _c.Y + _r * 0.80f;
-            if (coords != null)
-            {
-                Vector2 sz = Fit(ref coords, bottom);
-                Vector2 tl = new Vector2(_c.X - sz.X / 2, bottom - sz.Y);
-                _coordsMin = tl - new Vector2(3, 0); _coordsMax = tl + sz + new Vector2(3, 0);
-                _dl.AddRectFilled(_coordsMin, _coordsMax, Palette.A(_pal.Plate, 190));
-                _dl.AddText(tl, _pal.Coords, coords);
-                bottom = tl.Y - 1;
-            }
-            if (caption != null)
-            {
-                Vector2 sz = Fit(ref caption, bottom);
-                Vector2 tl = new Vector2(_c.X - sz.X / 2, bottom - sz.Y);
-                _dl.AddRectFilled(tl - new Vector2(3, 0), tl + sz + new Vector2(3, 0), _pal.Plate);
-                _dl.AddText(tl, _pal.Caption, caption);
-            }
-        }
+            else lines = new[] { Catalog.DungeonName(_lb) ?? "Dungeon" };
 
-        /// <summary>The text cut to the circle's width at a line ending at y.</summary>
-        private Vector2 Fit(ref string text, float y)
-        {
-            Vector2 sz = ImGui.CalcTextSize(text);
-            float low = y - _c.Y, maxw = 2 * (float)Math.Sqrt(Math.Max(0, _r * _r - low * low)) - 12;
-            string t = text;
-            while (sz.X > maxw && t.Length > 4) { t = t.Substring(0, t.Length - 1); sz = ImGui.CalcTextSize(t + "..."); }
-            if (t != text) text = t + "...";
-            return sz;
+            float fs0 = ImGui.GetFontSize(), pad = fs0 * 0.7f, room = 2 * _half - 2 * pad - 4, wide = 0, k = PlateText;
+            for (int i = 0; i < lines.Length; i++)   // a long name: smaller letters first, then cut
+            {
+                string t = lines[i];
+                float tw = ImGui.CalcTextSize(t).X;
+                k = Math.Min(k, Math.Max(1f, room / Math.Max(1f, tw)));
+                while (tw * k > room && t.Length > 4) { t = t.Substring(0, t.Length - 1); tw = ImGui.CalcTextSize(t + "...").X; }
+                if (t != lines[i]) lines[i] = t + "...";
+                wide = Math.Max(wide, tw);
+            }
+            wide *= k;
+
+            float line = fs0 * k, h = line * lines.Length + 8;
+            Vector2 m = new Vector2(_c.X, _c.Y + _half + 1 + h / 2);
+            float x = wide / 2 + pad, y = h / 2, round = fs0 * 0.6f;
+            _coordsMin = m - new Vector2(x, y); _coordsMax = m + new Vector2(x, y);
+            bool over = _coordsCopy != null && ImGui.IsMouseHoveringRect(_coordsMin, _coordsMax);
+            _dl.AddRectFilled(_coordsMin, _coordsMax, Palette.A(over ? Palette.Rgb(44, 32, 12) : Palette.Rgb(10, 8, 20), 235), round);
+            _dl.AddRect(_coordsMin, _coordsMax, Palette.Rgb(8, 6, 2), round, ImDrawFlags.None, 4f);
+            _dl.AddRect(_coordsMin, _coordsMax, over ? Palette.Rgb(255, 226, 140) : _pal.BezelLight, round, ImDrawFlags.None, 2f);
+
+            var font = ImGui.GetFont();
+            uint ink = Palette.Rgb(255, 226, 140), dark = Palette.Rgb(8, 6, 2);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                Vector2 at = new Vector2(m.X - ImGui.CalcTextSize(lines[i]).X * k / 2, m.Y - y + 4 + line * i);
+                foreach (var o in new[] { new Vector2(-1, 0), new Vector2(2, 0), new Vector2(0, -1), new Vector2(0, 1) })
+                    _dl.AddText(font, line, at + o, dark, lines[i]);
+                _dl.AddText(font, line, at, ink, lines[i]);
+                _dl.AddText(font, line, at + new Vector2(0.8f, 0), ink, lines[i]);   // drawn twice, a hair apart: bold
+            }
         }
 
         private void Note(string text)
