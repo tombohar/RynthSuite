@@ -387,6 +387,25 @@ namespace RynthRadar
             _dl.PrimVtx(c, _uv, cc);
         }
 
+        /// <summary>A wide line cut to the ring along its edges too: Line cuts only its middle, so zoomed in the square
+        /// end of a road stuck out past the bezel.</summary>
+        private void Band(Vector2 a, Vector2 b, uint col, float th)
+        {
+            Vector2 d = b - a;
+            float len = d.Length();
+            if (len < 1e-3f) return;
+            Vector2 n = new Vector2(-d.Y, d.X) * (th / 2 / len);
+            Quad(a + n, col, b + n, col, b - n, col, a - n, col);
+        }
+
+        /// <summary>A filled circle cut to the ring.</summary>
+        private void Blob(Vector2 p, float r, uint col)
+        {
+            if (Inside(p, r)) { _dl.AddCircleFilled(p, r, col, 12); return; }
+            if (Vector2.Distance(p, _c) >= _r + r) return;
+            for (int i = 0; i < Unit.Length; i += 6) Tri(p, col, p + Unit[i] * r, col, p + Unit[(i + 6) % Unit.Length] * r, col);
+        }
+
         /// <summary>A line cut to the ring (less a margin).</summary>
         private void Line(Vector2 a, Vector2 b, uint col, float th, float pad = 0)
         {
@@ -456,15 +475,15 @@ namespace RynthRadar
                         // a darker rim under the road
                         float th = Math.Max(1f, 13f * _s);
                         for (int i = 0; i + 3 < t.Roads.Length; i += 4)
-                            Line(V(ox + t.Roads[i], oy + t.Roads[i + 1]), V(ox + t.Roads[i + 2], oy + t.Roads[i + 3]), _pal.RoadEdge, th + (_s >= 0.6f ? 2f : 0f));
+                            Band(V(ox + t.Roads[i], oy + t.Roads[i + 1]), V(ox + t.Roads[i + 2], oy + t.Roads[i + 3]), _pal.RoadEdge, th + (_s >= 0.6f ? 2f : 0f));
                         for (int i = 0; i + 3 < t.Roads.Length; i += 4)
-                            Line(V(ox + t.Roads[i], oy + t.Roads[i + 1]), V(ox + t.Roads[i + 2], oy + t.Roads[i + 3]), _pal.Road, th);
+                            Band(V(ox + t.Roads[i], oy + t.Roads[i + 1]), V(ox + t.Roads[i + 2], oy + t.Roads[i + 3]), _pal.Road, th);
                         if (_s >= 0.35f)
                             for (int i = 0; i + 3 < t.Roads.Length; i += 4)
                             {
                                 Vector2 a = V(ox + t.Roads[i], oy + t.Roads[i + 1]), b = V(ox + t.Roads[i + 2], oy + t.Roads[i + 3]);
-                                if (Inside(a, th / 2)) _dl.AddCircleFilled(a, th / 2, _pal.Road, 12);   // round joints
-                                if (Inside(b, th / 2)) _dl.AddCircleFilled(b, th / 2, _pal.Road, 12);
+                                Blob(a, th / 2, _pal.Road);   // round joints
+                                Blob(b, th / 2, _pal.Road);
                             }
                     }
                 }
