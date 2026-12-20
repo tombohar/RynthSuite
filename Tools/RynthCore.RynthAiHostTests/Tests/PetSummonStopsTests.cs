@@ -51,6 +51,11 @@ internal static unsafe class PetSummonStopsTests
         r.Add("pets: a read of 0 right after 50 (a rescan) summons; it does not refill or park the essence", RescanZeroRead);
         r.Add("pets: empty read, no spirit, never confirmed by the server: tried once, parked only after 'not enough charges'", UnconfirmedEmptyTried);
         r.Add("pets: an essence the client no longer has is not used; its same-named successor is", VanishedEssenceReplaced);
+        r.Add("pets: back-to-back attacks (only the animation busy) don't hold the summon: it goes at once between attacks, logged", SummonBetweenAttacks);
+        r.Add("pets: a monster within Pet Range but past Monster Range brings the pet out; past both, none", PetRangePastMonsterRange);
+        r.Add("pets: a dry listed essence (server: not enough charges) hands over to another copy of it in the pack", DryEssenceNextCopy);
+        r.Add("pets: a pet named with part of its essence's name ('Moar' for 'Fire Moar Essence') is yours: no second summon", PetNamedForPartOfEssence);
+        r.Add("pets: an unanswered action of ours (busy, not the animation) still holds the summon", UnansweredActionHoldsSummon);
     }
 
     // ── Rig ───────────────────────────────────────────────────────────────
@@ -62,7 +67,8 @@ internal static unsafe class PetSummonStopsTests
         public readonly PetManager Pets;
         public readonly WorldObjectCache Cache;
 
-        public Rig(bool gates = false, bool serverAge = false, bool pet = false, bool spirit = false, bool replacement = false, int charges = 50)
+        public Rig(bool gates = false, bool serverAge = false, bool pet = false, bool spirit = false, bool replacement = false, int charges = 50,
+            int monsterRange = 20, int petRange = 5, string petName = PetName)
         {
             FakeHost.Reset();
             ServerAges.Clear();
@@ -95,13 +101,14 @@ internal static unsafe class PetSummonStopsTests
             Cache = FakeHost.MakeCache(host, Player, known);
             S.IsMacroRunning = true;
             S.ConsumableRules.Add(new ConsumableRule { Id = unchecked((int)Essence), Name = "Fire Moar Essence (50)", Type = "Pet" });
+            S.MonsterRange = monsterRange; S.CustomPetRange = petRange;
             var combat = new CombatManager(host, S, Cache);
             combat.SetPlayerId(Player);
             combat.ScanNearbyTargets();
-            Check.True(combat.ScannedTargets.Count == 1, "rig: the monster is scanned");
+            Check.True(combat.ScannedTargets.Count == (monsterRange >= 3 ? 1 : 0), "rig: the monster (3 m off) is scanned when in Monster Range");
             if (pet)
             {
-                Place(Pet, PetName, 96, 97, creature: true);
+                Place(Pet, petName, 96, 97, creature: true);
                 _ = Cache[unchecked((int)Pet)];   // filed on the landscape as a creature
                 Check.True(Cache.GetLandscape().Any(w => w.Id == unchecked((int)Pet)), "rig: the pet is in the landscape cache");
             }
@@ -123,6 +130,17 @@ internal static unsafe class PetSummonStopsTests
             {
                 Now += 100;
                 Pets.OnHeartbeat(0);
+            }
+        }
+
+        /// <summary>The heartbeat with the pacer busy for <paramref name="ms"/>: <paramref name="animationOnly"/> = only
+        /// because the character is animating (back-to-back attacks).</summary>
+        public void RunBusy(long ms, bool animationOnly)
+        {
+            for (long t = 0; t < ms; t += 100)
+            {
+                Now += 100;
+                Pets.OnHeartbeat(1, animationOnly);
             }
         }
 
@@ -329,5 +347,60 @@ internal static unsafe class PetSummonStopsTests
         rig.Run(1_500);
         Check.Eq(rig.Summons, 0, "the vanished essence is not used");
         Check.Eq(FakeHost.Uses.Count(u => u == Essence2), 1, "its same-named successor in the pack is");
+    }
+
+    // 2026-12-18, a bomb thrower on rynth-host: no pet in a whole fight until a heal paused the throws.
+    // The attacks kept the character animating, the pacer read busy every tick and the pet step never ran.
+    private static void SummonBetweenAttacks()
+    {
+        using var rig = new Rig(gates: true);
+        FakeHost.CastBusy = 1;   // the gesture gate reads closed through the attacks as well
+        rig.RunBusy(200, animationOnly: true);
+        Check.Eq(rig.Summons, 1, "the essence is used between attacks at once (before: never while attacking; then after 1 s)");
+        Check.True(Logged("still animating"), "logged");
+    }
+
+    private static void UnansweredActionHoldsSummon()
+    {
+        using var rig = new Rig();
+        rig.RunBusy(5_000, animationOnly: false);
+        Check.Eq(rig.Summons, 0, "an action of ours with no answer yet: no summon on top of it");
+        rig.Run(200);
+        Check.Eq(rig.Summons, 1, "answered: the summon goes");
+    }
+
+    // 2026-12-18: the pet comes out for a monster within Pet Range (Monster Range 8, Pet Range 20 waited for 8).
+    private static void PetRangePastMonsterRange()
+    {
+        using (var rig = new Rig(monsterRange: 2, petRange: 5))   // the monster is 3 m off
+        {
+            rig.Run(1_500);
+            Check.Eq(rig.Summons, 1, "inside Pet Range, outside Monster Range: summoned (before: not until it came within Monster Range)");
+        }
+        using (var rig = new Rig(monsterRange: 2, petRange: 2))
+        {
+            rig.Run(1_500);
+            Check.Eq(rig.Summons, 0, "outside both: no summon");
+        }
+    }
+
+    // 2026-12-18: the listed Sandstone Golem Essence ran dry and Rynth waited for a spirit with five more in the pack.
+    private static void DryEssenceNextCopy()
+    {
+        using var rig = new Rig(replacement: true, charges: 0);
+        rig.Run(1_500);
+        Check.Eq(rig.Summons, 1, "the dry one is tried once (the server never called it empty)");
+        rig.Pets.OnChatWindowText("Your summoning device does not have enough charges to function!");
+        rig.Run(2_000);
+        Check.Eq(FakeHost.Uses.Count(u => u == Essence2), 1, "the other copy summons (before: never)");
+    }
+
+    // 2026-12-18: "Sandstone Golem Essence" summons "<me>'s Golem", which Rynth called none of the player's pets.
+    private static void PetNamedForPartOfEssence()
+    {
+        using var rig = new Rig(pet: true, petName: "Pet Tester's Moar");
+        rig.Run(1_500);
+        Check.Eq(rig.Summons, 0, "the pet out is the player's: no second summon on top of it");
+        Check.False(Logged("none of your combat pets"), "not called someone else's");
     }
 }

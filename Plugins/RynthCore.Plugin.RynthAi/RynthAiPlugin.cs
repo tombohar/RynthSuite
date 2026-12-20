@@ -2309,7 +2309,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
 
                 // Mana stone tapping — runs after salvage, independent of looting state.
                 Guard(TickStep.ManaStones, () => _manaStoneManager?.OnHeartbeat(PacedBusy));
-                Guard(TickStep.Pets, () => _petManager?.OnHeartbeat(PacedBusy));
+                Guard(TickStep.Pets, () => { int busy = PacedBusy; _petManager?.OnHeartbeat(busy, busy > 0 && BusyOnlyByAnimation); });
                 if (diag) Host.Log("[RynthAi] OnTick: before combatManager");
 
                 // Missile crafting runs before combat — blocks everything while active.

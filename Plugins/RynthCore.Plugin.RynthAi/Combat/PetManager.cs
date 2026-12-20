@@ -126,6 +126,15 @@ internal sealed class PetManager
     private const string EncapsulatedSpiritName = "Encapsulated Spirit";
 
     private const long ThinkIntervalMs           = 1000;
+    /// <summary>
+    /// The longest a summon or refill waits on the character's animation, all told (the heal's rule,
+    /// BuffManager.HealAnimationCap.cs). Back-to-back attacks keep the character animating, so the pacer
+    /// read busy on every tick and no pet came out in a whole fight until a heal broke the chain
+    /// (2026-12-18, a bomb thrower on rynth-host). Past this the essence is used between attacks: the server
+    /// takes a pack item's use mid-attack, and combat is never held for it.
+    /// </summary>
+    internal const long SummonAnimationCapMs     = 0;   // no wait at all: a summoning device can be used while armed
+    private long _animHeldSince;   // first tick the animation alone held the pet step; 0 = none
     private const long ActionTimeoutMs           = 8000;
     /// <summary>Hold after a confirmed summon until the pet lands in the landscape cache (kept at the base's 10 s).</summary>
     private const long AssumeActiveAfterSummonMs = 10_000;
@@ -249,7 +258,10 @@ internal sealed class PetManager
 
     // ── Public API ─────────────────────────────────────────────────────────────
 
-    public void OnHeartbeat(int busyCount)
+    /// <param name="busyCount">The paced busy count (RynthAiPlugin.PacedBusy).</param>
+    /// <param name="animationOnly">The count is over 0 only because the character is animating (no action of
+    /// ours unanswered, AC's busy count 0): past <see cref="SummonAnimationCapMs"/> the step goes on.</param>
+    public void OnHeartbeat(int busyCount, bool animationOnly = false)
     {
         if (!_settings.SummonPets)     { Reset(); return; }
         if (!_settings.IsMacroRunning) { Reset(); return; }
@@ -326,12 +338,23 @@ internal sealed class PetManager
             return;
         }
 
-        if (busyCount > 0) return;
+        bool pastAnimation = false;
+        if (busyCount > 0)
+        {
+            // An action of ours unanswered, AC's busy count: always wait. The animation alone: wait
+            // SummonAnimationCapMs all told, counted across the clear moments between attacks.
+            if (!animationOnly || _state != PetState.Idle) return;
+            if (_animHeldSince == 0) _animHeldSince = now;
+            if (now - _animHeldSince < SummonAnimationCapMs) return;
+            pastAnimation = true;
+        }
         if (now - _lastThinkAt < ThinkIntervalMs) return;
         _lastThinkAt = now;
+        long heldMs = _animHeldSince == 0 ? 0 : now - _animHeldSince;
+        _animHeldSince = 0;   // the step was reached: the count starts again at the next hold
 
         if (_state == PetState.Idle)
-            TryBeginAction(now);
+            TryBeginAction(now, pastAnimation ? Math.Max(1, heldMs) : 0);   // > 0 = past the animation (0 ms with no wait)
     }
 
     public void OnChatWindowText(string? text)
@@ -477,7 +500,9 @@ internal sealed class PetManager
         _petSeenSinceSummon = false;
     }
 
-    private void TryBeginAction(long now)
+    /// <param name="animationHeldMs">Over 0: the character's animation has held the step this long, so the
+    /// summon or refill goes on without the animation gates (the gesture gate included).</param>
+    private void TryBeginAction(long now, long animationHeldMs = 0)
     {
         // A pet is already up (just summoned, or detected in the world) — done.
         // If the assume window is still open but the pet is gone (despawn / death), clear it
@@ -584,7 +609,7 @@ internal sealed class PetManager
             {
                 // Has charges (or unreadable → attempt; an empty one is rejected
                 // harmlessly with no charge cost and we'll refill on the chat).
-                IssueSummon(deviceId, charges);
+                IssueSummon(deviceId, charges, animationHeldMs);
                 return;
             }
 
@@ -592,7 +617,7 @@ internal sealed class PetManager
             // the essence server-side on use, so summon straight away.
             if (AllowSummonOnEmpty?.Invoke() == true)
             {
-                IssueSummon(deviceId, charges);
+                IssueSummon(deviceId, charges, animationHeldMs);
                 return;
             }
 
@@ -602,7 +627,7 @@ internal sealed class PetManager
                 int spiritId = FindEncapsulatedSpirit();
                 if (spiritId != 0 && !RefillLooping(deviceId, now))
                 {
-                    IssueRefill(deviceId, spiritId);
+                    IssueRefill(deviceId, spiritId, animationHeldMs);
                     return;
                 }
                 if (spiritId != 0)
@@ -615,7 +640,7 @@ internal sealed class PetManager
             if (!_serverSaidEmpty.Contains(deviceId))
             {
                 _host.Log($"[RynthAi] Pet: essence 0x{(uint)deviceId:X8} reads empty and nothing refills it; the server hasn't called it empty, so trying it.");
-                IssueSummon(deviceId, -1);
+                IssueSummon(deviceId, -1, animationHeldMs);
                 return;
             }
 
@@ -625,14 +650,17 @@ internal sealed class PetManager
         }
     }
 
-    private void IssueSummon(int deviceId, int charges)
+    private void IssueSummon(int deviceId, int charges, long animationHeldMs = 0)
     {
         // Don't fire the essence-use while a cast gesture is animating — AC
         // refuses item use mid-gesture, which would burn the 8s timeout and the
         // 45 s essence cooldown for nothing. No state change; caller retries next tick.
-        // A gate closed past GestureStuckMs is stuck, not a gesture: the Use goes anyway.
-        if (!GestureGateOpen()) return;
+        // A gate closed past GestureStuckMs is stuck, not a gesture: the Use goes anyway. So does one
+        // the character's animation has held SummonAnimationCapMs (between attacks, see there).
+        if (animationHeldMs == 0 && !GestureGateOpen()) return;
         long now = NowMs;
+        if (animationHeldMs > 0)
+            _host.Log("[RynthAi] Pet: summoning with the character still animating (between attacks); an essence is used while armed.");
         _state            = PetState.Summoning;
         _activeDeviceId   = deviceId;
         _activeSpiritId   = 0;
@@ -650,10 +678,10 @@ internal sealed class PetManager
         _host.UseFor(unchecked((uint)deviceId), "Pet", "summon a pet from the essence");
     }
 
-    private void IssueRefill(int deviceId, int spiritId)
+    private void IssueRefill(int deviceId, int spiritId, long animationHeldMs = 0)
     {
         if (!_host.HasUseObjectOn) return;
-        if (!GestureGateOpen()) return; // same gesture gate as IssueSummon
+        if (animationHeldMs == 0 && !GestureGateOpen()) return; // same gesture gate as IssueSummon
         _state          = PetState.Refilling;
         _activeDeviceId = deviceId;
         _activeSpiritId = spiritId;
@@ -781,6 +809,7 @@ internal sealed class PetManager
         _activeSpiritId   = 0;
         _preActionCharges = -1;
         _actionIssuedAt   = 0;
+        _animHeldSince    = 0;
     }
 
     // ── Signals ──────────────────────────────────────────────────────────────────
@@ -809,6 +838,8 @@ internal sealed class PetManager
         if (_combat == null) return false;
         int    need  = Math.Max(1, _settings.PetMinMonsters);
         double range = Math.Max(1, _settings.CustomPetRange);
+        // Counted by the scan out to Pet Range, past Monster Range too (CombatManager.MonstersInPetRange).
+        if (_combat.MonstersInPetRange >= need) return true;
         int count = 0;
         var scanned = _combat.ScannedTargets;
         for (int i = 0; i < scanned.Count; i++)
@@ -912,6 +943,14 @@ internal sealed class PetManager
                 foreach (string held in PetElements.Describe(_host, unchecked((uint)rule.Id), rule.Name).Held)
                     if (NamedFor(petName, held)) return true;
         }
+        // Any combat essence the player carries, listed or not: a pet summoned by hand from one is the player's.
+        int playerId = unchecked((int)_host.GetPlayerId());
+        foreach (var wo in _objectCache.AllKnownObjects())
+        {
+            if (wo == null || string.IsNullOrEmpty(wo.Name) || wo.Name.IndexOf(" Essence", StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (!IsOwnedByPlayer(wo, playerId) || PetDeviceKind.IsNotCombat(_host, unchecked((uint)wo.Id))) continue;
+            if (NamedFor(petName, wo.Name)) return true;
+        }
         return false;
     }
 
@@ -920,7 +959,12 @@ internal sealed class PetManager
     {
         int i = essenceName.IndexOf(" Essence", StringComparison.OrdinalIgnoreCase);
         string b = (i > 0 ? essenceName[..i] : essenceName).Trim();
-        return b.Length >= 3 && petName.Contains(b, StringComparison.OrdinalIgnoreCase);
+        if (b.Length >= 3 && petName.Contains(b, StringComparison.OrdinalIgnoreCase)) return true;
+        // The server may name the pet with part of the essence's name only: "Sandstone Golem Essence" summons
+        // "<me>'s Golem" (2026-12-18). Whole words, the pet's own name.
+        int k = petName.IndexOf("'s ", StringComparison.Ordinal);
+        string own = (k >= 0 ? petName[(k + 3)..] : petName).Trim();
+        return own.Length >= 3 && (" " + b + " ").Contains(" " + own + " ", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -987,6 +1031,7 @@ internal sealed class PetManager
     private IEnumerable<int> EnumeratePetDevices()
     {
         int playerId = unchecked((int)_host.GetPlayerId());
+        var seen = new HashSet<int>();
         foreach (var rule in _settings.ConsumableRules)
         {
             if (!rule.Type.Equals("Pet", StringComparison.OrdinalIgnoreCase)) continue;
@@ -995,18 +1040,17 @@ internal sealed class PetManager
             // went away, given, destroyed): its cache entry reads as "in the pack" (container 0),
             // so it was used and parked forever. The same-named search below finds its successor.
             var byId = _objectCache[rule.Id];
-            if (byId != null && IsOwnedByPlayer(byId, playerId) && ClientHas(rule.Id)) { yield return rule.Id; continue; }
+            if (byId != null && IsOwnedByPlayer(byId, playerId) && ClientHas(rule.Id) && seen.Add(rule.Id)) yield return rule.Id;
 
+            // Every other copy of the listed essence in the pack too (2026-12-18): one runs dry, parks or cools
+            // down and the next one summons (before: a dry listed essence waited for a spirit with five more in the pack).
             if (string.IsNullOrWhiteSpace(rule.Name)) continue;
             foreach (var wo in _objectCache.AllKnownObjects())
             {
                 if (wo == null) continue;
                 if (wo.Name.Equals(rule.Name, StringComparison.OrdinalIgnoreCase)
-                    && IsOwnedByPlayer(wo, playerId) && ClientHas(wo.Id))
-                {
+                    && IsOwnedByPlayer(wo, playerId) && ClientHas(wo.Id) && seen.Add(wo.Id))
                     yield return wo.Id;
-                    break;
-                }
             }
         }
     }

@@ -46,6 +46,7 @@ internal static class LootPacingTests
 
     public static void Register(Runner r)
     {
+        r.Add("loot pacing (12-19): a corpse open waits 250 ms after a pet essence or kit use; the client drops a faster one", CorpseOpenWaitsForItemUse);
         r.Add("salvage/loot: no corpse open (or auto door/corpse use) while the salvage panel is pending; the claim is kept and opened after the execute", CorpseOpenWaitsForSalvagePanel);
         r.Add("loot pacing (R-20261117-230613-88c5): no corpse open (or auto door/corpse use, salvage, stone) while AutoCram's move is unanswered; the open goes on the answer", CorpseOpenWaitsForCramMove);
         r.Add("loot pacing (R-20261117-230613-88c5): a cram the server refuses frees the open at once; a lost answer holds it 3 s at most", CramMoveHoldBounds);
@@ -215,6 +216,40 @@ internal static class LootPacingTests
     }
 
     private static int PacedBusy(Bot bot) => (int)typeof(RynthAiPlugin).GetProperty("PacedBusy", Any)!.GetValue(bot.P)!;
+
+    private static void CorpseOpenWaitsForItemUse()
+    {
+        CramWorld();
+        var host = FakeHost.Create(Player);
+        var bot = new Bot(host);
+        long now = 60_000_000;
+        var savedClock = RynthAiPlugin.CorpseClock;
+        RynthAiPlugin.CorpseClock = () => now;
+        try
+        {
+            UseAudit.Reset("RynthAi", () => true);
+            UseAudit.WorldUseHold = (Func<string?>)Delegate.CreateDelegate(typeof(Func<string?>), bot.P,
+                typeof(RynthAiPlugin).GetMethod("WorldUseHoldReason", Any)!);
+            UseAudit.AfterSend = (Action<RynthCoreHost, UseAudit.SentUse>)Delegate.CreateDelegate(
+                typeof(Action<RynthCoreHost, UseAudit.SentUse>), typeof(RynthAiPlugin).GetMethod("RecordUseForPacing", Any | BindingFlags.Static)!);
+
+            Check.True(host.UseFor(Gem, "Pet", "test: an item use, as a pet essence"), "the item use goes out");
+            now += 40;
+            Check.False(host.UseFor(CorpseA, "Loot", "test: a corpse open 40 ms later"), "a corpse open 40 ms later is held");
+            Check.Eq(CorpseUses(), 0, "and not sent");
+            now += RynthAiPlugin.UseAfterItemUseMs - 41;
+            Check.False(host.UseFor(CorpseA, "Loot", "test: a corpse open"), "still held 1 ms before the time is up");
+            now += 1;
+            Check.True(host.UseFor(CorpseA, "Loot", "test: a corpse open"), "sent once it is");
+            Check.True(host.UseFor(CorpseB, "Loot", "test: the next corpse"), "a corpse open holds no other corpse open");
+        }
+        finally
+        {
+            RynthAiPlugin._itemUseSentAt = 0;
+            RynthAiPlugin.CorpseClock = savedClock;
+            UseAudit.Reset("?", null);
+        }
+    }
 
     private static void CorpseOpenWaitsForCramMove()
     {

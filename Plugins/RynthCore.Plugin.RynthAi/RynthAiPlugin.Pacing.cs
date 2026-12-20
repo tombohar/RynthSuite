@@ -32,11 +32,26 @@ public sealed partial class RynthAiPlugin
         _inventoryManager?.MoveUnanswered(out string what) == true ? what : null;
 
     /// <summary>UseAudit.WorldUseHold: what an automatic door or corpse use waits for, or null.</summary>
-    private string? WorldUseHoldReason() => SalvagePanelHold() ?? ItemMoveHold();
+    private string? WorldUseHoldReason() => SalvagePanelHold() ?? ItemMoveHold() ?? ItemUseHold();
+
+    /// <summary>
+    /// The client takes one use per 0.2 s and drops a faster one without a word (Mattekar's log,
+    /// 2026-12-19: of 156 corpse uses after a pet summon none went out sooner than 192 ms; the ones
+    /// sent 10-40 ms after it never left the client, and the looter sat out its 5 s waits until the
+    /// corpse timed out). So a corpse or door use waits this long after an essence, a kit or any
+    /// other item use of ours.
+    /// </summary>
+    internal const long UseAfterItemUseMs = 250;
+    internal static long _itemUseSentAt;   // host tests clear it
+
+    private static string? ItemUseHold() =>
+        _itemUseSentAt != 0 && CorpseClock() - _itemUseSentAt is >= 0 and < UseAfterItemUseMs
+            ? "an item was used a moment ago; the client drops a second use that soon" : null;
 
     /// <summary>UseAudit.AfterSend: a use or use-on went out - record it as the action the server is answering.</summary>
     private static void RecordUseForPacing(RynthCoreHost host, UseAudit.SentUse use)
     {
+        if (!use.DoorOrCorpse) _itemUseSentAt = CorpseClock();
         try
         {
             // The salvage panel (a UST use) opens on the client; the server answered only 7 of 18
@@ -83,6 +98,18 @@ public sealed partial class RynthAiPlugin
             return busy;
         }
     }
+
+    /// <summary>
+    /// <see cref="PacedBusy"/> is over 0 only because the character is animating (the heal's animation holds,
+    /// BuffManager.IsAnimationHold): no action of ours unanswered, AC's busy count 0, no item move waiting, not
+    /// the player's own moves or casts. The pet step may then go between attacks after
+    /// PetManager.SummonAnimationCapMs (2026-12-18).
+    /// </summary>
+    private bool BusyOnlyByAnimation =>
+        _busyCount == 0 && ActionPacer.Enabled && ActionPacer.Current(Host) == null
+        && _inventoryManager?.MoveUnanswered(out _) != true
+        && ActionPacer.GestureHolds(Host, "Items", HealNeed.None, out string why)
+        && BuffManager.IsAnimationHold(why);
 
     /// <summary>/ra pace: what the pacing is waiting on, and its counters.</summary>
     private void HandlePaceCommand()
