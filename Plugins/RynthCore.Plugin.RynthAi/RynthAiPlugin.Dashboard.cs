@@ -228,10 +228,15 @@ public sealed partial class RynthAiPlugin
         };
     }
 
-    /// <summary>"Classic look": RynthCore's face draws it; this window steps aside at once. Render thread.</summary>
+    /// <summary>
+    /// "Classic look": RynthCore's face draws it. In the game this window steps aside at once; a host outside
+    /// the client (rynth-host) swaps in its copy of that face itself, so the window stays listed there.
+    /// Render thread.
+    /// </summary>
     internal void UseClassicLook()
     {
-        Interlocked.Exchange(ref _classicAskedMs, Math.Max(1, Environment.TickCount64));
+        if (DashboardPrefs.InsideAcClient)
+            Interlocked.Exchange(ref _classicAskedMs, Math.Max(1, Environment.TickCount64));
         QueueDashCommand("/rc dashboard classic");
     }
 

@@ -86,6 +86,7 @@ internal static class Program
         NavEngineTests.Register(runner);
         NavReachTests.Register(runner);
         NavResumeTests.Register(runner);
+        RynthNavWalkTests.Register(runner);
         PatrolDoorwayTests.Register(runner);
         PatrolSettingsTests.Register(runner);
         PatrolPocketTests.Register(runner);
@@ -185,6 +186,7 @@ internal static class Program
         PetRefillTests.Register(runner);
         PetSummonStopsTests.Register(runner);
         PetNotAnEssenceTests.Register(runner);
+        MonsterSpeciesTests.Register(runner);
         PetSelectionTests.Register(runner);
         PetElementTests.Register(runner);
         AutoStackTests.Register(runner);
@@ -201,6 +203,7 @@ internal static class Program
         NearbyChestTests.Register(runner);
         NavOverlayTests.Register(runner);
         ActionPacingTests.Register(runner);
+        FirstRunSetupTests.Register(runner);
         HazardEscapeTests.Register(runner);
         HazardFloorTests.Register(runner);
         ManaStoneChoiceTests.Register(runner);
@@ -238,6 +241,8 @@ internal static class Program
         PluginFixTests.Register(runner);
         BuffChainTests.Register(runner);
         ShieldBuffTests.Register(runner);
+        BuffTimerAgeTests.Register(runner);
+        WeaponAuraTests.Register(runner);
         RebuffWhenIdleTests.Register(runner);
         LootPacingTests.Register(runner);
         LootJumpTests.Register(runner);
@@ -293,6 +298,8 @@ AmmoAutoPluginTests.Register(runner);
         LootProfilePickerTests.Register(runner);
         RechargeHoldTests.Register(runner);
         LosLineTests.Register(runner);
+        EditorWindowsTests.Register(runner);
+        FloorPatrolTests.Register(runner);
         return runner.Run("RynthAi host tests", args.Length > 0 ? args[0] : null);
     }
 }

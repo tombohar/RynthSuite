@@ -308,6 +308,18 @@ internal static class SpellCatalogTests
                                      "Blade Bane VI", "Aura of Blood Drinker Self VI" })
             Check.True(BuffManager.IsLastingBuff(Named(n)), $"{n} stays a buff");
 
+        // Void damage-over-time spells and Festering Curse are cast on a monster: debuffs, never buffs
+        // (ACECustom labels them Buff; the catalog files them as Debuff, 2026-12-17).
+        foreach (string n in new[] { "Destructive Curse VII", "Incantation of Destructive Curse", "Festering Curse I",
+                                     "Corrosion VII", "Incantation of Corruption" })
+        {
+            Check.True(Named(n) != 0, $"{n} is in the catalog");
+            Check.True(Spell(Named(n)).IsDebuff && !Spell(Named(n)).IsBuff, $"{n} is a debuff");
+            Check.False(BuffManager.IsLastingBuff(Named(n)), $"{n} is never cast as a buff");
+        }
+        Check.False(SpellCatalog.All.Any(e => e.IsBuff && (e.FamilyName.StartsWith("NetherDamageOverTime", StringComparison.Ordinal)
+                        || e.FamilyName == "NetherDamageHealingReductionRaising")), "no damage-over-time family is left filed as Buff");
+
         // A spell the catalog doesn't know goes by name.
         foreach (string n in new[] { "Heal Self IX", "Mana to Health Other II", "Extinguish All Magic Self", "Dispel Creature" })
             Check.True(BuffManager.IsVitalOrDispelName(n), $"by name: {n} is a heal or dispel");

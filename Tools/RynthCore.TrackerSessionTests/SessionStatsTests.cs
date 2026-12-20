@@ -26,6 +26,10 @@ internal static partial class Program
         TestAelrynthAndRetailLum();
         TestBankAndAelBankedCountOnce();
         TestLumLast5Min();
+        TestXpRate5Min();
+        TestXpReportLine();
+        TestNextLevelEta();
+        TestLevelXpCurve();
         TestKillsAndXpPerKill();
         TestDeaths();
         TestSessionStatsReloadMatches();
@@ -346,6 +350,86 @@ internal static partial class Program
         var v = s.View(S0.AddMinutes(30));
         Eq(v.LumLast5Min, 0L, "view: last five minutes");
         Check(Math.Abs(v.LumPerHour - 600) < 0.001, "view: 300 lum in half an hour = 600/h");
+    }
+
+    // XP/hour over the last five minutes: the session's own average while it is younger, then the
+    // window; a reload (no readings kept) starts the window at the first reading.
+    private static void TestXpRate5Min()
+    {
+        var s = new SessionStats();
+        s.Reset(S0);
+        s.Sample(Ilt(1_000, 0, 0), S0);
+        s.Sample(Ilt(2_000, 0, 0), S0.AddMinutes(1));   // +1,000 in the first minute
+        Check(Math.Abs(s.XpPerHour5Min(S0.AddMinutes(1)) - 60_000) < 1, "young session: its own average (1,000 XP/min)");
+        Eq(s.View(S0.AddMinutes(1)).XpPerHour5Min is > 59_999 and < 60_001, true, "view carries it");
+        // Ten minutes in with 100 XP in the last five: 100 / (5 / 60 h) = 1,200 XP/h.
+        s.Sample(Ilt(2_000, 0, 0), S0.AddMinutes(5));
+        s.Sample(Ilt(2_100, 0, 0), S0.AddMinutes(9));
+        Check(Math.Abs(s.XpPerHour5Min(S0.AddMinutes(10)) - 1_200) < 1, "ten minutes in: only the last five count");
+        // Nothing for five minutes more: the rate falls to 0 while the session average doesn't.
+        Check(s.XpPerHour5Min(S0.AddMinutes(20)) < 1, "idle five minutes: 0");
+        Check(s.View(S0.AddMinutes(20)).XpPerHour > 100, "the session average stays");
+        s.Reset(S0.AddHours(1));
+        Check(s.XpPerHour5Min(S0.AddHours(1).AddMinutes(2)) == 0, "reset: no rate");
+
+        // After a reload the readings are gone: the window opens at the first one.
+        var r = new SessionStats();
+        r.Reset(S0);
+        r.Sample(Ilt(1_000, 0, 0), S0.AddMinutes(30));    // baseline read (rise 0)
+        r.Sample(Ilt(1_600, 0, 0), S0.AddMinutes(32));
+        Check(Math.Abs(r.XpPerHour5Min(S0.AddMinutes(32)) - 600.0 / (2.0 / 60)) < 1, "after a reload: since the first reading");
+    }
+
+    private static void TestXpReportLine()
+    {
+        var v = new SessionStatsView(S0, 381, 5_166_609_103, 48_772_677_387.4, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false,
+            53_367_141_336.2);
+        // Level 10 character 1,000 XP short of level 11 (83511 -> 115645 is level 11).
+        string line = XpReport.Format(v, level: 10, totalXp: 115_645 - 1_000);
+        Eq(line,
+            "You've made 5,166,609,103 XP in 00:06:21 for 48,772,677,387 XP/hour (5min 53,367,141,336 XP/hour). "
+            + "1,000 XP to reach level 11, ETA 00:00:00.", "report line, next level");
+        string far = XpReport.Format(v, 10, 83_511, targetLevel: 20);
+        Check(far.Contains("1,000,695 XP to reach level 20, ETA"), "target level: 1,084,206 - 83,511 = 1,000,695");
+        Check(XpReport.Format(v, 0, 0) == "You've made 5,166,609,103 XP in 00:06:21 for 48,772,677,387 XP/hour (5min 53,367,141,336 XP/hour).",
+            "no level: just the first half");
+        Check(XpReport.Format(v, 10, 500_000, 12).EndsWith("Level 12 is already reached."), "a level already passed says so, never a negative");
+        var idle = new SessionStatsView(S0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false);
+        Check(XpReport.Format(idle, 10, 83_511).EndsWith("ETA --:--:--."), "no XP yet: no ETA");
+        Eq(XpReport.Clock(25 * 3600 + 61), "25:01:01", "hours past a day don't wrap");
+        Eq(XpReport.Clock(-5), "00:00:00", "never negative");
+    }
+
+    // The Mini Remote's time-to-next-level row: short text from the same chart and the session's XP rate.
+    private static void TestNextLevelEta()
+    {
+        SessionStatsView Rate(double perHour, bool max = false)
+            => new(S0, 381, 0, perHour, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, max);
+        // Level 10 with 83,511 XP needs 115,645 - 83,511 = 32,134 for level 11.
+        Eq(XpReport.NextLevelEta(Rate(64_268), 10, 83_511), "30m", "32,134 XP at 64,268/h is 30 minutes");
+        Eq(XpReport.NextLevelEta(Rate(3_000), 10, 83_511), "10h 43m", "hours and minutes");
+        Eq(XpReport.NextLevelEta(Rate(500), 10, 83_511), "2d 16h", "past a day: days and hours");
+        Eq(XpReport.NextLevelEta(Rate(1_000_000_000), 10, 83_511), "1m", "never rounds down to 0m");
+        Eq(XpReport.NextLevelEta(Rate(0), 10, 83_511), "--", "no XP rate yet: no ETA");
+        Eq(XpReport.NextLevelEta(Rate(64_268), 0, 83_511), "--", "level not read yet");
+        Eq(XpReport.NextLevelEta(Rate(64_268), 10, 0), "--", "XP not read yet");
+        Eq(XpReport.NextLevelEta(Rate(64_268), 10, 115_645), "0m", "level already due");
+        Eq(XpReport.NextLevelEta(Rate(64_268, max: true), 275, 191_226_310_247), "max level", "the cap");
+        Eq(XpReport.NextLevelEta(Rate(1_005_194_497.6), 344, 600_303_541_190), "2h 30m", "past 275: 2,512,986,244 XP on the server's own curve");
+        Eq(XpReport.NextLevelEta(Rate(64_268), LevelXp.MaxLevel, 1), "--", "the far end of the table has no next level");
+        // The ETA agrees with the chat report's own remaining XP and rate.
+        string rep = XpReport.Format(Rate(64_268), 10, 83_511);
+        Check(rep.EndsWith("32,134 XP to reach level 11, ETA 00:30:00."), "same numbers as /ra xp: " + rep);
+    }
+
+    // Past the retail chart (DreamWeave's curve): the level-344 character with 600,303,541,190 XP needs 2,512,986,244.
+    private static void TestLevelXpCurve()
+    {
+        Eq(LevelXp.ToReach(275), 191_226_310_247L, "retail level 275");
+        Eq(LevelXp.ToReach(345) - 600_303_541_190L, 2_512_986_244L, "level 345 from the level-344 character");
+        Check(LevelXp.ToReach(500) > LevelXp.ToReach(499), "keeps rising");
+        Check(LevelXp.ToReach(LevelXp.MaxLevel) > 0, "the far end is a number");
+        Eq(LevelXp.ToReach(1), 0L, "level 1 is free");
     }
 
     private static void TestKillsAndXpPerKill()

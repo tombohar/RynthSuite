@@ -296,6 +296,8 @@ public sealed partial class RynthSortPlugin
 
         public void SendNameText(int pack, string text) => Edit(rules => RuleEdits.SendNameText(rules, C.Planner.View, pack, text));
 
+        public void AddNameOverflow(int pack, string text) => Edit(rules => RuleEdits.AddNameOverflow(rules, C.Planner.View, pack, text));
+
         public void SetCollapsed(uint packId, bool collapsed) => Fold(s => s.SetCollapsed(packId, collapsed));
 
         public void SetMainCollapsed(bool collapsed) => Fold(s =>

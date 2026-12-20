@@ -242,7 +242,7 @@ internal sealed partial class InventoryView
         if (icons) { DrawIcon(w, it, RowIcon); w.SameLine(); }
 
         string owner = r.Owner.IsCurrentServer ? r.Owner.Name : $"[{r.Owner.Server}] {r.Owner.Name}";
-        string label = $"{it.Name}{StackText(it)}  -  {owner}: {r.Where}";
+        string label = $"{InventoryIndex.DisplayName(it)}{StackText(it)}  -  {owner}: {r.Where}";
         if (IsStale(r.SeenUtc)) label += $"  (seen {InventoryIndex.Age(r.SeenUtc, _c.UtcNow)})";
         string key = RowKey(r);
         uint? color = !r.Owner.IsCurrentServer ? UiColors.OtherServer : IsStale(r.SeenUtc) ? UiColors.Stale : null;
@@ -300,7 +300,7 @@ internal sealed partial class InventoryView
     {
         ItemRecord it = r.Item;
         if (_c.Settings.ShowIcons && _c.IconsAvailable) { DrawIcon(w, it, DetailIcon); w.SameLine(); }
-        w.TextColored(UiColors.Gold, it.Name + StackText(it));
+        w.TextColored(UiColors.Gold, InventoryIndex.DisplayName(it) + StackText(it));
         w.SameLine();
         w.SmallButton("Close", "d.close", () => _selectedKey = null);
 

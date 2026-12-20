@@ -27,10 +27,20 @@ internal sealed class TripFollow
     public const double BackUnits = 12.0;
     /// <summary>...and this far ahead of it.</summary>
     public const double ForwardUnits = 90.0;
+    /// <summary>Closer than this to the step's point with a clear straight line to it: walk there, not along the path.</summary>
+    public const double ShortUnits = 60.0;
+    /// <summary>No headway for this long while walking the path: leave it for the rest of the step.</summary>
+    public const long NoProgressMs = 4000;
+    /// <summary>Headway is this much farther along the walk (or, off it, this much closer to it).</summary>
+    public const double HeadwayUnits = 2.0;
+    /// <summary>A gap this long between two checks (paused, a teleport, a portal) starts the clock again.</summary>
+    public const long CheckGapMs = 3000;
 
     private readonly WorldPt[] _pts;
     private readonly double[] _along;   // yards from the start to each point
     private double _progress;
+    private double _markProgress, _markOff;   // the last headway (Stalled)
+    private long _markMs, _checkedMs = -1;
 
     public int TripId { get; }
     public int Step { get; }
@@ -47,16 +57,41 @@ internal sealed class TripFollow
         for (int i = 1; i < pts.Length; i++) _along[i] = _along[i - 1] + pts[i].FlatDistance(pts[i - 1]);
     }
 
+    /// <summary>The step's point is near enough that there is nothing to keep to (the walker also wants the way clear).</summary>
+    public static bool Short(double x, double y, double gx, double gy)
+        => (gx - x) * (gx - x) + (gy - y) * (gy - y) < ShortUnits * ShortUnits;
+
+    /// <summary>
+    /// Asked at each re-plan, after <see cref="Aim"/> gave <paramref name="off"/>: true when for
+    /// <see cref="NoProgressMs"/> the walk got no <see cref="HeadwayUnits"/> farther along, nor (off it) that much
+    /// closer to it. 2026-12-15, a walk to a spot 36 u off turned this way and that for 20 s and got no closer.
+    /// </summary>
+    public bool Stalled(double off, long nowMs)
+    {
+        bool fresh = _checkedMs < 0 || nowMs - _checkedMs > CheckGapMs;
+        _checkedMs = nowMs;
+        if (fresh || _progress > _markProgress + HeadwayUnits || (off > OffUnits && _markOff > OffUnits && off < _markOff - HeadwayUnits))
+        {
+            _markProgress = _progress; _markOff = off; _markMs = nowMs;
+            return false;
+        }
+        // Just knocked off it, or back on: what counts as closer starts from here (the clock doesn't).
+        if ((off > OffUnits) != (_markOff > OffUnits)) _markOff = off;
+        return nowMs - _markMs > NoProgressMs;
+    }
+
     /// <summary>
     /// Where to plan to from (x, y): <see cref="AheadUnits"/> along the walk past where you are, or (more than
     /// <see cref="OffUnits"/> from it) a little past its nearest point. <paramref name="off"/>: yards from the walk.
     /// <paramref name="atEnd"/>: the aim is the walk's end (the step's own point: plan to it as before).
+    /// Off the walk the aim is never behind <see cref="Progress"/>: its nearest point can lie up to
+    /// <see cref="BackUnits"/> behind, and aiming past that one walked back the way you had come.
     /// </summary>
     public WorldPt Aim(double x, double y, out double off, out bool atEnd)
     {
         double s = NearestAlong(x, y, out off);
         double aim;
-        if (off > OffUnits) aim = s + RejoinUnits;
+        if (off > OffUnits) aim = Math.Max(s, _progress) + RejoinUnits;
         else
         {
             if (s > _progress) _progress = s;

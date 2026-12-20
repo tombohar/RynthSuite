@@ -25,6 +25,7 @@ namespace RynthCore.Plugin.RynthAi;
 //   /ra heal | stam | mana       One-touch heal   the best kit / spell / potion for that vital now (RynthCore's One-touch hotkeys)
 //   /ra navprio|lootprio|navlootprio [on|off]      Boost Nav / Boost Loot Priority (no argument: toggle)
 //   /ra lootthis                 LootThisCont      loot the open corpse or chest now
+//   /ra xp [level]                                 the session's XP, XP/hour and time to the next level in chat (RynthAiPlugin.XpReport.cs)
 //
 // Kept in this file with one call from DispatchRaCommand's default branch, so the command
 // switch itself barely changes.
@@ -89,6 +90,8 @@ public sealed partial class RynthAiPlugin
             case "navprio":       HandlePriorityCommand(parts, nav: true, loot: false); return true;
             case "lootprio":      HandlePriorityCommand(parts, nav: false, loot: true); return true;
             case "navlootprio":   HandlePriorityCommand(parts, nav: true, loot: true); return true;
+            case "xp":
+            case "xpreport":      HandleXpReportCommand(parts, 2); return true;     // RynthAiPlugin.XpReport.cs
             case "lootthis":
             case "lootthiscont":  RequestLootThisContainer(); Reply.Answered(); return true;   // the loot tick says what it took
             default:              return false;
@@ -109,6 +112,7 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra norecharge [hp|stam|mana|all] [on|off] - no recharge for now: hold those vitals' recharge (settings kept; toggle)");
         ChatLine("[RynthAi] /ra heal | stam | mana - one touch: the best kit, spell or potion for that vital now, whatever the lines say");
         ChatLine("[RynthAi] /ra navprio | lootprio | navlootprio [on|off] - Boost Nav / Boost Loot Priority (toggle)");
+        ChatLine("[RynthAi] /ra xp [level] - this session's XP, XP/hour (and the last 5 min) and the time to the next level (or [level]), in chat");
         ChatLine("[RynthAi] /ra lootthis - loot the open corpse or chest now (never house storage or your own packs)");
     }
 

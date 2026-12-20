@@ -366,6 +366,7 @@ internal sealed partial class MapView : Control
             bool dim = ActiveLevel >= 0 && s.HasLevels && m.Level != ActiveLevel;
             var p = ToScreen(m.Pos);
             if (p.X < -50 || p.Y < -50 || p.X > Bounds.Width + 50 || p.Y > Bounds.Height + 50) continue;
+            if (m.Type == "Arrival") { DrawArrival(ctx, m, p, dim); continue; }
             IBrush b = m.Type switch
             {
                 "Portal" => new SolidColorBrush(Color.Parse(dim ? "#50B080FF" : "#B080FF")),
@@ -380,6 +381,29 @@ internal sealed partial class MapView : Control
             if (!dim && ShowLabels && (s.Kind == SceneKind.Dungeon || _scale > (major ? 1.2 : 3.5)))
                 DrawLabel(ctx, (m.Approx ? "≈ " : "") + m.Name, new Point(p.X + 9, p.Y - 8), b);
         }
+    }
+
+    private static readonly IBrush ArrivalB = new SolidColorBrush(Color.Parse("#7CF27C"));
+    private static readonly IBrush ArrivalDimB = new SolidColorBrush(Color.Parse("#507CF27C"));
+
+    /// <summary>Where a portal drops you: a green ring with a downward arrow in it, "Arrive from ...".</summary>
+    private void DrawArrival(DrawingContext ctx, Marker m, Point p, bool dim)
+    {
+        var b = dim ? ArrivalDimB : ArrivalB;
+        var pen = new Pen(b, 2.4);
+        ctx.DrawEllipse(null, pen, p, 9, 9);
+        ctx.DrawLine(pen, new Point(p.X, p.Y - 5), new Point(p.X, p.Y + 4));
+        var head = new StreamGeometry();
+        using (var g = head.Open())
+        {
+            g.BeginFigure(new Point(p.X - 4, p.Y + 1), true);
+            g.LineTo(new Point(p.X + 4, p.Y + 1));
+            g.LineTo(new Point(p.X, p.Y + 6));
+            g.EndFigure(true);
+        }
+        ctx.DrawGeometry(b, null, head);
+        if (!dim && ShowLabels)
+            DrawLabel(ctx, (m.Approx ? "≈ " : "") + "Arrive " + m.Name, new Point(p.X + 12, p.Y - 8), b);
     }
 
     private void DrawRoute(DrawingContext ctx, Scene s)

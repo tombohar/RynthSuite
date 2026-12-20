@@ -173,6 +173,37 @@ internal static class RuleEdits
         return new EditResult(true, $"Items with \"{entry}\" in their name now go to {pack}. Nothing has moved yet.");
     }
 
+    /// <summary>
+    /// "Also" (a 2026-12-16 #rynthsuite Discord ask): the name part <paramref name="text"/> stays with the
+    /// pack that has it, and side pack <paramref name="number"/> takes those items when that pack is
+    /// full (the planner spills into the next pack whose rule matches the item). A new rule at the end
+    /// of the list. When no carried pack has the name yet, it is the same as <see cref="SendNameText"/>.
+    /// </summary>
+    public static EditResult AddNameOverflow(List<SortRule> rules, SortView view, int number, string text)
+    {
+        if (number < 1 || number > view.Packs.Count) return EditResult.Nothing("That pack isn't carried now.");
+        string entry = SortRule.Clean(text);
+        if (entry.Length == 0) return EditResult.Nothing("Type part of a name first.");
+        int firstPack = 0;
+        foreach (SortRule r in rules)
+            if (r.On && r.HasName(entry))
+            {
+                int n = SortPanel.ShownPack(view, r);
+                if (n > 0 && n <= view.Packs.Count) { firstPack = n; break; }
+            }
+        if (firstPack <= 0) return SendNameText(rules, view, number, entry);
+        if (firstPack == number) return EditResult.Nothing($"\"{entry}\" already goes to {PackName(view, number)}.");
+        foreach (SortRule r in rules)
+            if (r.On && r.HasName(entry) && SortPanel.ShownPack(view, r) == number)
+                return EditResult.Nothing($"{PackName(view, number)} already takes \"{entry}\" when {PackName(view, firstPack)} is full.");
+        if (rules.Count >= SortStore.MaxRules) return EditResult.Nothing($"There is no room for another rule (the limit is {SortStore.MaxRules}).");
+        var rule = new SortRule();
+        SortPanel.SetPack(rule, view, number);
+        rule.AddName(entry);
+        rules.Add(rule);
+        return new EditResult(true, $"\"{entry}\" goes to {PackName(view, firstPack)}, and to {PackName(view, number)} when it is full. Nothing has moved yet.");
+    }
+
     /// <summary>A chip's ×: the kind or name comes out of rule <paramref name="uid"/> (the rule goes when nothing is left in it).</summary>
     public static EditResult RemoveEntry(List<SortRule> rules, SortView view, int uid, bool isName, int cls, string name)
     {

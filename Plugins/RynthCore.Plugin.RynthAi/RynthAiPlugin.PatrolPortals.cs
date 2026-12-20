@@ -180,6 +180,12 @@ public sealed partial class RynthAiPlugin
         foreach (var p in PatrolPortalsIn(_dunPatrolLandblock))
         {
             if (_dunPatrolPortalIds.Contains(p.Id)) continue;
+            if (PatrolKeepsClearOf(p))   // the lap as it is: no new one, which may go round the other way from here (Tusker Cave, 2026-12-15)
+            {
+                _dunPatrolPortalIds.Add(p.Id);
+                Host.Log($"[RynthAi] DunNav-Patrol: portal 0x{p.Id:X8} '{p.Name}' came into view; the lap keeps clear of it already");
+                continue;
+            }
             Host.Log($"[RynthAi] DunNav-Patrol: portal 0x{p.Id:X8} '{p.Name}' came into view at ({p.X:F1},{p.Y:F1},{p.Z:F1}) cell {p.Cell:X8}: rebuilding round it");
             return true;
         }

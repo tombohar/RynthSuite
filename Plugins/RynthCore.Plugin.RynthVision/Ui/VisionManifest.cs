@@ -38,11 +38,13 @@ internal static class VisionManifest
     public const string NoWindow = "{\"version\":1}";
 
     /// <summary>
-    /// True when the engine can host the window: plugin API v91 (the light hook, and the Nameplates and
-    /// Combat text tab bodies), plugin windows with take-over (v89/v90) and the engine's drawers (v90).
+    /// True when the host can host the window: plugin API v91 (the Nameplates and Combat text tab bodies; an engine
+    /// before it keeps its own Vision panel), plugin windows with take-over (v89/v90) and the engine's drawers (v90).
+    /// Not the light hook itself (2026-12-16): RynthHost is v91+ without one (Mattekar draws its own light), and its
+    /// window is the only Vision there; the Light tab says when the hook is missing.
     /// </summary>
-    public static bool HostsWindow(bool hasAmbientLight, bool hasSetPanelOpen, bool hasSettingsDrawers, bool hasUiTheme) =>
-        hasAmbientLight && hasSetPanelOpen && hasSettingsDrawers && hasUiTheme;
+    public static bool HostsWindow(uint apiVersion, bool hasSetPanelOpen, bool hasSettingsDrawers, bool hasUiTheme) =>
+        apiVersion >= 91 && hasSetPanelOpen && hasSettingsDrawers && hasUiTheme;
 
     public static string Json(bool hostsWindow) => hostsWindow ? WithWindow : NoWindow;
 }

@@ -290,6 +290,7 @@ public sealed partial class RynthAiPlugin
             _castWarning?.Render();
             RenderTranslateWindow();
             RenderLootWhyWindow();
+            RenderFirstRunSetup();
             RenderHuntPanel();
             RenderDfHeightPanel();
             ReleaseIdleAcMapTextures();
@@ -342,6 +343,7 @@ public sealed partial class RynthAiPlugin
             _itemInfoUi?.Render();
             _spellsUi?.Render();
             RenderLootWhyWindow();
+            RenderFirstRunSetup();
             RenderHuntPanel();
             RenderDfHeightPanel();
         }
@@ -505,7 +507,8 @@ public sealed partial class RynthAiPlugin
         return Huds.SectionsManifest.Build(Huds.SectionsManifest.Views(), Huds.SectionsManifest.OwnSections,
             dashboard: DashboardWindowWanted, monsterStats: MonsterStatsWindowWanted, timedCommands: TimedCommandsWindowWanted,
             activeGear: ActiveGearWindowWanted, featureSearch: FeatureSearchWindowWanted, acMaps: AcMapsWindowWanted,
-            commandButtons: CommandButtonsWindowWanted, tradeShop: TradeShopWindowWanted, dayNight: DayNightWindowWanted);
+            commandButtons: CommandButtonsWindowWanted, tradeShop: TradeShopWindowWanted, dayNight: DayNightWindowWanted,
+            editors: EditorWindowsWanted);
     }
     /// <summary>Chat Translate window in the dashboard colours (no-op while hidden).</summary>
     private void RenderTranslateWindow()

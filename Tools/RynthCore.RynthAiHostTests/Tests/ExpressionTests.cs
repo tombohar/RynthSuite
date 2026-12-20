@@ -1442,6 +1442,10 @@ internal static class ExpressionTests
         Is(e, "getitemcountininventorybynamerx[`^`+$itemname+`$`]", "5");
         Is(e, "wobjectfindininventorybynamerx[\\(Knight\\|Wisp\\)\\.\\+Essence]", "[WorldObject] 0x60000004: Wisp Essence");
         Is(e, "listcount[wobjectfindallinventorybynamerx[getvar[itemname]]]", "1");
+        // A call joined to more text with '+' (R-20261216-204132-0cbb), without cstr[] round it.
+        e.Evaluate("setvar[stem, Wisp]");
+        Is(e, "wobjectfindininventorybynamerx[getvar[stem] + ` Essence`]", "[WorldObject] 0x60000004: Wisp Essence");
+        Is(e, "wobjectfindininventorybynamerx[getvar[stem] + `.*`]", "[WorldObject] 0x60000004: Wisp Essence");
         // Plain text with punctuation is still taken as typed.
         Is(e, "wobjectfindininventorybyname[The Baron's Key]", "[WorldObject] 0x60000002: The Baron's Key");
         Is(e, "wobjectfindininventorybyname[High-Stakes Gambling Token]", "[WorldObject] 0x60000003: High-Stakes Gambling Token");

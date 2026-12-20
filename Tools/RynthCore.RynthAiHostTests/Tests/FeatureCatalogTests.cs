@@ -423,6 +423,8 @@ internal static class FeatureCatalogTests
         ["NavProfileIdx"] = "a picker's position",
         ["LootProfileIdx"] = "a picker's position",
         ["MetaProfileIdx"] = "a picker's position",
+        ["FirstRunSetupDone"] = "set once the first-run setup is finished or skipped",
+        ["DunPatrolWallOneMetre"] = "marks a 1.0 m wall distance as chosen, so it is not moved to the new default",
         ["BuffProfileIdx"] = "a picker's position",
         ["SelectedProfile"] = "the settings profile's name (the Profile picker sets it)",
         ["MetaUnsaved"] = "a failed meta save's marker",

@@ -260,6 +260,14 @@ internal sealed partial class MetaManager
         if (_expressions != null) { _expressions.DunExploreStatus = status; _expressions.DunExploreInfo = info; }
     }
 
+    // actiontrygiveprofile[]'s give run in RynthAi's give queue (RynthAiCommands.StartMetaProfileGive).
+    private Func<string, uint, Func<IReadOnlyList<uint>?>, int>? _profileGive;
+    public void SetProfileGive(Func<string, uint, Func<IReadOnlyList<uint>?>, int>? give)
+    {
+        _profileGive = give;
+        if (_expressions != null) _expressions.ProfileGive = give;
+    }
+
     public void SetPlayerId(uint id)
     {
         _playerId = id;
@@ -384,6 +392,7 @@ internal sealed partial class MetaManager
         engine.LastChestLooted = _lastChestLooted;
         engine.DunExploreStatus = _dunExploreStatus;
         engine.DunExploreInfo = _dunExploreInfo;
+        engine.ProfileGive = _profileGive;
         engine.BuffsDue = sec => _buffManager?.CountBuffsDue(sec) ?? -1;   // the buff manager may come later
         // vtsetsetting[] / vtgetsetting[] take VTank names and units, as '/vt opt set|get' does.
         engine.VtOptionSetter = TrySetVtOption;
@@ -882,8 +891,15 @@ internal sealed partial class MetaManager
                 if (!int.TryParse(rule.ConditionData, out int threshold)) return false;
                 if (!_host.HasGetObjectIntProperty || _playerId == 0) return false;
                 if (!_host.TryGetObjectIntProperty(_playerId, 5u, out int encumbVal)) return false;
-                if (!_host.TryGetObjectIntProperty(_playerId, 96u, out int encumbCap) || encumbCap <= 0) return false;
-                return (encumbVal * 100 / encumbCap) >= threshold;
+                // Capacity: property 96 when the client has it; it usually doesn't (R-20261217-040940-ddcb:
+                // "burden % > 180" never fired, only the pack-slot half did), so then as ACE works it out,
+                // from Strength and the carrying capacity augmentations.
+                long cap = 0;
+                if (_host.TryGetObjectIntProperty(_playerId, 96u, out int encumbCap) && encumbCap > 0) cap = encumbCap;
+                else if (_host.HasGetObjectAttribute && _host.TryGetObjectAttribute(_playerId, 1u, 0, out uint str) && str > 0)
+                    cap = RynthAiPlugin.CarryCapacity(str, _host.TryGetObjectIntProperty(_playerId, 230u, out int augs) ? augs : 0);
+                if (cap <= 0) return false;
+                return (encumbVal * 100L / cap) >= threshold;
             }
 
             // ── Distance to nearest nav route point ───────────────────────────

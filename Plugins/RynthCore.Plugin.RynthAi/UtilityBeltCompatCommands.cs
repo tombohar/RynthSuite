@@ -41,7 +41,7 @@ public sealed partial class RynthAiPlugin
         "questbonus", "queuestatus", "refreshqueues", "resolution", "revalidate", "setui", "shittalk",
         "soak", "spell", "statushud", "storm", "surgingstrength", "swearallegiance", "testassessor",
         "textures", "tinkcalc", "trace", "tracearmorbuffs", "ubhudrecover", "ucm", "unstack",
-        "vhudbridgestatus", "xp", "xpdebug",
+        "vhudbridgestatus", "xpdebug",
     };
 
     // No-equivalent verbs already reported this session (one chat line each, not one per meta pulse).
@@ -106,6 +106,7 @@ public sealed partial class RynthAiPlugin
             case "stfr":  return HandleMtStrafe(new[] { "/mt", "strafe", "right", args });
             case "debug": HandleRaCommand(("/ra debug " + args).TrimEnd()); return true;
             case "close": UbClose(sub); return true;
+            case "xp":    HandleXpReportCommand(w, 1); return true;   // /ub xp [level]: RynthAiPlugin.XpReport.cs
 
             case "bgframelimit":
             case "globalframelimit":

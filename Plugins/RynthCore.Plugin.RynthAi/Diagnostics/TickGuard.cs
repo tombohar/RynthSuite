@@ -15,6 +15,7 @@ internal enum TickStep
     EngineCommands,
     PropertyDump,
     PackSetup,
+    FirstRun,
     SettingsPush,
     WorldCache,
     DifficultyTier,
@@ -32,6 +33,7 @@ internal enum TickStep
     ItemTool,
     TimedCommands,
     CommandButtons,
+    Editors,
     Jumper,
     Dashboard,
     // In world.
@@ -113,6 +115,7 @@ internal sealed class TickGuard
         Add(TickStep.EngineCommands,    "engine commands",          LogCat.Commands);
         Add(TickStep.PropertyDump,      "property dump",            LogCat.Commands);
         Add(TickStep.PackSetup,         "pack setup",               LogCat.Inventory);
+        Add(TickStep.FirstRun,          "first-run setup",          LogCat.UI);
         Add(TickStep.SettingsPush,      "settings to the engine",   LogCat.UI);
         Add(TickStep.WorldCache,        "world object cache",       LogCat.WorldCache, essential: true);
         Add(TickStep.DifficultyTier,    "difficulty tier",          LogCat.Combat);

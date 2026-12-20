@@ -231,6 +231,7 @@ internal static class ActionPacer
             _staleDrops = _latchExpiries = _burstHolds = _emergencyThroughLatch = 0;
             _healWaitAt = 0;
             _ourModeChangeMs = 0; _ourModeTarget = 0; _magicBusyAnswers = 0;
+            _busyRunSince = 0; _busyRunAnswers = 0;
             _lastOurModeReqMs = 0; _lastOurModeReq = 0; _lastOurItemUseMs = 0;
         }
     }
@@ -274,7 +275,7 @@ internal static class ActionPacer
     public static void Forget(string why)
     {
         // A death, portal or logout also ends a refusal streak: a refusal before it must not make one after it look like a long streak.
-        lock (Gate) { _cur = null; ClearBusyLocked(); _refuseSince = 0; _refuseLast = 0; _refuseCount = 0; EndMagicBusyEpisodeLocked(); _forgets++; _lastForgetWhy = why; }
+        lock (Gate) { _cur = null; ClearBusyLocked(); _refuseSince = 0; _refuseLast = 0; _refuseCount = 0; EndMagicBusyEpisodeLocked(); EndTooBusyRunLocked(); _forgets++; _lastForgetWhy = why; }
     }
 
     private static int _forgets;
@@ -1065,9 +1066,13 @@ internal static class ActionPacer
                     // A 'too busy' soon after our own change into Magic (R-20261208-193115-1a80).
                     if (_ourModeTarget == MagicMode && _ourModeChangeMs != 0 && now - _ourModeChangeMs <= MagicBusyWindowMs)
                         _magicBusyAnswers++;
+                    // The unbroken run (R-20261217-183359-1a9e): the latch's give-up doesn't end it.
+                    if (_busyRunSince == 0) _busyRunSince = now;
+                    _busyRunAnswers++;
                 }
                 return;
             }
+            EndTooBusyRunLocked();
             if (_busySince != 0 || _hung != null || _stage != BreakStage.None)
                 line = $"[Pace] the server answered again (UseDone 0x{err:X}): casting resumes" +
                        (_hung != null ? $" ({Describe(_hung.Kind, _hung.Label)} ended {now - _hung.SentMs} ms after its send)" : "");
@@ -1695,7 +1700,11 @@ internal static class ActionPacer
     /// asked for is a change that isn't ours (the player's own toggle): the episode ends.</summary>
     public static void NoteClientMode(int mode)
     {
-        lock (Gate) { if (_ourModeChangeMs != 0 && mode != _ourModeTarget) EndMagicBusyEpisodeLocked(); }
+        lock (Gate)
+        {
+            if (_ourModeChangeMs != 0 && mode != _ourModeTarget) EndMagicBusyEpisodeLocked();
+            EndTooBusyRunLocked();   // a stance change resets the server's stance: a new run starts from here
+        }
     }
 
     // -- Whose stance change it was (the manual stance hold, 2026-12-09) -----------------
@@ -1732,6 +1741,33 @@ internal static class ActionPacer
     public static void EndMagicBusyEpisode() { lock (Gate) EndMagicBusyEpisodeLocked(); }
 
     private static void EndMagicBusyEpisodeLocked() { _ourModeChangeMs = 0; _ourModeTarget = 0; _magicBusyAnswers = 0; }
+
+    // -- An unbroken run of 'too busy' answers ----------------------------------------------
+    // R-20261217-183359-1a9e: the character stood in its peace pose with the spell bar out and every
+    // cast was answered 'too busy' for over half an hour. ACE does that while its CombatMode is Magic
+    // but the body's stance isn't (Player_Magic: "CombatMode ... CurrentMotionState"), and only a stance
+    // change mends it. The run above needs our own change into Magic within 5 s, so a stance that was
+    // already wedged never started it. This counts every 'too busy' answer to us (not the player's own
+    // clicks) from the first until any other answer, a stance change or a Forget; the latch's 15 s
+    // give-up doesn't end it.
+    private static long _busyRunSince;   // NowMs of the run's first 'too busy' (0 = no run)
+    private static int _busyRunAnswers;
+
+    /// <summary>The 'too busy' answers in the current unbroken run (0 = none);
+    /// <paramref name="runMs"/> is how long since its first.</summary>
+    public static int TooBusyRun(out long runMs)
+    {
+        lock (Gate)
+        {
+            runMs = _busyRunSince == 0 ? 0 : NowMs() - _busyRunSince;
+            return _busyRunAnswers;
+        }
+    }
+
+    /// <summary>The run is over (a recovery ran, or it no longer applies).</summary>
+    public static void EndTooBusyRun() { lock (Gate) EndTooBusyRunLocked(); }
+
+    private static void EndTooBusyRunLocked() { _busyRunSince = 0; _busyRunAnswers = 0; }
 
     // -- The engine turning a mode change away -----------------------------------------------
     // ChangeCombatMode returns false when the engine refused: it turns non-teardown actions away for

@@ -858,6 +858,7 @@ public sealed partial class RynthAiPlugin
     private void TickCorpseOpening()
     {
         _lootSkipWhy = string.Empty;
+        NotePetsOnLandscape();    // whose pet is whose, while they are out (RynthAiPlugin.PetKills.cs)
         DrainLootRightsLines();   // before the use check reads the answers (RynthAiPlugin.LootRights.cs)
         TickCorpseOpeningCore();
         WatchLootStall();
@@ -1618,7 +1619,8 @@ public sealed partial class RynthAiPlugin
         // Corpse LongDesc is only available after the object is identified.
         // Request ID so the killer name is populated for the next check.
         TryRequestCorpseId(corpse, longDesc);
-        string killerName = ExtractCorpseKillerName(longDesc) ?? string.Empty;
+        // A pet's kill is its owner's (RynthAiPlugin.PetKills.cs).
+        string killerName = KillerForLootRights(ExtractCorpseKillerName(longDesc) ?? string.Empty);
         string myName = GetPlayerNameForLootOwnership();
         bool inFellowship = InFellowshipOverride?.Invoke() ?? _fellowshipTracker?.IsInFellowship == true;
         bool killerIsFellow = !string.IsNullOrWhiteSpace(killerName) && _fellowshipTracker?.IsMember(killerName) == true;

@@ -13,7 +13,8 @@ public sealed partial class RynthNavPlugin
     private const long PortalBackoffMs = 2500;     // back away this long, then run in again
     private const int PortalMaxTries = 5;          // about a minute in all
     private const double PortalSnapUnits = 25.0;   // a live portal this close to the planned spot is it
-    private const double PortalUseUnits = 8.0;     // within this of the live portal, use it (the game walks you in)
+    private const double PortalUseUnits = 12.0;    // within this of the live portal, use it while still running in
+    private const long PortalUseEveryMs = 2500;
 
     private long _portalTryStartMs, _portalBackoffUntilMs, _nextPortalSnapMs;
     private int _portalTries;
@@ -112,18 +113,22 @@ public sealed partial class RynthNavPlugin
             return false;
         }
 
-        // Close enough: use it, like a click - the game walks you the last few yards and in. Simpler
-        // and surer than running into it (housing neighbourhood portals only fire when used, 10-01
-        // 20:42). Within PortalUseUnits with the live portal seen: stand still and use it every 3 s.
-        if (_portalLiveId != 0 && Host.HasUseObject && d <= PortalUseUnits)
+        // Close enough: use it, like a click, and keep running in. Standing still 8 u short left
+        // characters there when the server didn't walk the last yards. On it (PortalContactUnits), stand
+        // and keep using it: housing neighbourhood portals only fire when used (10-01 20:42). Not so
+        // soon after a teleport that the server would refuse it (a refused portal stays refused until you
+        // step out). Without a live portal seen (or no Use), run right into it as before.
+        bool canUse = _portalLiveId != 0 && Host.HasUseObject;
+        bool tooSoon = LastTeleportMs > 0 && now - LastTeleportMs < PortalCooldownMs;
+        if (canUse && !tooSoon && d <= PortalUseUnits && now - _portalLastUseMs >= PortalUseEveryMs)
+        {
+            _portalLastUseMs = now;
+            Host.UseFor(_portalLiveId, "Goto", $"take the portal '{PortalStepName()}' on the route", UseKind.Asked);
+            Host.Log($"[RynthNav] portal: using '{PortalStepName()}' from {d:F1}u (0x{_portalLiveId:X8})");
+        }
+        if (canUse && d <= PortalContactUnits)
         {
             AutoRun.Run(false);
-            if (now - _portalLastUseMs > 3000)
-            {
-                _portalLastUseMs = now;
-                Host.UseFor(_portalLiveId, "Goto", $"take the portal '{PortalStepName()}' on the route", UseKind.Asked);
-                Host.Log($"[RynthNav] portal: using '{PortalStepName()}' from {d:F1}u (0x{_portalLiveId:X8})");
-            }
             lock (_gate) _status = $"taking portal '{Trunc(PortalStepName())}'";
             return false;
         }

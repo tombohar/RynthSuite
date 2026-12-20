@@ -189,6 +189,8 @@ public partial class MainWindow : Window
         "  T           build a patrol route (dungeons)\n" +
         "  W / C       add a pause / a chat command after the selected point\n" +
         "  M O K G L   navmesh, objects, places, grid, labels\n" +
+        "              (places include the green \"Arrive\" rings: where\n" +
+        "              portals drop you into the dungeon)\n" +
         "  Ctrl+Z / Ctrl+Y undo / redo   Ctrl+S save   Ctrl+O open   Ctrl+N new\n\n" +
         "Drawing\n" +
         "  New points stand on the floor under the cursor: the selected dungeon\n" +

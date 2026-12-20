@@ -2410,6 +2410,7 @@ public sealed partial class RynthAiPlugin
             ring  == 0               ? "monsters exist but ALL out of engage range (nav not closing distance?)." :
             poss == 0 && losBlk > 0  ? "monsters in range but LOS-blocked (behind walls)." :
             poss == 0                ? "monsters in range but all filtered (blacklist / not-attackable)." :
+            s.LastCombatSkipReason == "no-ammo" ? "out of ammo: nothing the launcher in hand can fire is worn." :
             s.ActiveTargetId == 0    ? "candidates exist but none acquired yet (should engage next tick)." :
                                        "engaged — should be attacking; if not, check busy / cast cadence.";
         ChatLine($"[RynthAi] likely: {why}");
@@ -3342,6 +3343,47 @@ public sealed partial class RynthAiPlugin
         return false;
     }
 
+    /// <summary>
+    /// actiontrygiveprofile[] (2026-12-12): one call starts a run that hands the target every stack the
+    /// profile keeps, through the give queue, as UtilityBelt's ItemGiver does (it used to give one stack per
+    /// call, so a meta that fires the action once handed in one stack and stopped). <paramref name="key"/>
+    /// names the profile and target. Returns 1 while a run for that key is going, so a meta that calls the
+    /// action every pulse keeps waiting; 0 when the queue is busy with another give, or nothing is left to
+    /// give. Stacks a run for this key skipped or got handed back are left out of the next run, so a meta
+    /// that loops until 0 ends instead of offering a refused item for ever.
+    /// </summary>
+    internal int StartMetaProfileGive(string key, uint targetId, Func<IReadOnlyList<uint>?> matches)
+    {
+        if (_objectCache == null) return 0;
+        if (GiveQueueBusy)
+            return _metaGiveRunning && string.Equals(_metaGiveKey, key, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+
+        if (!string.Equals(_metaGiveKey, key, StringComparison.OrdinalIgnoreCase))
+        {
+            _metaGiveKey = key;
+            _metaGiveNotTaken.Clear();
+        }
+        var ids = matches();
+        if (ids == null) return 0;
+        int queued = 0;
+        foreach (uint id in ids)
+        {
+            if (_metaGiveNotTaken.Contains(id)) continue;
+            var item = _objectCache[unchecked((int)id)];
+            if (item == null || IsGiveProfileExempt(item)) continue;
+            EnqueueGive(id, targetId, 0);   // 0 = the whole stack
+            queued++;
+        }
+        if (queued == 0) return 0;
+        _metaGiveRunning = true;
+        string? who = _objectCache[unchecked((int)targetId)]?.Name;
+        Host.Log($"[RynthAi] actiontrygiveprofile: queued {queued} stack(s) for {(string.IsNullOrEmpty(who) ? $"0x{targetId:X8}" : who)} ({key})");
+        return 1;
+    }
+
+    /// <summary>A give is in flight, waiting on a re-send, or queued.</summary>
+    private bool GiveQueueBusy => _giveInFlightId != 0 || _giveRedo.HasValue || _pendingGives.Count > 0;
+
     private void HandleGiveProfileCommand(string[] parts, bool partialPlayer)
     {
         if (_objectCache == null) { ReplyFail("[RynthAi] Object cache not ready."); return; }
@@ -3908,8 +3950,9 @@ public sealed partial class RynthAiPlugin
         if (explore is { BlockedEdges.Count: > 0 }) graph = DungeonPathfinder.WithoutOpenings(graph, explore.BlockedEdges, w.StartCell);
         if (explore == null)
         {
-            if (_dunPatrolStuckLb != w.Landblock) { _dunPatrolStuckEdges.Clear(); _dunPatrolStuckSpots.Clear(); _dunPatrolStuckOpenings = 0; _dunPatrolStuckLb = w.Landblock; }
+            if (_dunPatrolStuckLb != w.Landblock) { _dunPatrolStuckEdges.Clear(); _dunPatrolStuckSpots.Clear(); _dunPatrolShutDoors.Clear(); _dunPatrolStuckOpenings = 0; _dunPatrolStuckLb = w.Landblock; }
             if (_dunPatrolStuckEdges.Count > 0) graph = DungeonPathfinder.WithoutOpenings(graph, _dunPatrolStuckEdges, w.StartCell);
+            foreach (var shut in _dunPatrolShutDoors.Values) graph = DungeonPathfinder.WithoutOpenings(graph, shut, w.StartCell);
         }
         // The explore's shut doors (a lever opens them): their openings are closed for its walk and the start.
         if (explore is { DoorEdges.Count: > 0 }) graph = DungeonPathfinder.WithoutOpenings(graph, explore.DoorEdges, w.StartCell);
@@ -4022,7 +4065,7 @@ public sealed partial class RynthAiPlugin
         if (route.Points.Count == 0 && explore == null)
         {
             refusal = DunBuildRefusal.EmptyRoute;
-            error = "[RynthAi] DunNav-Patrol: no walkable route from here — you're standing in or surrounded by a hazard. Move to safe ground and retry.";
+            error = "[RynthAi] DunNav-Patrol: there's nowhere to walk to from here (a drop, a lever, or a hazard all round). Move on and press Patrol again.";
             return null;
         }
 
@@ -4094,6 +4137,7 @@ public sealed partial class RynthAiPlugin
         // hazard is sighted in this same landblock.
         _dunPatrolActive        = true;
         _dunPatrolRoute         = route;
+        route.PatrolWalk        = true;
         _dunPatrolLandblock     = b.World.Landblock;
         _dunPatrolFollowTriedLb = uint.MaxValue;
         _dunPatrolHazardVersion = _objectCache?.HazardVersion ?? 0;
@@ -4182,6 +4226,9 @@ public sealed partial class RynthAiPlugin
         // The character went into another dungeon while patrolling: the patrol follows (not after a death).
         if (TickPatrolFollow(settings)) return;
         if (_objectCache == null) return;
+
+        // A door it couldn't open: round it; one of those opened since: through it again (RynthAiPlugin.PatrolDoors.cs).
+        if (TickPatrolDoors()) return;
 
         // Stuck for good where the map says the way is open (every detour used up): close that opening and lay
         // the patrol round it (RynthAiPlugin.DunExplore.cs, TryFindStuckOpening; the explore does the same).

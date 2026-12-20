@@ -198,7 +198,7 @@ internal sealed class InventoryIndex
         }
         else where = it.Path.Length > 0 ? it.PathText : "Main pack";
 
-        string name = it.Name.ToLowerInvariant();
+        string name = DisplayName(it).ToLowerInvariant();
         string wide = name;
         string material = ItemNames.Material(it.Material), set = ItemNames.Set(it.SetId);
         if (material.Length > 0) wide += "\n" + material.ToLowerInvariant();
@@ -206,6 +206,18 @@ internal sealed class InventoryIndex
         foreach (string sn in it.SpellNames) wide += "\n" + sn.ToLowerInvariant();
 
         return new InventoryRow { Owner = c, Item = it, Storage = st, Where = where, SearchName = name, SearchWide = wide, SeenUtc = seen };
+    }
+
+    /// <summary>
+    /// The name shown, searched, sorted and totalled. Salvage bags can all be called "Salvage", so a
+    /// bag whose name doesn't say its material gets it appended: Steel and Iron are different things.
+    /// </summary>
+    public static string DisplayName(ItemRecord it)
+    {
+        if (it.Category != ItemCategory.Salvage || it.Material <= 0) return it.Name;
+        string material = ItemNames.Material(it.Material);
+        if (material.Length == 0 || it.Name.Contains(material, StringComparison.OrdinalIgnoreCase)) return it.Name;
+        return it.Name + " (" + material + ")";
     }
 
     /// <summary>Search terms: whitespace separated, each must appear; "quoted text" is one term.</summary>
@@ -296,13 +308,14 @@ internal sealed class InventoryIndex
             return o != 0 ? o : a.Item.Id.CompareTo(b.Item.Id);
         });
 
-        // Totals per name.
+        // Totals per shown name (salvage: per material).
         var byName = new Dictionary<string, InventoryTotal>(StringComparer.OrdinalIgnoreCase);
         var chars = new HashSet<string>();
         foreach (InventoryRow r in result.Rows)
         {
-            if (!byName.TryGetValue(r.Item.Name, out InventoryTotal? t))
-                byName[r.Item.Name] = t = new InventoryTotal { Name = r.Item.Name };
+            string shown = DisplayName(r.Item);
+            if (!byName.TryGetValue(shown, out InventoryTotal? t))
+                byName[shown] = t = new InventoryTotal { Name = shown };
             t.Count += Math.Max(1, r.Item.Stack);
             t.Rows++;
             t.Holders.Add(r);
@@ -323,7 +336,7 @@ internal sealed class InventoryIndex
         return result;
     }
 
-    private static int ByName(InventoryRow a, InventoryRow b) => string.Compare(a.Item.Name, b.Item.Name, StringComparison.OrdinalIgnoreCase);
+    private static int ByName(InventoryRow a, InventoryRow b) => string.Compare(DisplayName(a.Item), DisplayName(b.Item), StringComparison.OrdinalIgnoreCase);
     private static int Chain(int first, int then) => first != 0 ? first : then;
 
     /// <summary>"Pyreal: 12,345 across 4 characters" (", 2 servers" when more than one).</summary>

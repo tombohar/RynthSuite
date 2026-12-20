@@ -124,6 +124,11 @@ namespace RynthOracle.Tests
             WaitFor(() => ai401.TakeResult());
             Check(ai401.Answer == "" && ai401.Error.Contains("401") && ai401.Error.Contains("Invalid key"), "a provider error shows: " + ai401.Error);
             Check(AskAiClient.ParseReply(HttpStatusCode.BadGateway, "<html>").Text.Contains("502"), "a reply that isn't JSON");
+            var parts = AskAiClient.ParseReply(HttpStatusCode.OK,
+                "{\"choices\":[{\"message\":{\"content\":[{\"type\":\"thinking\",\"text\":\"hm\"},{\"type\":\"text\",\"text\":\"Loot the \"},{\"type\":\"image_url\"},{\"type\":\"text\",\"text\":\"fang [1].\"}]}}]}");
+            Check(parts.Ok && parts.Text == "Loot the fang [1].", "an answer sent as a list of parts is read: " + parts.Text);
+            var noText = AskAiClient.ParseReply(HttpStatusCode.OK, "{\"choices\":[{\"message\":{\"content\":[]}}]}");
+            Check(!noText.Ok && noText.Text.Contains("empty answer"), "a list with no text is an empty answer: " + noText.Text);
             var hang = new FakeHandler { Hang = true };
             var slow = new AskAiSession(() => new HttpMessageInvoker(hang, false), TimeSpan.FromMilliseconds(150));
             slow.Start(cfg, "q", hits);

@@ -19,7 +19,9 @@ namespace RynthCore.Plugin.RynthAi;
 /// The recovery: after our change into Magic the client read Magic, but the server answered every
 /// cast 'too busy' while the character kept its peace pose; a change to Peace and back cleared it.
 /// <see cref="TickMagicBusyRecovery"/> does that once when two 'too busy' answers come within
-/// ActionPacer.MagicBusyWindowMs of our change into Magic and nothing of ours is in flight.
+/// ActionPacer.MagicBusyWindowMs of our change into Magic and nothing of ours is in flight; and
+/// (R-20261217-183359-1a9e) when Magic has answered nothing but 'too busy' for
+/// <see cref="MagicBusyRunMs"/>, however the stance got that way, at most once a minute.
 /// </summary>
 public partial class CombatManager
 {
@@ -108,6 +110,12 @@ public partial class CombatManager
     /// <summary>Two 'too busy' answers after our change into Magic start the recovery.</summary>
     internal const int MagicBusyAnswersToRecover = 2;
 
+    /// <summary>A run of 'too busy' answers this long, with at least <see cref="MagicBusyRunAnswers"/>
+    /// of them and nothing else answered, starts it too (R-20261217-183359-1a9e): no real gesture
+    /// keeps the server busy for 20 s.</summary>
+    internal const double MagicBusyRunMs = 20_000;
+    internal const int MagicBusyRunAnswers = 5;
+
     private DateTime _magicBusyPeaceSentAt = DateTime.MinValue;   // the recovery's Peace went out (MinValue = not under way)
     private DateTime _magicBusyLastRecovery = DateTime.MinValue;
     private bool _magicBusyWaitLogged;
@@ -166,10 +174,15 @@ public partial class CombatManager
 
         if (mode != CombatMode.Magic || !_settings.IsMacroRunning) { _magicBusyWaitLogged = false; return false; }
         int answers = ActionPacer.MagicBusyAnswersAfterOurChange(out long changeAgeMs);
-        if (answers < MagicBusyAnswersToRecover) { _magicBusyWaitLogged = false; return false; }
+        int runAnswers = ActionPacer.TooBusyRun(out long runMs);
+        bool longRun = runAnswers >= MagicBusyRunAnswers && runMs >= MagicBusyRunMs;
+        if (answers < MagicBusyAnswersToRecover && !longRun) { _magicBusyWaitLogged = false; return false; }
 
-        if (_magicBusyLastRecovery != DateTime.MinValue
-            && (now - _magicBusyLastRecovery).TotalMilliseconds < MagicBusyRecoverCooldownMs)
+        bool cooling = _magicBusyLastRecovery != DateTime.MinValue
+                       && (now - _magicBusyLastRecovery).TotalMilliseconds < MagicBusyRecoverCooldownMs;
+        if (cooling && answers < MagicBusyAnswersToRecover)
+            return false;   // the long run waits out the cooldown quietly, then goes again
+        if (cooling)
         {
             ActionPacer.EndMagicBusyEpisode();
             _host.Log($"[EquipDiag] Magic 'too busy' after our change into Magic again ({answers} answers), but the last Peace-and-back was " +
@@ -179,12 +192,15 @@ public partial class CombatManager
 
         // Nothing of ours that the change would cancel on the server, and no swap of the hands.
         string inFlight = OursInFlightNow(withBusyCount: true);
+        string what = answers >= MagicBusyAnswersToRecover
+            ? $"{answers}x after our change into Magic"
+            : $"{runAnswers}x in a row over {runMs / 1000} s";
         if (inFlight.Length > 0)
         {
             if (!_magicBusyWaitLogged)
             {
                 _magicBusyWaitLogged = true;
-                _host.Log($"[EquipDiag] Magic 'too busy' {answers}x after our change into Magic: the Peace-and-back waits for {inFlight}.");
+                _host.Log($"[EquipDiag] Magic 'too busy' {what}: the Peace-and-back waits for {inFlight}.");
             }
             // Past the window the episode would still count; end it when the change is long gone.
             if (changeAgeMs > ActionPacer.MagicBusyWindowMs * 3) ActionPacer.EndMagicBusyEpisode();
@@ -192,14 +208,18 @@ public partial class CombatManager
         }
 
         if (!_host.ChangeCombatModeFor(CombatMode.NonCombat, "Combat",
-                $"recovery: Magic answered 'too busy' {answers}x after our change into it (R-20261208-193115-1a80)"))
+                $"recovery: Magic answered 'too busy' {what} (R-20261208-193115-1a80, R-20261217-183359-1a9e)"))
             return false;   // held or refused: asked again next tick
         _magicBusyPeaceSentAt = now;
         _magicBusyLastRecovery = now;
         _magicBusyWaitLogged = false;
         ActionPacer.EndMagicBusyEpisode();
-        _host.Log($"[EquipDiag] Magic 'too busy' recovery: {answers} 'too busy' answers within {changeAgeMs} ms of our change into Magic " +
-                  "and nothing of ours in flight: Peace, then Magic again (R-20261208-193115-1a80).");
+        ActionPacer.EndTooBusyRun();
+        _host.Log(answers >= MagicBusyAnswersToRecover
+            ? $"[EquipDiag] Magic 'too busy' recovery: {answers} 'too busy' answers within {changeAgeMs} ms of our change into Magic " +
+              "and nothing of ours in flight: Peace, then Magic again (R-20261208-193115-1a80)."
+            : $"[EquipDiag] Magic 'too busy' recovery: nothing but 'too busy' for {runMs / 1000} s ({runAnswers} answers), the stance is wedged " +
+              "and nothing of ours is in flight: Peace, then Magic again (R-20261217-183359-1a9e).");
         return true;
     }
 }

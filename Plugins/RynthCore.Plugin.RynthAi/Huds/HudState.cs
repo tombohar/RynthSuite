@@ -34,6 +34,8 @@ public sealed class HudState
     /// <summary>Sections laid out side by side in columns (the V/H button) instead of stacked.</summary>
     public bool MiniRemoteHorizontal;
     public bool MiniShowStats = true;
+    /// <summary>Show the time to the next level at the session's XP per hour (Mini Remote Options). Off by default.</summary>
+    public bool MiniShowLevelEta;
     /// <summary>Attack target row: name, health bar, distance.</summary>
     public bool MiniShowTarget = true;
     /// <summary>Pet row: the summon that is out (health, time left), else the next combat essence.</summary>

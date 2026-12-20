@@ -74,6 +74,7 @@
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\Raycasting\ScatterSystem.cs" Link="Linked\Patrol\ScatterSystem.cs" />
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\DungeonPathfinder*.cs" Link="Linked\Patrol\%(Filename).cs" />
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\DungeonGeometry.cs" Link="Linked\Patrol\DungeonGeometry.cs" />
+    <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\DungeonFloorMap.cs" Link="Linked\Patrol\DungeonFloorMap.cs" />
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\DungeonPatrolOptions.cs" Link="Linked\Patrol\DungeonPatrolOptions.cs" />
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\DungeonHazardSurfaces.cs" Link="Linked\Patrol\DungeonHazardSurfaces.cs" />
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\DungeonHazardStore.cs" Link="Linked\Patrol\DungeonHazardStore.cs" />

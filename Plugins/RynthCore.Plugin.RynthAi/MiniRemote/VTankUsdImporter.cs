@@ -198,7 +198,7 @@ internal sealed class VTankUsdImporter
     private static string ConsumableType(string name)
     {
         string n = name.ToLowerInvariant();
-        if (n.Contains("essence")) return "Pet";
+        if (n.Contains("essence") || n.Contains("essense")) return "Pet";
         if (n.Contains("kit")) return "HealthKit";
         if (n.Contains("mana stone") || n.Contains("mana charge")) return "ManaStone";
         if (n.Contains("stamina")) return "Stamina";

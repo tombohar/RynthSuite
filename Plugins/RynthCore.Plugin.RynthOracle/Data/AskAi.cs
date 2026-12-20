@@ -149,9 +149,9 @@ internal static class AskAiClient
             JsonElement r = doc.RootElement;
             if (r.ValueKind == JsonValueKind.Object && r.TryGetProperty("choices", out JsonElement ch) && ch.ValueKind == JsonValueKind.Array
                 && ch.GetArrayLength() > 0 && ch[0].TryGetProperty("message", out JsonElement m)
-                && m.TryGetProperty("content", out JsonElement c) && c.ValueKind == JsonValueKind.String)
+                && m.TryGetProperty("content", out JsonElement c) && c.ValueKind is JsonValueKind.String or JsonValueKind.Array)
             {
-                string text = (c.GetString() ?? "").Trim();
+                string text = ContentText(c).Trim();
                 return text.Length > 0 ? (true, text) : (false, "The provider sent an empty answer.");
             }
             if (r.ValueKind == JsonValueKind.Object && r.TryGetProperty("error", out JsonElement e))
@@ -166,6 +166,25 @@ internal static class AskAiClient
     }
 
     private static string Cut(string s) => s.Length <= 300 ? s : s.Substring(0, 297) + "...";
+
+    // message.content: a string, or a list of parts ([{"type": "text", "text": "..."}, ...]) as some providers
+    // send it. The text parts are joined as they are; a part with no text (a picture) adds nothing, and a
+    // "thinking" or "reasoning" part is not the answer.
+    private static string ContentText(JsonElement c)
+    {
+        if (c.ValueKind == JsonValueKind.String) return c.GetString() ?? "";
+        var sb = new StringBuilder();
+        foreach (JsonElement part in c.EnumerateArray())
+        {
+            if (part.ValueKind == JsonValueKind.String) sb.Append(part.GetString());
+            if (part.ValueKind != JsonValueKind.Object) continue;
+            if (part.TryGetProperty("type", out JsonElement type) && type.ValueKind == JsonValueKind.String
+                && type.GetString() is "thinking" or "reasoning") continue;
+            if (part.TryGetProperty("text", out JsonElement t) && t.ValueKind == JsonValueKind.String) sb.Append(t.GetString());
+            else if (part.TryGetProperty("content", out JsonElement inner) && inner.ValueKind == JsonValueKind.String) sb.Append(inner.GetString());
+        }
+        return sb.ToString();
+    }
 }
 
 /// <summary>What one AI question needs from the settings, taken on the pump thread.</summary>

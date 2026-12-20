@@ -8,7 +8,7 @@ namespace RynthCore.Plugin.RynthAi;
 /// over whichever list buffing uses (the built-in list or the chosen buff profile):
 ///   - each extra spell joins the end of the list as its buffing key ("Strength Self"), resolved to
 ///     the best level of its family the character knows, like a buff profile's spells; one whose
-///     family is already in the list, or a heal or dispel, is left out;
+///     family is already in the list, or a heal, dispel or debuff, is left out;
 ///   - a buff whose spell family is blacklisted leaves the list (never cast, never waited on), and
 ///     FindBestSpellId refuses a blacklisted family too (a fellowship version, a profile fallback).
 /// Both lists are the settings' (LegacyUiSettings.ExtraBuffSpellIds / BlacklistedBuffFamilies),
@@ -53,7 +53,7 @@ public partial class BuffManager
         {
             SpellCatalogEntry? c = SpellCatalog.Get(id);
             if (c == null) { left.Add($"spell {id} (not in the spell catalog)"); continue; }
-            if (!IsLastingBuff(id)) { left.Add($"{c.Name} (a heal or dispel, not a buff)"); continue; }
+            if (!IsLastingBuff(id)) { left.Add($"{c.Name} (a heal, dispel or debuff, not a buff)"); continue; }
             BuffProfileEntry e = BuffProfileStore.EntryFor(c);
             if (e.Key.Length == 0 || _extraByKey.ContainsKey(e.Key)) continue;
             _extraByKey[e.Key] = e;

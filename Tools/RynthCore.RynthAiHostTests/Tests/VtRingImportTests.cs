@@ -22,6 +22,7 @@ internal static class VtRingImportTests
     {
         r.Add("vtank ring import: the options read, converted (landblock units x240) and held to the settings' range", ReadAndConvert);
         r.Add("vtank ring import (Hub): preview lists them, the import sets them and says so; none in the profile = left alone", HubImport);
+        r.Add("vtank import (profile importer): only the logged-in character's .usd are read; no name or no match reads them all", OnlyOwnCharacter);
         r.Add("vtank ring import (profile importer): set when the profiles agree, left alone when they differ or have none", ProfileImporter);
     }
 
@@ -141,5 +142,58 @@ internal static class VtRingImportTests
         VirindiTankProfileImporter.ApplyRingSettings(s3, r3);
         Check.Eq((s3.MinRingTargets, s3.RingRange), (3, 7), "none in the profiles: left alone");
         Check.False(r3.LogLines.Any(l => l.StartsWith("Ring settings")), "nothing to say");
+    }
+
+    // The importer reads the logged-in character's VirindiTank profile only (--Name_Server.usd): another
+    // character's monsters and ring options must not reach these settings. No name (or none matching) reads all.
+    private static void OnlyOwnCharacter()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "rynth-vtimport-" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(tmp, "VirindiTank");
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.Copy(Fixture("vtank-rings.usd"), Path.Combine(root, "--Alpha One_Srv.usd"));        // rings 2 / 4
+            File.Copy(Fixture("vtank-rings-clamp.usd"), Path.Combine(root, "--Beta Two_Srv.usd"));   // rings 20 / 50
+            string loot = Path.Combine(tmp, "loot");
+            var roots = new[] { root };
+
+            var own = new LegacyUiSettings { MinRingTargets = 4, RingRange = 5 };
+            var rOwn = VirindiTankProfileImporter.Import(loot, own, true, "Alpha One", roots);
+            Check.Eq((own.MinRingTargets, own.RingRange), (2, 4), "the character's own profile alone: its ring options, though the other profile disagrees");
+            Check.True(rOwn.LogLines.Any(l => l.Contains("--Alpha One_Srv.usd")), "its file was read");
+            Check.False(rOwn.LogLines.Any(l => l.Contains("--Beta Two_Srv.usd")), "the other character's file was not");
+            Check.True(rOwn.LogLines.Any(l => l.Contains("skipped 1 of other characters")), "and the log says one was skipped");
+
+            var other = new LegacyUiSettings { MinRingTargets = 4, RingRange = 5 };
+            VirindiTankProfileImporter.Import(loot, other, true, "beta two", roots);
+            Check.Eq((other.MinRingTargets, other.RingRange), (20, 50), "the name is not case-sensitive");
+
+            // The name can't be told: every profile is read, as before (and these two disagree, so rings stay).
+            foreach (string? none in new string?[] { null, "", "   " })
+            {
+                var s = new LegacyUiSettings { MinRingTargets = 4, RingRange = 5 };
+                var res = VirindiTankProfileImporter.Import(loot, s, true, none, roots);
+                Check.Eq((s.MinRingTargets, s.RingRange), (4, 5), "no character name: both profiles read, they differ, rings left alone");
+                Check.True(res.LogLines.Any(l => l.Contains("--Alpha One_Srv.usd")) && res.LogLines.Any(l => l.Contains("--Beta Two_Srv.usd")),
+                    "no character name: every profile read");
+            }
+
+            // A name with no profile of its own: the old behaviour too, with a line saying so.
+            var s4 = new LegacyUiSettings { MinRingTargets = 4, RingRange = 5 };
+            var r4 = VirindiTankProfileImporter.Import(loot, s4, true, "Gamma Three", roots);
+            Check.True(r4.LogLines.Any(l => l.Contains("no .usd is this character's") && l.Contains("reading all 2")), "no match: reads all and says so");
+            Check.Eq((s4.MinRingTargets, s4.RingRange), (4, 5), "no match: both profiles read, they differ, rings left alone");
+
+            // The file-name rule: --Name_Server (and _Extra), also Name_Server and a bare Name; never a longer name.
+            Check.True(VirindiTankProfileImporter.UsdFileIsCharacters(@"C:\v\--Alpha One_Srv.usd", "Alpha One"), "--Name_Server");
+            Check.True(VirindiTankProfileImporter.UsdFileIsCharacters(@"C:\v\--Alpha One_Srv_Extra.usd", "Alpha One"), "--Name_Server_Extra");
+            Check.True(VirindiTankProfileImporter.UsdFileIsCharacters(@"C:\v\Alpha One.usd", "alpha one"), "a bare name");
+            Check.False(VirindiTankProfileImporter.UsdFileIsCharacters(@"C:\v\--Alpha One Jr_Srv.usd", "Alpha One"), "a longer name is another character");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
     }
 }

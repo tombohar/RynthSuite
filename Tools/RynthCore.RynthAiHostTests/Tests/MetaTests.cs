@@ -839,7 +839,15 @@ internal static class MetaTests
         Check.False(rig.Holds(C.BurdenPercentage_GE, "151"), "not 151%");
         Check.False(rig.Holds(C.BurdenPercentage_GE, "heavy"), "non-numeric");
         FakeHost.Ints[(Player, 96)] = 0;
-        Check.False(rig.Holds(C.BurdenPercentage_GE, "0"), "capacity 0");
+        Check.False(rig.Holds(C.BurdenPercentage_GE, "0"), "capacity 0, no Strength");
+        // No property 96 (the usual client, R-20261217-040940-ddcb): capacity from Strength and augs.
+        FakeHost.Ints.Remove((Player, 96));
+        FakeHost.Attributes[(Player, 1u, 0)] = 10;                 // 1,500 capacity
+        Check.True(rig.Holds(C.BurdenPercentage_GE, "100"), "no property 96: 1,500 of Strength 10 x 150 = 100%");
+        Check.False(rig.Holds(C.BurdenPercentage_GE, "101"), "no property 96: not 101%");
+        FakeHost.Ints[(Player, 230)] = 1;                       // + 300 capacity
+        Check.True(rig.Holds(C.BurdenPercentage_GE, "83"), "one carry aug: 1,500 of 1,800 = 83%");
+        Check.False(rig.Holds(C.BurdenPercentage_GE, "84"), "one carry aug: not 84%");
         Check.False(new Rig(FakeHost.Create()).Holds(C.BurdenPercentage_GE, "0"), "no player id");
     }
 

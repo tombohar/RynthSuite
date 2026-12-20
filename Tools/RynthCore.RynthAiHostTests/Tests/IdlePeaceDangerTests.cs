@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -34,6 +34,7 @@ internal static class IdlePeaceDangerTests
         r.Add("magic too busy (R-20261208-193115-1a80): no Peace-and-back while a loot move, the busy count or a paced action of ours is open", MagicBusyRecoveryWaitsForOurs);
         r.Add("magic too busy (R-20261208-193115-1a80): no recovery when the change into Magic wasn't ours, or the player toggled since", MagicBusyRecoveryNotForOthers);
         r.Add("magic too busy (R-20261208-193115-1a80): one answer, or answers after the 5 s window, start nothing", MagicBusyRecoveryNeedsTwoInWindow);
+        r.Add("magic too busy (R-20261217-183359-1a9e): a stance already wedged (no change of ours) -> nothing but 'too busy' for 20 s brings Peace-and-back, once a minute", MagicBusyRecoveryOnLongRun);
     }
 
     // ── Combat's idle swap to peace ─────────────────────────────────────────────────────────
@@ -338,4 +339,60 @@ internal static class IdlePeaceDangerTests
         Check.False(late.Recover(), "answers more than 5 s after our change: a busy server, not the wedged stance");
         Check.Eq(late.Requests, "8", "no mode change");
     });
+
+    private static void MagicBusyRecoveryOnLongRun() => WithPacer(() =>
+    {
+        // The minute between recoveries is on RynthAi's clock: run it on the pacer's simulated one.
+        var start = new DateTime(2026, 12, 17, 18, 0, 0);
+        long t0 = _t;
+        RynthClock.TestNow = () => start.AddMilliseconds(_t - t0);
+        try { LongRunBody(); }
+        finally { RynthClock.TestNow = null; }
+    });
+
+    private static void LongRunBody()
+    {
+        // The report: Magic already, no change of ours, every cast 'too busy' about every 4 s.
+        var b = new Busy(CombatMode.Magic);
+        for (int i = 0; i < 4; i++) { b.TooBusy(4000); Check.False(b.Recover(), $"answer {i + 1}, {(i + 1) * 4} s: a busy server, nothing yet"); }
+        Check.Eq(b.Requests, "", "no mode change");
+
+        // Another answer ends the run: it starts again from nothing.
+        _t += 1000;
+        FakeHost.UseDone(0);
+        ActionPacer.MayStart(b.Host, "Combat", HealNeed.None, out _);
+        for (int i = 0; i < 4; i++) { b.TooBusy(4000); Check.False(b.Recover(), $"a new run, answer {i + 1}: nothing"); }
+        Check.Eq(b.Requests, "", "still no mode change");
+
+        b.TooBusy(4000);   // 5 answers over 16 s: short of 20 s
+        Check.False(b.Recover(), "5 answers but only 16 s: nothing");
+        b.TooBusy(4000);   // 6 over 20 s
+        Check.True(b.Recover(), "nothing but 'too busy' for 20 s: the recovery takes the tick");
+        Check.Eq(b.Requests, "1", "Peace goes out");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("the stance is wedged") && l.Contains("R-20261217-183359-1a9e")), "logged with the reason");
+
+        FakeHost.CombatModeValue = CombatMode.NonCombat;
+        ActionPacer.NoteClientMode(CombatMode.NonCombat);
+        _t += ActionPacer.ModeSettleMs + 50;
+        Check.False(b.Recover(), "Peace read: the step ends");
+        Check.Eq(b.Requests, "1,8", "and Magic is asked again");
+
+        // Still wedged: the run starts again after the stance change and waits out the minute.
+        FakeHost.CombatModeValue = CombatMode.Magic;
+        ActionPacer.NoteClientMode(CombatMode.Magic);
+        for (int i = 0; i < 8; i++) { b.TooBusy(4000); Check.False(b.Recover(), $"within a minute of the last ({(i + 1) * 4} s): not again"); }
+        Check.Eq(b.Requests, "1,8", "no further mode change");
+        Check.False(FakeHost.Logs.Any(l => l.Contains("not again so soon")), "the long run waits quietly");
+        for (int i = 0; i < 8; i++) b.TooBusy(4000);
+        Check.True(b.Recover(), "past the minute, still nothing but 'too busy': once more");
+        Check.Eq(b.Requests, "1,8,1", "Peace again");
+        Check.Eq(RecoveryLines(), 2, "two recoveries in all");
+
+        // The macro off: never.
+        var off = new Busy(CombatMode.Magic);
+        off.S.IsMacroRunning = false;
+        for (int i = 0; i < 8; i++) off.TooBusy(4000);
+        Check.False(off.Recover(), "macro off: the player's own stance is left alone");
+        Check.Eq(off.Requests, "", "no mode change");
+    }
 }

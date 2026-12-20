@@ -488,6 +488,12 @@ internal sealed class MiniRemoteHud
         ImGui.TextUnformatted(value);
     }
 
+    /// <summary>The time to the next level at the session's XP rate (XpReport.NextLevelEta); "--" until the level is read.</summary>
+    private string LevelEtaText(RynthCore.Plugin.Shared.SessionStatsView v)
+        => _hud.SessionStats is { } t
+            ? RynthCore.Plugin.Shared.XpReport.NextLevelEta(v, t.Level, t.CharacterXp)
+            : "--";
+
     /// <summary>
     /// Session stats on every world: the shared SessionStats (RynthTracker's code, so these match the
     /// Tracker panel), plus the server plugin's own rate lines (RynthILT's coins and pyreals).
@@ -497,6 +503,11 @@ internal sealed class MiniRemoteHud
         var v = _hud.SessionStats?.View ?? RynthCore.Plugin.Shared.SessionStatsView.Empty;
         Stat("Time:", MiniRemoteText.Duration(TimeSpan.FromSeconds(SessionClock(v))));
         Stat("XP:", HudDraw.Compact(v.XpPerHour) + "/h");
+        if (_hud.State.MiniShowLevelEta)
+        {
+            Stat("Next lvl:", LevelEtaText(v));
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Time to the next level at this session's XP per hour (as /ra xp says).");
+        }
         Stat("Lum:", HudDraw.Compact(v.LumPerHour) + "/h");
         Stat("Lum 5m:", HudDraw.Compact(v.LumLast5Min));
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Luminance earned in the last five minutes.");
@@ -532,6 +543,8 @@ internal sealed class MiniRemoteHud
             ImGui.TableSetupColumn("Per hour", ImGuiTableColumnFlags.WidthStretch, 1f);
             ImGui.TableHeadersRow();
             SessionRow("XP", HudDraw.Compact(v.Xp), HudDraw.Compact(v.XpPerHour));
+            if (_hud.State.MiniShowLevelEta)
+                SessionRow("Next level", LevelEtaText(v), string.Empty, "Time to the next level at this session's XP per hour (as /ra xp says).");
             SessionRow("Luminance", HudDraw.Compact(v.Lum), HudDraw.Compact(v.LumPerHour));
             // The last five minutes' luminance, and that pace for an hour.
             SessionRow("  last 5 min", HudDraw.Compact(v.LumLast5Min), HudDraw.Compact(v.LumLast5Min * 12.0));
@@ -889,6 +902,8 @@ internal sealed class MiniRemoteHud
         if (!ImGui.BeginPopup(OptionsPopup)) return;
         ImGui.TextDisabled("Mini Remote sections");
         Flag("Session stats", ref s.MiniShowStats);
+        Flag("Time to next level", ref s.MiniShowLevelEta);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("A Next lvl row in Session stats: the time to the next level at this session's XP per hour.");
         Flag("Attack target", ref s.MiniShowTarget);
         Flag("Pet / summon", ref s.MiniShowPet);
         Flag("Loot profile", ref s.MiniShowLootProfile);

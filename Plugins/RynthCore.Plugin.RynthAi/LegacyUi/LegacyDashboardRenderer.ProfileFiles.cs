@@ -423,6 +423,43 @@ internal sealed partial class LegacyDashboardRenderer
 
     // ── The Monsters list's Clear list ───────────────────────────────────
 
+    // ── First-run setup's profile ────────────────────────────────────────
+
+    private string _charName = string.Empty;   // as the game gives it (LoadSettings)
+
+    /// <summary>The first-run setup's profile: the character's full name, tidied as profile names are.</summary>
+    internal string FirstRunProfileName
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(_charFolder)) return string.Empty;
+            ProfileFileOps.CleanName(_charName, SettingsExtensions, out string name);
+            return name;
+        }
+    }
+
+    /// <summary>This character has the first-run setup's profile (it was set up on another profile than the one in use).</summary>
+    internal bool HasFirstRunProfile => FirstRunProfileName.Length > 0 && File.Exists(GetProfileFilePath(FirstRunProfileName));
+
+    /// <summary>
+    /// First-run setup's Done: the profile in use (its last changes saved first, then left as it is)
+    /// is saved as <see cref="FirstRunProfileName"/> (replacing an older one) and put in use, as Save As
+    /// does; <paramref name="apply"/> then changes it, and it is saved with its Monsters file.
+    /// </summary>
+    internal ProfileResult SaveFirstRunProfile(Action apply)
+    {
+        string? why = ProfileFileOps.CleanName(FirstRunProfileName, SettingsExtensions, out string name);
+        if (string.IsNullOrEmpty(_settingsFilePath)) return ProfileResult.Failed("Not logged in: settings profiles are per character.");
+        if (why != null || IsReservedSettingsName(name)) return ProfileResult.Failed($"Can't use '{name}' as a settings profile name.");
+        CheckAndSave();
+        string r = SaveAsProfile(name);
+        if (!r.StartsWith("Saved profile", StringComparison.Ordinal)) return ProfileResult.Failed(r);
+        apply();
+        SaveMonstersFile();
+        SaveSettings();
+        return ProfileResult.Done(name);
+    }
+
     /// <summary>
     /// The Monsters list's Clear list (the PROFILE menu's Clear list, after its yes, and the plugin
     /// export for the engine's Damage panel): every rule but the

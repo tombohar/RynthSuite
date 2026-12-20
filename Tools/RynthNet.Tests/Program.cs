@@ -31,6 +31,7 @@ internal static partial class Program
         Replies();
         LookChecks();
         FlapChecks();
+        MarkerChecks();
 
         Console.WriteLine($"{_checks} checks, {_failed} failed");
         return _failed == 0 ? 0 : 1;

@@ -22,6 +22,11 @@ namespace RynthCore.RynthAiHostTests.Tests;
 //   - /ra dunnav-to <id> jump walks there with the jump; without "jump" it says there's no walk;
 //   - 0x0169 on the real dats: the shaft's cells have no floor, its eight openings are ledges, the top
 //     floor's 96 cells are walked, and the way from 016A (where it stopped) to 0103 (the monsters) is one jump.
+// Shortcuts (2026-12-05, Thread 0x0192: the patrol missed important jumps):
+//   - a jump whose landing walks back up (a long stair round) is a shortcut; with no way back it is not; the walk with
+//     shortcuts takes it, the walk distances count it, and nothing jumps up;
+//   - the dungeon hunt walks to a monster in the low room by the jump, and back up to one in the high room on foot;
+//   - 0x0192 on the real dats: all its jumps are shortcuts; 01C4 into the pit (01C6) is one jump, 01C6 back up on foot.
 internal static class JumpDownTests
 {
     public static void Register(Runner r)
@@ -30,6 +35,8 @@ internal static class JumpDownTests
         r.Add("jump-downs: no depth limit: a 40 m drop under the opening is a jump too (2026-11-18: \"No limit on jump down\")", Deep);
         r.Add("jump-downs: /ra dunnav-to <id> jump jumps down to a monster with no walk; without jump, no walk", DunNavToJump);
         r.Add("jump-downs: Thread 0x0169 on the real dats: the shaft is air, its eight openings ledges, 016A to 0103 one jump (if the dats are here)", Real0169);
+        r.Add("jump-downs: shortcuts (12-05): a jump whose landing walks back up is one, with no way back it isn't; the walk and the walk distances take it", Shortcuts);
+        r.Add("jump-downs: shortcuts (12-05): Thread 0x0192 on the real dats: every jump a shortcut, 01C4 into the pit one jump, back up on foot (if the dats are here)", Real0192Shortcuts);
     }
 
     private sealed class Dungeon
@@ -62,6 +69,16 @@ internal static class JumpDownTests
             Portals.Add((b, quad.Reverse().ToArray()));
         }
 
+        // An upright opening at y from x0 to x1, from z up 3 m.
+        public void OpenY(uint a, uint b, double y, double x0, double x1, double z)
+        {
+            var quad = new[] { P(x0, y, z), P(x1, y, z), P(x1, y, z + 3), P(x0, y, z + 3) };
+            Graph[a].Neighbors.Add(b);
+            Graph[b].Neighbors.Add(a);
+            Portals.Add((a, quad));
+            Portals.Add((b, quad.Reverse().ToArray()));
+        }
+
         // A floor portal (cells stacked): a graph link only, a drop edge.
         public void Stack(uint upper, uint lower)
         {
@@ -82,6 +99,91 @@ internal static class JumpDownTests
         d.OpenX(high, air, 10, 3, 7, 0);
         d.Stack(air, low);
         return (d, high, air, low);
+    }
+
+    // Build's rooms, and a way back up from the low room: ten 1 m steps south (x 10..20, down to y -100), west at the bottom,
+    // and a corridor north (x 0..10) into the high room: about 200 m round. The map is made before the ledge is closed (as
+    // GetGeometry: its openings come from the graph's links).
+    private static (Dungeon D, DungeonGeometry Geo, uint High, uint Low) BuildWithStairs(uint first = 0x7E7E0100, double ox = 0, double oy = 0)
+    {
+        var (d, high, _, low) = Build(first, ox, oy);
+        uint prev = low;
+        for (int k = 1; k <= 10; k++)
+        {
+            uint s = d.Cell(10, -10 * k, 20, -10 * k + 10, -10 + k);
+            d.OpenY(prev, s, -10 * k + 10, 13, 17, -10 + k - 1);
+            prev = s;
+        }
+        uint w = d.Cell(0, -100, 10, -90, 0);
+        d.OpenX(w, prev, 10, -97, -93, 0);
+        prev = w;
+        for (int k = 1; k <= 9; k++)
+        {
+            uint n = d.Cell(0, -100 + 10 * k, 10, -90 + 10 * k, 0);
+            d.OpenY(prev, n, -100 + 10 * k, 3, 7, 0);
+            prev = n;
+        }
+        d.OpenY(prev, high, 0, 3, 7, 0);
+        var geo = d.Geo();
+        DungeonPathfinder.CloseLedges(d.Graph, DungeonPathfinder.FindLedges(d.Graph, geo), out _, geo.HasFloor);   // as GetGeometry
+        foreach (var n0 in d.Graph.Values) n0.Visible = d.Graph.Keys.ToArray();   // the hunt sees everything
+        return (d, geo, high, low);
+    }
+
+    private static void Shortcuts()
+    {
+        var (d, geo, high, low) = BuildWithStairs();
+        var jumps = DungeonPathfinder.FindJumps(d.Graph, geo);
+        Check.True(jumps.Count == 1 && jumps[0].From == high && jumps[0].Land == low, "one jump, high onto low");
+        Check.True(DungeonPathfinder.FindPath(low, high, d.Graph).Count > 10, "the low room walks back up by the stairs");
+        var sc = DungeonPathfinder.ShortcutJumps(d.Graph, jumps, null);
+        Check.Eq(sc.Count, 1, "a shortcut: its landing walks back up");
+        Check.Eq(DungeonPathfinder.ShortcutJumps(d.Graph, jumps, new HashSet<uint> { low }).Count, 0, "not onto a hazard cell");
+        var (plain, _, _, _) = Build();
+        var pgeo = plain.Geo();
+        var pj = DungeonPathfinder.FindJumps(plain.Graph, pgeo);
+        DungeonPathfinder.CloseLedges(plain.Graph, DungeonPathfinder.FindLedges(plain.Graph, pgeo), out _, pgeo.HasFloor);
+        Check.True(pj.Count == 1 && DungeonPathfinder.ShortcutJumps(plain.Graph, pj, null).Count == 0, "with no way back up: no shortcut");
+
+        var path = DungeonPathfinder.FindPathWithJumps(high, low, d.Graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+        Check.True(path.Count == 2 && path[1].Jump != null, $"high to low: the jump ({path.Count} cells)");
+        var back = DungeonPathfinder.FindPathWithJumps(low, high, d.Graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+        Check.True(back.Count > 10 && back.All(p => p.Jump == null), "low to high: on foot, no jump up");
+        var foot = DungeonRouteMaker.WalkDistances(d.Graph, high, null);
+        var withJ = DungeonRouteMaker.WalkDistances(d.Graph, high, null, sc, DungeonPathfinder.ShortcutJumpCostMeters);
+        Check.True(foot[low] > 150 && withJ[low] < 40, $"the walk distance to the low room: {foot[low]:F0} on foot, {withJ[low]:F0} with the jump");
+        Check.Eq(withJ.Count, foot.Count, "the same cells reached");
+    }
+
+    private static void Real0192Shortcuts()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        try
+        {
+            const uint lb = 0x0192, bridge = 0x019201C4, pit = 0x019201C6;
+            DungeonPathfinder.InvalidateCache();
+            var graph = DungeonPathfinder.GetGraph(lb, loader.CellDat);
+            var geo = DungeonPathfinder.GetGeometry(lb, loader.CellDat, loader.DungeonLOS)!;
+            var jumps = DungeonPathfinder.FindJumps(graph, geo);
+            var sc = DungeonPathfinder.ShortcutJumps(graph, jumps, null);
+            Console.WriteLine($"    {jumps.Count} jumps, {sc.Count} shortcuts");
+            Check.True(jumps.Count >= 12 && sc.Count == jumps.Count, $"every jump a shortcut ({sc.Count} of {jumps.Count})");
+            var path = DungeonPathfinder.FindPathWithJumps(bridge, pit, graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+            Check.True(path.Count == 2 && path[1].Jump is { From: bridge } j && j.Drop > 5.5 && j.Drop < 6.5, $"01C4 into the pit: one 6 m jump ({path.Count} cells)");
+            var back = DungeonPathfinder.FindPathWithJumps(pit, bridge, graph, sc, null, DungeonPathfinder.ShortcutJumpCostMeters);
+            Check.True(back.Count > 6 && back.All(p => p.Jump == null), $"01C6 back up to 01C4: on foot ({back.Count} cells)");
+            var foot = DungeonRouteMaker.WalkDistances(graph, 0x019201B1, null);
+            var withJ = DungeonRouteMaker.WalkDistances(graph, 0x019201B1, null, sc, DungeonPathfinder.ShortcutJumpCostMeters);
+            Check.True(withJ[0x01920177] < foot[0x01920177] - 40, $"01B1 to 0177 (the report's walk): {foot[0x01920177]:F0} on foot, {withJ[0x01920177]:F0} with the jumps");
+        }
+        finally
+        {
+            loader.Dispose();
+            DungeonPathfinder.InvalidateCache();
+        }
     }
 
     private static void Synthetic()

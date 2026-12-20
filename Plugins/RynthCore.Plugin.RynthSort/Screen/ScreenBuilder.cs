@@ -301,9 +301,13 @@ internal static class ScreenBuilder
         ordered.Sort(SortRules.CompareForList);
         // The rule (that is on) each kind follows first; another rule with the same kind is an overflow pack's.
         var firstFor = new Dictionary<int, SortRule>();
+        var firstForName = new Dictionary<string, SortRule>();
         foreach (SortRule r in rules)
             if (r.On)
+            {
                 foreach (int cls in r.Classes) firstFor.TryAdd(cls, r);
+                foreach (string nm in r.Names) firstForName.TryAdd(nm.ToLowerInvariant(), r);
+            }
         foreach (SortRule r in ordered)
         {
             int n = SortPanel.ShownPack(view, r);
@@ -325,13 +329,20 @@ internal static class ScreenBuilder
                 });
             }
             foreach (string name in SortRules.SortedNames(r))
+            {
+                SortRule? firstN = firstForName.GetValueOrDefault(name.ToLowerInvariant());
+                int firstNPack = firstN != null ? SortPanel.ShownPack(view, firstN) : 0;
+                bool nameOverflow = r.On && n > 0 && firstN != null && firstN != r && firstNPack > 0 && firstNPack != n;
                 list.Add(new ChipModel
                 {
-                    Pack = n, RuleUid = r.Uid, IsName = true, Name = name, Label = Kinds.NameChip(name), Off = !r.On,
+                    Pack = n, RuleUid = r.Uid, IsName = true, Name = name, Off = !r.On, Overflow = nameOverflow,
+                    Label = nameOverflow ? Kinds.NameChip(name) + " (overflow)" : Kinds.NameChip(name),
                     Tip = !r.On ? "This rule is turned off: click to turn it on. The x takes it out."
+                        : nameOverflow ? $"Items with \"{name}\" in their name come here when {RuleEdits.PackName(view, firstNPack)} is full. The x takes it out (Undo brings it back)."
                         : n > 0 ? $"Items with \"{name}\" in their name go here, whatever their kind (a name beats a kind)."
                         : $"\"{name}\": its pack ({(r.PackNote.Length > 0 ? r.PackNote : "pack " + r.Pack)}) isn't carried, so these stay where they are.",
                 });
+            }
         }
         orphans = byPack[0];
         return byPack;

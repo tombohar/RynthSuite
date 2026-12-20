@@ -1692,7 +1692,12 @@ public partial class CombatManager : IDisposable
             _inHandReadAt = DateTime.MinValue;
         }
         _playerId = playerId;
-        _monsterMatchEval = new MonsterMatchEvaluator(_worldFilter, playerId);
+        _monsterMatchEval = new MonsterMatchEvaluator(_worldFilter, playerId, wo =>
+        {
+            uint wcid = 0;
+            if (_host.HasGetObjectWcid) _host.TryGetObjectWcid(unchecked((uint)wo.Id), out wcid);
+            return CreatureTypeOf(wcid, wo.Name, wo.Id);
+        });
     }
     public void SetRaycastSystem(MainLogic raycast)
     {
@@ -1740,8 +1745,19 @@ public partial class CombatManager : IDisposable
     /// <summary>Casts the server refused 'too busy' that were kept out of the no-damage count (tests, status).</summary>
     internal int RefusedCastsNotJudged { get; private set; }
 
-    private void NoteOffensiveSeq()
+    /// <summary>The pending offensive cast went out with no target (a ring): its answer says nothing about the fight target.</summary>
+    private bool _pendingOffensiveUntargeted;
+
+    /// <summary>
+    /// The target id a shaped cast is sent with. A ring hits everything around the caster and in
+    /// retail needs no target, so it goes out untargeted (0) and the character does not turn to face
+    /// the fight target first (a 2026-12-16 #rynthsuite Discord ask). Every other shape keeps its target.
+    /// </summary>
+    internal static uint CastTargetFor(bool isRing, int fightTargetId) => isRing ? 0u : unchecked((uint)fightTargetId);
+
+    private void NoteOffensiveSeq(bool untargeted = false)
     {
+        _pendingOffensiveUntargeted = untargeted;
         _pendingOffensiveSeqAtSend = _host.HasUseDoneSeq ? _host.GetUseDoneSeq() : 0;
         _pendingOffensiveErr = -1;
     }
@@ -1757,7 +1773,8 @@ public partial class CombatManager : IDisposable
             _pendingOffensiveErr = answer = err;
         }
         catch { return; }
-        NoteOffensiveAnswer(_pendingOffensiveTargetId, answer);
+        // An untargeted ring's answer is not the fight target's: no ghost count, no out-of-reach mark.
+        NoteOffensiveAnswer(_pendingOffensiveUntargeted ? 0 : _pendingOffensiveTargetId, answer);
     }
 
     // ── The server doesn't have the target (2026-11-15, R-20261115-172110-9e6a) ─────────────────
@@ -4899,6 +4916,33 @@ public partial class CombatManager : IDisposable
     // continuously and would flood the log at ~30 lines/sec otherwise (which
     // it did before this fix — bot lived ~64s under that load and the file-
     // write contention may have helped trigger AC's idle-exit timeout).
+    // The log's answer to "why isn't it attacking": a target held this long with no attack sent names the step
+    // that held the last cycle (LastCombatSkipReason), again every HoldRepeatMs while it stays so.
+    private const double HoldFirstMs = 4000, HoldRepeatMs = 15_000;
+    private int _holdTargetId;
+    private DateTime _holdSince = DateTime.MinValue, _holdLoggedAt = DateTime.MinValue;
+
+    private void LogCombatHold()
+    {
+        DateTime now = RynthClock.Now;
+        if (!_settings.IsMacroRunning || !_settings.EnableCombat || activeTargetId == 0)
+        {
+            _holdTargetId = 0;
+            return;
+        }
+        if (_holdTargetId != activeTargetId)
+        {
+            _holdTargetId = activeTargetId;
+            _holdSince = now;
+            _holdLoggedAt = DateTime.MinValue;
+        }
+        DateTime since = lastAttackCmd > _holdSince ? lastAttackCmd : _holdSince;
+        if ((now - since).TotalMilliseconds < HoldFirstMs || (now - _holdLoggedAt).TotalMilliseconds < HoldRepeatMs) return;
+        _holdLoggedAt = now;
+        _host.Log($"[CombatHold] no attack at 0x{activeTargetId:X8} '{_worldFilter[activeTargetId]?.Name}' for {(now - since).TotalSeconds:0} s: " +
+                  $"last held by '{LastCombatSkipReason}' (action '{_settings.BotAction}', mode {CurrentCombatMode}, busy {BusyCount}, {DescribeTargetPos(activeTargetId)})");
+    }
+
     private string _lastCombatStateKey = "";
     private void LogCombatStateIfChanged()
     {
@@ -5422,6 +5466,7 @@ public partial class CombatManager : IDisposable
 
         NotePriorityZeroRules();
         LogCombatStateIfChanged();
+        LogCombatHold();
         WatchNativeStance();   // a stance change mid-fight: the first swing back is the regular attack
 
         // Environment-impact throttle: follow our spell projectiles, judge finished casts, and
@@ -6219,13 +6264,29 @@ public partial class CombatManager : IDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, int> _creatureTypeByWcid = new();
 
     /// <summary>
-    /// The monster's CreatureType (PropertyInt 2; 0 = unknown): this session's per-wcid cache,
-    /// else the creature store (appraisals saved by name and wcid), else the live appraisal
-    /// (the engine identifies every new object), else the shipped world-database table
-    /// (CreatureWeakness: wcid and exact name). Never guessed from name keywords.
+    /// The creature type to match slayers against: <see cref="RecordedCreatureType"/>, except that
+    /// a monster recorded as 40 "Unknown" takes the type a name keyword gives, when one does (40 is
+    /// no race a slayer can name, and it blocked the slayer step). A monster with no type recorded
+    /// yet is still never guessed from its name: its appraisal decides.
     /// </summary>
     internal int CreatureTypeOf(uint wcid, string? name, int objectId = 0)
     {
+        int ctype = RecordedCreatureType(wcid, name, objectId);
+        if (ctype != CreatureWeakness.UnknownCreatureType) return ctype;
+        int named = CreatureWeakness.TypeFromName(name);   // not cached: a real appraisal still wins
+        return named > 0 ? named : ctype;
+    }
+
+    /// <summary>
+    /// The monster's CreatureType as recorded (PropertyInt 2; 0 = unknown): this session's per-wcid
+    /// cache, else the creature store (appraisals saved by name and wcid), else the live appraisal
+    /// (the engine identifies every new object), else the shipped world-database table
+    /// (CreatureWeakness: wcid and exact name). Never guessed from name keywords. A real type from
+    /// any of them wins over 40 "Unknown".
+    /// </summary>
+    internal int RecordedCreatureType(uint wcid, string? name, int objectId = 0)
+    {
+        const int Unknown = CreatureWeakness.UnknownCreatureType;
         if (wcid != 0 && _creatureTypeByWcid.TryGetValue(wcid, out int known)) return known;
         int ctype = 0;
         name ??= "";
@@ -6235,10 +6296,11 @@ public partial class CombatManager : IDisposable
             bool got = wcid != 0 ? _creatureStore.TryGet(name, wcid, out prof) : _creatureStore.TryGetByName(name, out prof);
             if (got && prof != null) ctype = prof.CreatureType;
         }
-        if (ctype == 0 && objectId != 0 && _host.HasGetObjectIntProperty
-            && _host.TryGetObjectIntProperty(unchecked((uint)objectId), 2 /* CreatureType */, out int ct))
+        if ((ctype == 0 || ctype == Unknown) && objectId != 0 && _host.HasGetObjectIntProperty
+            && _host.TryGetObjectIntProperty(unchecked((uint)objectId), 2 /* CreatureType */, out int ct)
+            && ct > 0)
             ctype = ct;
-        if (ctype > 0 && wcid != 0)
+        if (ctype > 0 && ctype != Unknown && wcid != 0)
         {
             if (_creatureTypeByWcid.Count > 4096) _creatureTypeByWcid.Clear();
             _creatureTypeByWcid[wcid] = ctype;
@@ -6247,7 +6309,11 @@ public partial class CombatManager : IDisposable
         // match, as for its resists). Not cached, so this monster's own appraisal still wins once
         // it lands. 4,506 of the ~4,900 creature profiles are seeded without a type (2026-10-05),
         // so before this the first fight with a monster had no slayer step.
-        if (ctype <= 0) ctype = CreatureWeakness.TableCreatureType(wcid, name);
+        if (ctype <= 0 || ctype == Unknown)
+        {
+            int table = CreatureWeakness.TableCreatureType(wcid, name);
+            if (table > 0) ctype = table;
+        }
         return ctype > 0 ? ctype : 0;
     }
 
@@ -6923,6 +6989,7 @@ public partial class CombatManager : IDisposable
     /// </summary>
     private WeaponSwapTracker.Step SwapStepFor(int chosenId, int inHandId, bool forThisMonster, string? source, bool exempt = false)
     {
+        SwapTracker.MaxSwapsPerWindow = _settings.WeaponSwapsPerMinute > 0 ? _settings.WeaponSwapsPerMinute : int.MaxValue;
         DateTime now = RynthClock.Now;
         FoldServerAnswer(SwapTracker, now);
         var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster, exempt: exempt);
@@ -8392,7 +8459,7 @@ public partial class CombatManager : IDisposable
             return true;
 
         // A thrown weapon (throwing axe/club, shuriken, javelin, phial) sits in the
-        // missile-weapon slot and is its own ammo. Launchers don't stack; thrown weapons do.
+        // missile-weapon slot and is its own ammo (a server's may be single: MissileAmmo.IsThrown).
         // Without this, a thrown-weapon character never counted as having ammo and combat
         // held its target in the wrong mode forever.
         if ((loc & MissileWeaponSlot) != 0 && IsThrownWeapon(item))
@@ -8773,13 +8840,15 @@ public partial class CombatManager : IDisposable
             // (id + resolved name + element/tier/target). Diagnostic only.
             _lastOffensiveCastLine = $"offensive id={offensiveSpellId} " +
                       $"'{SpellTableStub.GetById(offensiveSpellId)?.Name}' elem={element} " +
-                      $"shape={ShapeName(castShape)} ring={isRing} warTier={warTier} voidTier={voidTier} target='{target.Name}'";
+                      $"shape={ShapeName(castShape)} ring={isRing}{(isRing ? " untargeted" : "")} warTier={warTier} voidTier={voidTier} target='{target.Name}'";
             _host.Log("[CombatCast] " + _lastOffensiveCastLine);
             try
             {
-                _host.CastSpellFor((uint)activeTargetId, offensiveSpellId, "Combat", SpellTableStub.GetById(offensiveSpellId)?.Name ?? $"spell {offensiveSpellId}");
+                // A ring is cast with no target so the character doesn't turn to face the monster first.
+                uint castTarget = CastTargetFor(isRing, activeTargetId);
+                _host.CastSpellFor(castTarget, offensiveSpellId, "Combat", SpellTableStub.GetById(offensiveSpellId)?.Name ?? $"spell {offensiveSpellId}");
                 MarkCombatCastIssued();
-                StartCastChatTrace(offensiveSpellId, activeTargetId);
+                StartCastChatTrace(offensiveSpellId, (int)castTarget);
                 SessionAttackCasts++;      // D6: offensive attack-cast tally for the casts-per-kill signal
                 NotePassAttack();          // the debuff pass: an arrival may get the next cast
                 CastsSinceLastKill++;      //     reset in OnKillNotification when a kill lands
@@ -8795,7 +8864,7 @@ public partial class CombatManager : IDisposable
                 _pendingOffensiveCastAt    = RynthClock.Now;
                 _pendingOffensiveTargetId  = activeTargetId;
                 NoteCastSent(activeTargetId);
-                NoteOffensiveSeq();
+                NoteOffensiveSeq(untargeted: isRing);
                 // Environment-impact throttle: follow this cast's projectiles (rings and walls
                 // don't fly at the target, so they aren't judged).
                 if (!multiTarget)

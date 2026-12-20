@@ -179,6 +179,9 @@ internal static class AutoVendorRules
         [AcObjectClass.ManaStone] = 0x00080000,       // TYPE_MANASTONE
         [AcObjectClass.SpellComponent] = 0x00001000,  // TYPE_SPELL_COMPONENTS
         [AcObjectClass.Gem] = 0x00000800,             // TYPE_GEM
+        // Salvage too: a coarse Misc item (ink, glyph, kit) read Unknown for "ObjectClass == Salvage", so the
+        // rule was skipped and the rules after it never reached the item (a 2026-12-17 #rynthsuite Discord ask).
+        [AcObjectClass.Salvage] = 0x40000000,         // TYPE_TINKERING_MATERIAL
     };
 
     /// <summary>ObjectClass test without the evaluator: unknown for classes Decal splits further.</summary>

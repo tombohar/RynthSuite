@@ -461,27 +461,10 @@ internal static class DungeonRouteMaker
         return best;
     }
 
-    /// <summary>Walking distance (yd, centre to centre, climbs counted) from start to every cell it reaches.</summary>
-    internal static Dictionary<uint, double> WalkDistances(Dictionary<uint, DungeonNavNode> graph, uint start, IReadOnlySet<uint>? hazards)
-    {
-        var dist = new Dictionary<uint, double> { [start] = 0 };
-        var pq = new PriorityQueue<uint, double>();
-        pq.Enqueue(start, 0);
-        while (pq.TryDequeue(out uint c, out double d))
-        {
-            if (d > dist[c] || !graph.TryGetValue(c, out var n)) continue;
-            foreach (uint nb in n.Neighbors)
-            {
-                if (!graph.TryGetValue(nb, out var o) || DungeonPathfinder.IsDropEdge(n, o)) continue;
-                if (hazards != null && hazards.Contains(nb)) continue;
-                double nd = d + Math.Sqrt(Sq((o.NS - n.NS) * 240.0) + Sq((o.EW - n.EW) * 240.0)) + Math.Abs(o.Z - n.Z);
-                if (dist.TryGetValue(nb, out double old) && old <= nd) continue;
-                dist[nb] = nd;
-                pq.Enqueue(nb, nd);
-            }
-        }
-        return dist;
-    }
+    /// <summary>DungeonPathfinder.WalkDistances, under the name the route maker's callers use.</summary>
+    internal static Dictionary<uint, double> WalkDistances(Dictionary<uint, DungeonNavNode> graph, uint start, IReadOnlySet<uint>? hazards,
+                                                           IReadOnlyList<DungeonJump>? jumps = null, double jumpCostYd = 0)
+        => DungeonPathfinder.WalkDistances(graph, start, hazards, jumps, jumpCostYd);
 
     // ── Laying the route ─────────────────────────────────────────────────────
 
@@ -557,10 +540,15 @@ internal static class DungeonRouteMaker
         }
         b.GoalCell = goal;
         if (!w.Graph.ContainsKey(goal)) { error = "the target isn't on the dungeon map"; return null; }
+        // The portals it isn't going to: kept out of, as the patrol is (a portal fires at a touch).
+        var others = w.Portals.Where(p => !ReferenceEquals(p, portal)).ToList();
+
+        // Over the floor map when it has a way there (2026-12-15, DungeonPathfinder.FloorPatrol.cs); over the cells, below, when not.
+        var floorWay = DungeonPathfinder.FloorWay(w.Graph, w.StartCell, w.Hazards, w.Geo, w.Wall, others, (w.X, w.Y, w.Z), (b.GoalX, b.GoalY, b.GoalZ));
 
         // The cell path: A* without drops or hazard cells (the goal may be one).
         var path = goal == w.StartCell ? new List<uint> { goal } : DungeonPathfinder.FindPath(w.StartCell, goal, w.Graph, w.Hazards);
-        if (path.Count == 0)
+        if (path.Count == 0 && floorWay == null)
         {
             bool viaHazard = w.Hazards is { Count: > 0 } && DungeonPathfinder.FindPath(w.StartCell, goal, w.Graph, null).Count > 0;
             error = $"{b.TargetText} can't be walked to from here: " + (viaHazard
@@ -574,7 +562,13 @@ internal static class DungeonRouteMaker
         double sNs = DungeonGeometry.WorldToNav(w.Y), sEw = DungeonGeometry.WorldToNav(w.X);
         double dNs = DungeonGeometry.WorldToNav(b.GoalY), dEw = DungeonGeometry.WorldToNav(b.GoalX);
         var pts = new List<NavPoint> { WorldPt(w.X, w.Y, w.Z) };
-        if (w.Geo != null && w.Geo.DoorwayCount > 0)
+        if (floorWay != null)
+        {
+            foreach (var p in floorWay) Append(pts, p);
+            Append(pts, WorldPt(b.GoalX, b.GoalY, b.GoalZ));
+            b.Doorways = floorWay.Count(p => p.Doorway);
+        }
+        else if (w.Geo != null && w.Geo.DoorwayCount > 0)
         {
             var laid = DungeonPathfinder.BuildPathPoints(path, w.Graph, w.Geo, w.Hazards, sNs, sEw, w.Z, dNs, dEw, b.GoalZ, out int doorways);
             foreach (var p in laid) Append(pts, p);
@@ -604,9 +598,7 @@ internal static class DungeonRouteMaker
             };
         }
 
-        // The portals it isn't going to: kept out of, as the patrol is (a portal fires at a touch).
-        var others = w.Portals.Where(p => !ReferenceEquals(p, portal)).ToList();
-        if (others.Count > 0)
+        if (others.Count > 0 && floorWay == null)
         {
             var reports = others.Select(p => new PortalAvoidance { Portal = p }).ToList();
             var unresolved = DungeonPathfinder.KeepOutOfPortals(pts, closed: false, w.Graph, w.Geo, others, reports, w.Wall);

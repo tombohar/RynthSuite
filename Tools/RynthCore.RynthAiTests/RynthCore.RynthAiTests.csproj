@@ -19,6 +19,8 @@
   <ItemGroup>
     <!-- Nav: .nav route parsing / writing (LegacyUi/NavRouteParser.cs has no dependencies). -->
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\LegacyUi\NavRouteParser.cs" Link="Linked\NavRouteParser.cs" />
+    <!-- Nav: which of several same-named NPCs or portals a step means (NavTargetPick.cs has no dependencies). -->
+    <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\NavTargetPick.cs" Link="Linked\NavTargetPick.cs" />
     <!-- Nav folders: the picker's list with subfolders, and VirindiTank navs in the wrong folder (System only). -->
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\LegacyUi\NavFileList.cs" Link="Linked\NavFileList.cs" />
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthAi\LegacyUi\StrayNavs.cs" Link="Linked\StrayNavs.cs" />

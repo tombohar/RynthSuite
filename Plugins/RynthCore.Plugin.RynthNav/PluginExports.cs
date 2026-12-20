@@ -117,6 +117,18 @@ public static unsafe class PluginExports
         try { return Runtime.Plugin?.ArrowSeq ?? 0; } catch { return 0; }
     }
 
+    // Is a goto walking the character? RynthAi asks (host GetPluginExportJson, which only takes
+    // RynthPluginGet*Json names) and holds its own walking while one is. Fixed strings, never freed.
+    private static readonly IntPtr WalkingYes = Marshal.StringToHGlobalAnsi("{\"walking\":true}");
+    private static readonly IntPtr WalkingNo = Marshal.StringToHGlobalAnsi("{\"walking\":false}");
+
+    [UnmanagedCallersOnly(EntryPoint = "RynthPluginGetWalkJson", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static IntPtr GetWalkJson()
+    {
+        try { return Runtime.Plugin?.WalkingNow == true ? WalkingYes : WalkingNo; }
+        catch { return IntPtr.Zero; }
+    }
+
     // ── RynthNav panel bridge (engine RynthNavPanel reads/drives via these) ───────
     // GetStatusJson uses the alloc-new → swap → free-old pointer pattern (matches
     // RynthVision) so the UI-thread caller never races a free.

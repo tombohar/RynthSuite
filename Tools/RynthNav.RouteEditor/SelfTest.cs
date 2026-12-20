@@ -19,6 +19,30 @@ internal static class SelfTest
         Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {what}");
     }
 
+    /// <summary>An Atlas whose portal destination carries x/y/z: read as an exact spot; one with only a cell: not.</summary>
+    private static void CheckArrivalSpot()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"routeeditor-atlas-{Environment.ProcessId}.json");
+        File.WriteAllText(path, """
+            {"locations":[
+              {"name":"Exact Portal","type":"Portal","cell":"C9900000","place":"outdoor","ns":1,"ew":1,
+               "dest":{"cell":"01CD0144","place":"dungeon","x":10.5,"y":-20.25,"z":-6}},
+              {"name":"Cell Portal","type":"Portal","cell":"C9900000","place":"outdoor","ns":1,"ew":1,
+               "dest":{"cell":"01CD0144","place":"dungeon"}}]}
+            """);
+        try
+        {
+            var a = AtlasIndex.Load(path);
+            var exact = a.Places.FirstOrDefault(p => p.Name == "Exact Portal");
+            var cell = a.Places.FirstOrDefault(p => p.Name == "Cell Portal");
+            Check(exact is { DestCell: 0x01CD0144, HasDestSpot: true, DestX: 10.5f, DestY: -20.25f, DestZ: -6f }
+                  && cell is { DestCell: 0x01CD0144, HasDestSpot: false },
+                  "Atlas dest: exact spot read when given, cell only otherwise");
+        }
+        finally { File.Delete(path); }
+        Check(SceneLoader.ArrivalName(new() { "B", "a", "C", "D" }) == "from a, B +2 more", "arrival name lists two portals, then a count");
+    }
+
     public static int Run(string? datFolder)
     {
         var sw = Stopwatch.StartNew();
@@ -70,6 +94,10 @@ internal static class SelfTest
         Check(dun.Doors.Count > 10, $"{dun.Doors.Count} doorways");
         Check(dun.Levels.Count >= 1, $"levels: {string.Join(", ", dun.Levels.Select(l => l.Label.Length > 0 ? l.Label : "one"))}");
         Check(dun.Markers.Any(m => m.Type == "Portal"), $"markers: {string.Join(", ", dun.Markers.Select(m => m.Name).Take(6))}");
+        var arrive = dun.Markers.Where(m => m.Type == "Arrival").ToList();
+        Check(arrive.Any(m => m.Name.Contains("Rithwic Crypt") && dun.PickGround(m.Pos.X, m.Pos.Y, m.Pos.Z, -1).OnFloor),
+              $"arrival: {string.Join("; ", arrive.Select(m => $"{m.Name} at {m.Pos.X:0.0}, {m.Pos.Y:0.0}, {m.Pos.Z:0.0}"))}");
+        CheckArrivalSpot();
 
         string navFile = Path.Combine(RynthInstallPaths.RynthAiDir, "NavProfiles", "Rithwic Crypt.nav");
         if (File.Exists(navFile))

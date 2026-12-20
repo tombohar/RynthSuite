@@ -116,6 +116,7 @@ internal sealed class SceneLoader
             if (!AtlasIndex.MarkerTypes.Contains(p.Type) || !byCell.TryGetValue(p.Cell, out var c)) continue;
             s.Markers.Add(new Marker { Name = p.Name, Type = p.Type, Pos = CellMiddle(c), Approx = true });
         }
+        AddArrivals(s, lb, byCell);
 
         s.Pathing = NavPathing.LoadDungeon(_navDir, lb, s.Mesh, s.MeshEdges);
         s.Notes.Add(s.Pathing != null ? $"navmesh: {s.Mesh.Count} walkable polygons ({s.Pathing.Tiles} tiles)" : "navmesh: not baked for this dungeon (no dun_" + $"{lb:X4}.tile)");
@@ -155,6 +156,33 @@ internal sealed class SceneLoader
                                            && v.Z >= f.Min(q => q.Z) - 0.8f && v.Z <= f.Max(q => q.Z) + 0.8f);
         s.Mesh.RemoveAll(m => On(m.Aggregate(Vector3.Zero, (a, v) => a + v) / m.Length));
         s.MeshEdges.RemoveAll(e => On((e.Item1 + e.Item2) / 2f));
+    }
+
+    /// <summary>
+    /// Where portals drop you in this dungeon: one Arrival marker per spot, named for the portals
+    /// that land there. At the Atlas's exact spot when it has one, else at the cell's middle.
+    /// </summary>
+    private void AddArrivals(Scene s, uint lb, Dictionary<uint, EnvCell> byCell)
+    {
+        var spots = new Dictionary<(uint Cell, int X, int Y), (Vector3 Pos, bool Approx, List<string> From)>();
+        foreach (var p in _atlas.Places)
+        {
+            if (p.Type != "Portal" || p.DestCell == 0 || (p.DestCell >> 16) != lb || (p.DestCell & 0xFFFF) < 0x100) continue;
+            if (!byCell.TryGetValue(p.DestCell, out var c)) continue;
+            var pos = p.HasDestSpot ? new Vector3(p.DestX, p.DestY, p.DestZ) : CellMiddle(c);
+            // Portals that land within a metre of each other share a marker.
+            var key = (p.DestCell, (int)MathF.Round(pos.X), (int)MathF.Round(pos.Y));
+            if (!spots.TryGetValue(key, out var spot)) spots[key] = spot = (pos, !p.HasDestSpot, new List<string>());
+            if (!spot.From.Contains(p.Name, StringComparer.OrdinalIgnoreCase)) spot.From.Add(p.Name);
+        }
+        foreach (var (pos, approx, from) in spots.Values)
+            s.Markers.Add(new Marker { Name = ArrivalName(from), Type = "Arrival", Pos = pos, Approx = approx });
+    }
+
+    internal static string ArrivalName(List<string> from)
+    {
+        var names = from.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+        return "from " + string.Join(", ", names.Take(2)) + (names.Count > 2 ? $" +{names.Count - 2} more" : "");
     }
 
     private static Vector3 CellMiddle(EnvCell c)

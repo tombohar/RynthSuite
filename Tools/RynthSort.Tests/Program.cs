@@ -129,6 +129,7 @@ namespace RynthSort.Tests
                 Run("fold: packs fold to their header and rules, saved by pack id", FoldedPacks);
                 Run("rules: a typed name on \"+ Add a rule\" (no item needed)", TypedNameRule);
                 Run("full pack: overflow into the next pack with the same rule, else it waits", FullPackSpill);
+                Run("full pack: a name part goes to several packs in order (Also)", FullPackNameOverflow);
                 Run("full pack: one chat line per sort, the banner, the red bar, overflow chips", FullPackWarnings);
                 Run("jobs: Salvage, Sell and Mule packs in the planner (name, job, kind; RynthAi can't answer)", JobsPlan);
                 Run("jobs: in the loop, the window and the file", JobsLoopWindowStore);

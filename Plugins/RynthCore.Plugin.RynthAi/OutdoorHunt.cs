@@ -31,6 +31,16 @@ internal sealed class OutdoorHunt
 {
     internal enum PathStatus { Ok, Partial, NoPath, NoMesh, Unavailable }
 
+    /// <summary>
+    /// Outdoors with no RynthNav map under the character: no navmesh tiles for this landblock. Every walk
+    /// was "not on the map" and each monster was left out in turn, with nothing in chat (2026-12-11, a
+    /// rynth-host test with no map data installed). The hunt now waits and says this instead.
+    /// </summary>
+    private bool _sawMesh;   // the map was under the character at least once since Start
+
+    internal const string NoMapNote = "no RynthNav map here: there are no navmesh tiles for this landblock "
+        + "(RynthNav's map data isn't installed, or doesn't cover it; /rnav navdata says where it looks). Waiting.";
+
     /// <summary>Why the hunt can't start here (None: it can). The Hunt button and Hunt On Login ask the same.</summary>
     internal enum StartBlock { None, NoSettings, NoPosition, InDungeon, UnknownBuilding, NoRynthNav }
 
@@ -253,6 +263,7 @@ internal sealed class OutdoorHunt
     public void Start(DateTime now, Vec at, Vec? centre = null)
     {
         Active = true;
+        _sawMesh = false;
         Anchor = centre ?? at;
         TargetId = 0;
         _skip.Clear();
@@ -444,6 +455,18 @@ internal sealed class OutdoorHunt
         if ((now - _lastPick).TotalSeconds < PickEverySec)
             return new Decision(_roaming ? Act.None : Act.Idle);
         _lastPick = now;
+        // Until the map is found under the character once: none at all means no map data here. Later, a spot
+        // off the mesh (a crumb in a mapped area) goes the usual way: monsters left out, then StepBack. Asked
+        // only with a monster in range (the walks to them are what it would have left out, one by one).
+        if (!_sawMesh && !IsIndoorCell(meCell) && candidates.Count > 0 && candidates[0].Distance <= RangeYd)
+        {
+            if (_path(me, me).Status == PathStatus.NoMesh)
+            {
+                if (_note != NoMapNote) Note = NoMapNote;
+                return new Decision(Act.Idle, Why: "no map");
+            }
+            _sawMesh = true;
+        }
         if (Pick != PickMode.Nearest) return PickPack(now, me, meCell, candidates, routeDone);
         _viable.Clear();
         int asked = 0, mySide = 0;

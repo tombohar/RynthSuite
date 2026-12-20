@@ -48,6 +48,7 @@ internal sealed class LegacyAdvancedSettingsUi
         ImGui.Unindent();
     }
     private static readonly string[] NavLabelModeNames = { "Off", "Numbers", "Numbers and names" };
+    private static readonly string[] NavRingStyleNames = { "Flat", "Band" };
     private const string NavResumeNearestTip =
         "On: starting the macro, loading a Circular or Linear route, and carrying on after a fight, loot, buff or door\n" +
         "that moved you 10 yd or more all head for the closest waypoint on the route. A waypoint you have already\n" +
@@ -741,6 +742,10 @@ internal sealed class LegacyAdvancedSettingsUi
                     ImGui.SetTooltip("A target at or under this health is finished with the weapon in hand\n" +
                                      "(same kind of weapon only). A swap under way always completes. 0 = off.");
                 ImGui.SetNextItemWidth(150);
+                ImGui.SliderInt("Weapon Swaps Per Minute", ref _settings.WeaponSwapsPerMinute, 0, 30);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Past this many, it keeps the weapon in hand. 0 = no limit.");
+                ImGui.SetNextItemWidth(150);
                 ImGui.SliderInt("Weakness Swap Min Gain %", ref _settings.WeaponSwapMinGainPct, 0, 200);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip("Auto (weakness) picks only: swap to another element only when it does at least this\n" +
@@ -777,6 +782,14 @@ internal sealed class LegacyAdvancedSettingsUi
                 ImGui.Checkbox("Summon Pets", ref _settings.SummonPets);
                 ImGui.SetNextItemWidth(120);
                 ImGui.InputInt("Pet Min Monsters", ref _settings.PetMinMonsters);
+                ImGui.SetNextItemWidth(120);
+                if (ImGui.InputInt("Pet Refill At Charges", ref _settings.PetRefillAtCharges))
+                    _settings.PetRefillAtCharges = Math.Clamp(_settings.PetRefillAtCharges, 0, 999);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Refill an essence with an Encapsulated Spirit once it holds this many charges or fewer.\n0 = only when it is empty.");
+                ImGui.Checkbox("Pet Refill While Manual", ref _settings.PetRefillWhileManual);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Keep refilling the listed essences while the bot is off, only when the character is idle. Never summons.");
                 break;
 
             case "Spell Combat":
@@ -953,6 +966,10 @@ internal sealed class LegacyAdvancedSettingsUi
 
                 ImGui.Spacing();
                 ImGui.Text("Nav Marker Display");
+                ImGui.SetNextItemWidth(120);
+                ImGui.Combo("Ring Style", ref _settings.NavRingStyle, NavRingStyleNames, NavRingStyleNames.Length);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Flat: thin rings lying on the floor, the same in every client. Band: the client's own ring.");
                 ImGui.SetNextItemWidth(120);
                 ImGui.SliderFloat("Ring Thickness", ref _settings.NavRingThickness, 1.0f, 16.0f, "%.0f");
                 ImGui.SetNextItemWidth(120);

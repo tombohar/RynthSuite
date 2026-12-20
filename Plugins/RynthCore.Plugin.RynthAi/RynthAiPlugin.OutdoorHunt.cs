@@ -29,6 +29,7 @@ public sealed partial class RynthAiPlugin
     private BuildingMap? _huntBuildings;
     private long _huntPortalsAt;
     private string _huntNoteLogged = "";
+    private bool _huntNoMapSaid;   // the no-map note went to chat since the hunt was last started
     private bool _huntOnLoginPending;        // Hunt On Login: read at login, run once by TickLoginAutoStart
     private bool _huntResumePending;         // the macro's stop ended the hunt: it starts again with the macro (HuntResume)
     private NavRouteParser? _huntResumeRoute; // the empty route the stop left (another one loaded = the player moved on)
@@ -319,6 +320,7 @@ public sealed partial class RynthAiPlugin
         _dunPatrolActive = false;   // the hunt's route replaces the patrol's
         CopyHuntSettings(s);
         var centre = OutdoorHunt.CentreToKeep(lastCentre, me, _hunt.RadiusYd);
+        _huntNoMapSaid = false;
         _hunt.Start(RynthClock.Now, me, centre);
         string whereFrom = centre is OutdoorHunt.Vec c
             ? $"the Hunt Radius still round where it started ({me.FlatDistanceTo(c):0} yd from here): "
@@ -533,6 +535,13 @@ public sealed partial class RynthAiPlugin
         // doors aren't known.
         bool indoors = OutdoorHunt.IsIndoorCell(cell);
         _hunt.Track(me, indoors);
+        // RynthNav is walking you somewhere: the walk in hand is dropped (it was planned from somewhere else),
+        // and the next is planned from wherever RynthNav leaves you.
+        if (RynthNavWalkHoldsNav)
+        {
+            if (s.CurrentRoute.Points.Count > 0) InstallHuntRoute(s, Array.Empty<OutdoorHunt.Vec>());
+            return;
+        }
         // Only when the arbiter's last decision left the character free (a fight, loot, buffs, salvage come first).
         if (_activity != BotActivity.Navigating && _activity != BotActivity.Idle) return;
 
@@ -542,7 +551,7 @@ public sealed partial class RynthAiPlugin
         // The buildings round it (cell.dat): into them through their doors, out of the one it is in.
         // From inside, RynthNav must plan from a doorstep (RynthNav.Path v3); an older one: the way back out.
         var buildings = HuntBuildings();
-        if (buildings != null) RefreshHuntPortals(buildings);
+        RefreshHuntPortals(buildings);
         OutdoorHunt.Decision d;
         if (indoors && (buildings == null || HuntNavVersion() < 3))
             d = _hunt.Indoors(RynthClock.Now, me, routeDone);
@@ -550,6 +559,7 @@ public sealed partial class RynthAiPlugin
         {
             // Out to twice Hunt Range: new picks stay inside it, the one being walked to is kept (OutdoorHunt.KeepFactor).
             _combatManager?.HuntCandidates(_hunt.RangeYd * OutdoorHunt.KeepFactor, _huntCandidates);
+            NoteHuntPortalsDropped(DropNearPortals(_huntCandidates, _huntPortals, HuntPortalKeepAwayM));
             d = _hunt.Tick(RynthClock.Now, me, cell, routeDone, _huntCandidates, HuntPath, buildings);
         }
         foreach (string note in _hunt.PendingNotes)
@@ -557,6 +567,11 @@ public sealed partial class RynthAiPlugin
             if (note == _huntNoteLogged) continue;
             _huntNoteLogged = note;
             Host.Log("[RynthAi] Hunt: " + note);
+            if (note == OutdoorHunt.NoMapNote && !_huntNoMapSaid)
+            {
+                _huntNoMapSaid = true;
+                ChatLine("[RynthAi] Outdoor hunt: " + note);
+            }
         }
         _hunt.ClearNotes();
         switch (d.Act)
@@ -664,7 +679,7 @@ public sealed partial class RynthAiPlugin
     /// goal is always allowed); between doors RynthNav keeps out of portals itself. Read again at most
     /// once a second.
     /// </summary>
-    private void RefreshHuntPortals(BuildingMap map)
+    private void RefreshHuntPortals(BuildingMap? map)
     {
         long now = Environment.TickCount64;
         if (now < _huntPortalsAt) return;
@@ -683,7 +698,8 @@ public sealed partial class RynthAiPlugin
             }
         }
         list.Sort((a, b) => a.Id.CompareTo(b.Id));   // the same portals in the same order: the walks worked out stay
-        map.Portals = list;
+        _huntPortals = list;   // and the picks keep away from them (RynthAiPlugin.HuntPortals.cs)
+        if (map != null) map.Portals = list;
     }
 
     /// <summary>The "RynthNav.Path" version RynthNav serves (0: not loaded). 3 plans from a building's doorstep while inside.</summary>

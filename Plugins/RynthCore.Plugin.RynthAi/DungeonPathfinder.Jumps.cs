@@ -40,6 +40,9 @@ internal static partial class DungeonPathfinder
     internal const double JumpDownStep = 3.0;
     /// <summary>A jump-down costs the path this much walk: any walk round is taken first.</summary>
     internal const double JumpCostMeters = 40.0;
+    /// <summary>A shortcut jump-down (<see cref="ShortcutJumps"/>) costs the hunt's walk this much: taken when the walk
+    /// round is longer by more.</summary>
+    internal const double ShortcutJumpCostMeters = 20.0;
     /// <summary>The jump's power (spacebar held, of 1000): a short hop over the edge.</summary>
     internal const int JumpHoldMs = 300;
     /// <summary>The walk lines up square to the edge from this far back ...</summary>
@@ -63,7 +66,7 @@ internal static partial class DungeonPathfinder
                 if (!graph.ContainsKey(from) || !graph.ContainsKey(to)) continue;
                 var (nx, ny) = d.NormalFrom(from);   // out of from, over the edge
                 if (OwnFloorInside(geo, from, d, -nx, -ny) is not { } top) continue;   // standing on nothing: no jump from there
-                if (FloorInside(geo, to, d, nx, ny, LedgeFloorFallback ? lowest : double.NaN) is not { } low) continue;
+                if (FloorInside(geo, to, d, nx, ny, LedgeFloorFallback ? lowest : double.NaN, near: from) is not { } low) continue;
                 double drop = top - low;
                 if (drop <= LedgeMeters) continue;
                 // Where the walk lines up and jumps from: nobody stands there inside something placed.
@@ -72,6 +75,71 @@ internal static partial class DungeonPathfinder
                 if (!TryLanding(graph, geo, d, nx, ny, top, lowest, solids, out uint land, out double lx, out double ly, out double lz) || land == from) continue;
                 list.Add(new DungeonJump(from, land, d.X, d.Y, top, nx, ny, lx, ly, lz));
             }
+        return list;
+    }
+
+    /// <summary>Walking distance (yd, centre to centre, climbs counted) from start to every cell it reaches; with
+    /// <paramref name="jumps"/>, each also a step from its take-off cell to its landing cell costing the flat distance
+    /// and <paramref name="jumpCostYd"/> (the hunt's shortcut jumps, ShortcutJumps).</summary>
+    internal static Dictionary<uint, double> WalkDistances(Dictionary<uint, DungeonNavNode> graph, uint start, IReadOnlySet<uint>? hazards,
+                                                           IReadOnlyList<DungeonJump>? jumps = null, double jumpCostYd = 0)
+    {
+        Dictionary<uint, List<DungeonJump>>? byFrom = null;
+        if (jumps is { Count: > 0 })
+        {
+            byFrom = new Dictionary<uint, List<DungeonJump>>();
+            foreach (var j in jumps)
+            {
+                if (!byFrom.TryGetValue(j.From, out var l)) byFrom[j.From] = l = new List<DungeonJump>();
+                l.Add(j);
+            }
+        }
+        var dist = new Dictionary<uint, double> { [start] = 0 };
+        var pq = new PriorityQueue<uint, double>();
+        pq.Enqueue(start, 0);
+        while (pq.TryDequeue(out uint c, out double d))
+        {
+            if (d > dist[c] || !graph.TryGetValue(c, out var n)) continue;
+            foreach (uint nb in n.Neighbors)
+            {
+                if (!graph.TryGetValue(nb, out var o) || IsDropEdge(n, o)) continue;
+                if (hazards != null && hazards.Contains(nb)) continue;
+                double nd = d + Math.Sqrt(Sq((o.NS - n.NS) * 240.0) + Sq((o.EW - n.EW) * 240.0)) + Math.Abs(o.Z - n.Z);
+                if (dist.TryGetValue(nb, out double old) && old <= nd) continue;
+                dist[nb] = nd;
+                pq.Enqueue(nb, nd);
+            }
+            if (byFrom != null && byFrom.TryGetValue(c, out var js))
+                foreach (var j in js)
+                {
+                    if (!graph.ContainsKey(j.Land) || (hazards != null && hazards.Contains(j.Land))) continue;
+                    double nd = d + Math.Sqrt(Sq(j.LandX - j.X) + Sq(j.LandY - j.Y)) + jumpCostYd;
+                    if (dist.TryGetValue(j.Land, out double old) && old <= nd) continue;
+                    dist[j.Land] = nd;
+                    pq.Enqueue(j.Land, nd);
+                }
+        }
+        return dist;
+    }
+
+    // ── Shortcuts (2026-12-05) ───────────────────────────────────────────────────
+    // Thread 0x0192 (2026-12-05 report: the patrol missed important jumps): ten pits on two
+    // levels, each a 2 m hop off a bridge or a platform, and 77-120 m round by the stairs. A jump-down was one way, so
+    // the hunt took one only when nothing else was left. One whose landing walks back up to where it jumped from strands
+    // nobody: it is a shortcut, and the hunt's walks take it when it saves more than ShortcutJumpCostMeters.
+
+    /// <summary>The jumps whose landing walks back (on foot, round <paramref name="hazards"/>) to the take-off cell.</summary>
+    internal static List<DungeonJump> ShortcutJumps(Dictionary<uint, DungeonNavNode> graph, IReadOnlyList<DungeonJump> jumps,
+                                                    IReadOnlySet<uint>? hazards)
+    {
+        var list = new List<DungeonJump>();
+        var back = new Dictionary<uint, Dictionary<uint, double>>();
+        foreach (var j in jumps)
+        {
+            if (!graph.ContainsKey(j.From) || !graph.ContainsKey(j.Land) || (hazards != null && hazards.Contains(j.Land))) continue;
+            if (!back.TryGetValue(j.Land, out var reach)) back[j.Land] = reach = WalkDistances(graph, j.Land, hazards);
+            if (reach.ContainsKey(j.From)) list.Add(j);
+        }
         return list;
     }
 
@@ -172,12 +240,12 @@ internal static partial class DungeonPathfinder
 
     /// <summary>
     /// A* from <paramref name="start"/> to <paramref name="goal"/> as <see cref="FindPath"/>, and the
-    /// jump-downs as one-way steps (each costs <see cref="JumpCostMeters"/> of walk). Each cell comes with
-    /// the jump taken into it (null: walked). Empty: unreachable even so.
+    /// jump-downs as one-way steps (each costs <paramref name="jumpCostMeters"/> of walk, JumpCostMeters unless
+    /// given). Each cell comes with the jump taken into it (null: walked). Empty: unreachable even so.
     /// </summary>
     internal static List<(uint Cell, DungeonJump? Jump)> FindPathWithJumps(
         uint start, uint goal, Dictionary<uint, DungeonNavNode> graph, IReadOnlyList<DungeonJump> jumps,
-        IReadOnlySet<uint>? hazardCells = null)
+        IReadOnlySet<uint>? hazardCells = null, double jumpCostMeters = JumpCostMeters)
     {
         var path = new List<(uint, DungeonJump?)>();
         if (!graph.ContainsKey(start) || !graph.ContainsKey(goal)) return path;
@@ -188,7 +256,7 @@ internal static partial class DungeonPathfinder
         var open = new PriorityQueue<uint, double>();
         var closed = new HashSet<uint>();
         open.Enqueue(start, H(graph[start], goalNode));
-        double jumpCost = JumpCostMeters / 240.0;   // nav units
+        double jumpCost = jumpCostMeters / 240.0;   // nav units
 
         while (open.Count > 0)
         {

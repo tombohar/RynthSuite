@@ -44,6 +44,8 @@ internal sealed class SessionStatsTracker
     private const uint Int64LuminanceDrawn = 9103;
     // The server's death counter (PropertyInt). The engine serves the player's own record to any thread.
     private const uint IntNumDeaths = 43;
+    // PropertyInt.Level, read with the total XP for the Mini Remote's next-level ETA.
+    private const uint IntLevel = 25;
 
     private const long PollIntervalMs = 500;
     private static readonly TimeSpan SaveInterval = TimeSpan.FromSeconds(30);
@@ -71,6 +73,9 @@ internal sealed class SessionStatsTracker
     private DateTime _nextSaveUtc;
     private bool _saveFailedLogged;
     private int _corpseLogCount;
+    // The latest level and total XP, for the next-level ETA (any thread reads them).
+    private volatile int _level;
+    private long _characterXp;
 
     /// <param name="tag">Log prefix, e.g. "[RynthTracker]".</param>
     /// <param name="saveDirectory">This plugin's own session folder (TrackerSessionStore.DirectoryFor).</param>
@@ -83,6 +88,12 @@ internal sealed class SessionStatsTracker
 
     /// <summary>The latest numbers (any thread). Zeros before login and after logout.</summary>
     public SessionStatsView View => _view;
+
+    /// <summary>The character's level as last read (0 before the first read and after logout). Any thread.</summary>
+    public int Level => _level;
+
+    /// <summary>The character's total experience as last read (0 before the first read and after logout). Any thread.</summary>
+    public long CharacterXp => System.Threading.Interlocked.Read(ref _characterXp);
 
     /// <summary>True while a session is running (pump thread).</summary>
     public bool Active => _active;
@@ -123,6 +134,8 @@ internal sealed class SessionStatsTracker
         _profileHeld = null;
         _nextProfileMs = 0;
         _view = SessionStatsView.Empty;
+        _level = 0;
+        System.Threading.Interlocked.Exchange(ref _characterXp, 0);
         _host.Log($"{_tag} Session ended.");
     }
 
@@ -231,12 +244,17 @@ internal sealed class SessionStatsTracker
     private void Poll(DateTime now, long nowMs)
     {
         if (_playerId == 0 || !_host.HasGetObjectQuadProperty) return;
+        // Level and total XP for the next-level ETA (an unreadable value leaves the last one).
+        if (_host.HasGetObjectIntProperty && _host.TryGetObjectIntProperty(_playerId, IntLevel, out int level) && level > 0)
+            _level = level;
+        long? totalXp = Read(Int64TotalExperience);
+        if (totalXp is long xp && xp > 0) System.Threading.Interlocked.Exchange(ref _characterXp, xp);
         long? bank;
         int source;
         if (ProfileBankLum(nowMs) is long profile) { bank = profile; source = SessionBankSource.Profile; }
         else { bank = Read(Int64BankedLuminance); source = bank.HasValue ? SessionBankSource.Property : 0; }
         _stats.Sample(new SessionSample(
-            Read(Int64TotalExperience),
+            totalXp,
             Read(Int64AvailableLuminance),
             bank,
             Read(Int64LuminanceBanked),

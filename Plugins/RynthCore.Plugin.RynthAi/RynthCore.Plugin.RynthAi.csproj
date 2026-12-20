@@ -48,6 +48,8 @@
     <Compile Include="..\Shared\RynthNavPathApi.cs" Link="Shared\RynthNavPathApi.cs" />
     <!-- Reading our hits out of the combat log (victim + amount); RynthTracker reads the same lines. -->
     <Compile Include="..\Shared\CombatText.cs" Link="Shared\CombatText.cs" />
+    <!-- Where the client's .dat files are (2026-12-14; API v102, rynth-host's is the link client's folder). -->
+    <Compile Include="..\Shared\ClientDataFolder.cs" Link="Shared\ClientDataFolder.cs" />
     <!-- One logged, guarded way to use an object (who used what, and why). -->
     <Compile Include="..\Shared\UseAudit.cs" Link="Shared\UseAudit.cs" />
     <!-- One server under two spellings (announced world name, launcher name): the compact key that finds its folder. -->
@@ -67,6 +69,7 @@
     <Compile Include="..\Shared\KillCounter.cs" Link="Shared\KillCounter.cs" />
     <Compile Include="..\Shared\TrackerSessionStore.cs" Link="Shared\TrackerSessionStore.cs" />
     <Compile Include="..\Shared\SessionStats.cs" Link="Shared\SessionStats.cs" />
+    <Compile Include="..\Shared\XpReport.cs" Link="Shared\XpReport.cs" />
     <Compile Include="..\Shared\SessionStatsTracker.cs" Link="Shared\SessionStatsTracker.cs" />
     <!-- ImGui.NET bound to the engine's cimgui (RynthILT links the same file). -->
     <Compile Include="..\Shared\ImGuiNativeBinding.cs" Link="Shared\ImGuiNativeBinding.cs" />

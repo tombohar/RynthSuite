@@ -41,11 +41,11 @@ internal static class StackedStepTests
 
             DungeonPathfinder.CloseStackedSteps = false;
             DungeonPathfinder.MainRouteNote = null;
-            var old = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, null, null, null, null, out var oldPlan);
+            var old = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, null, null, null, out var oldPlan);
             int oldStacked = Stacked(old.Points, graph, geo);
             DungeonPathfinder.CloseStackedSteps = true;
             DungeonPathfinder.MainRouteNote = null;
-            var route = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, null, null, null, null, out var plan);
+            var route = DungeonPathfinder.BuildExploreRoute(graph, 0x02780369, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, null, null, null, out var plan);
             string note = DungeonPathfinder.MainRouteNote ?? "";
             Console.WriteLine($"    0x0278: as laid {old.Points.Count} points, {oldStacked} stacked, {oldPlan.Order.Count} rooms; now {route.Points.Count} points, {plan.Order.Count} rooms; {note}");
             Check.True(oldStacked >= 1, "as laid, the walk has the step 6 m up in 1 m");

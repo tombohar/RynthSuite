@@ -608,10 +608,15 @@ public sealed partial class RynthNavPlugin : RynthPluginBase
         }
     }
 
+    private long _walkTickMs = long.MinValue / 2;   // the last tick that walked a goto
+
+    /// <summary>A goto is walking now (not paused, and ticked lately): RynthAi's own walking waits (PluginExports.GetWalkJson).</summary>
+    internal bool WalkingNow => _gotoActive && !_paused && NowMs - _walkTickMs < 5000;
+
     private void ApplyMovement()
     {
         // Paused (RynthNavPlugin.Pause.cs): the trip stays, the walking stops, the d-pad works.
-        if (_gotoActive && !_paused) { _wasGoto = true; StepGoto(); return; }
+        if (_gotoActive && !_paused) { _wasGoto = true; _walkTickMs = NowMs; StepGoto(); return; }
         if (_wasGoto)
         {
             _wasGoto = false;

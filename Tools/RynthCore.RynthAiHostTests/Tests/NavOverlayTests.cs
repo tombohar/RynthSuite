@@ -24,6 +24,7 @@ internal static class NavOverlayTests
     public static void Register(Runner r)
     {
         r.Add("nav overlay: both settings off by default - markers draw exactly as before", OffByDefault);
+        r.Add("nav markers (12-15): a flat ring is 2 triangles a segment in both windings, lying at its height, between radius -/+ half its width; Flat is the default", FlatRing);
         r.Add("nav overlay: number labels over nearby waypoints, upright, facing the character, readable left to right", NumberLabels);
         r.Add("nav overlay: names mode names jumps and checkpoints and hangs actions on the point before", NamesMode);
         r.Add("nav overlay: labels only within range, active point first, nearest next, capped", LabelRangeAndCap);
@@ -88,7 +89,7 @@ internal static class NavOverlayTests
             FakeHost.SetNavPosition(NS0, EW0);
             Px = FakeHost.PlayerPose.X;
             Py = FakeHost.PlayerPose.Y;
-            S = new LegacyUiSettings { CurrentRoute = route, ActiveNavIndex = active, NavHeightOffset = 0f, NavSlopeSink = 0f };
+            S = new LegacyUiSettings { CurrentRoute = route, ActiveNavIndex = active, NavHeightOffset = 0f, NavSlopeSink = 0f, NavRingStyle = 1 };   // Band: rings through Nav3DAddRing, triangles are labels
             if (labels != 0) S.NavLabelMode = labels;
             if (guide) S.NavGuideLine = true;
             R = new NavMarkerRenderer(FakeHost.Create(), S);
@@ -120,6 +121,33 @@ internal static class NavOverlayTests
     }
 
     // ── Tests ───────────────────────────────────────────────────────────
+
+    private static void FlatRing()
+    {
+        var rec = new Recorder();
+        int n = NavMarkerRenderer.FlatRing(rec, 10f, -30.95f, 20f, 1.5f, 0.12f, 0xFF46FF82);
+        Check.Eq(n, 4 * NavMarkerRenderer.FlatRingSegments, "two triangles a segment, each in both windings");
+        // both windings: as many triangles facing up as facing down (the normal's Y from the corners' order)
+        int up = 0, down = 0;
+        foreach (float[] t in rec.Tris)
+        {
+            double ux = t[3] - t[0], uz = t[5] - t[2], vx = t[6] - t[0], vz = t[8] - t[2];
+            double ny = uz * vx - ux * vz;
+            if (ny > 0) up++; else if (ny < 0) down++;
+        }
+        Check.True(up == down && up == 2 * NavMarkerRenderer.FlatRingSegments, $"both windings ({up} one way, {down} the other)");
+        Check.Eq(rec.Tris.Count, n, "as many drawn as counted");
+        bool flat = true, inBand = true;
+        foreach (var (x, y, z) in Vertices(rec.Tris))
+        {
+            if (Math.Abs(y + 30.95f) > 1e-4) flat = false;
+            double r = Math.Sqrt((x - 10) * (x - 10) + (z - 20) * (z - 20));
+            if (Math.Abs(r - 1.44) > 1e-3 && Math.Abs(r - 1.56) > 1e-3) inBand = false;
+        }
+        Check.True(flat, "every corner at the ring's height");
+        Check.True(inBand, "every corner on the inner (1.44) or outer (1.56) edge");
+        Check.Eq(new LegacyUiSettings().NavRingStyle, 0, "Ring Style: Flat by default");
+    }
 
     private static void OffByDefault()
     {

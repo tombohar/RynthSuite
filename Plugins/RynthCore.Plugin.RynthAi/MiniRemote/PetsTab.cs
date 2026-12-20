@@ -131,7 +131,7 @@ internal sealed class PetsTab
 
     /// <summary>Name hints UB's pet scan uses; never sufficient on their own (see <see cref="IsPetDevice"/>).</summary>
     private static bool IsPetNameCandidate(string n)
-        => n.EndsWith(" Essence", StringComparison.OrdinalIgnoreCase)
+        => PetEssenceName.EndsWithEssence(n)
            || LooksLikeHealPet(n) || LooksLikeStaminaPet(n) || LooksLikeCosmeticPet(n);
 
     /// <summary>UseRequiresSkill / UseRequiresSkillSpec is Summoning (appraisal data).</summary>
@@ -415,8 +415,7 @@ internal sealed class PetsTab
     /// <summary>"Fire Banshee Essence (250)" → "Fire Banshee": the part the summoned creature is named after.</summary>
     private static string EssenceBaseName(string essenceName)
     {
-        int i = essenceName.IndexOf(" Essence", StringComparison.OrdinalIgnoreCase);
-        return (i > 0 ? essenceName[..i] : essenceName).Trim();
+        return PetEssenceName.BaseName(essenceName);
     }
 
     private static bool PetMatchesEssence(WorldObject pet, WorldObject essence) => PetMatchesEssence(pet, essence.Name);
@@ -857,6 +856,13 @@ internal sealed class PetsTab
                 if (ImGui.InputInt("Min monsters", ref minMobs)) _ctx.Post(() => { settings.PetMinMonsters = Math.Max(1, minMobs); _ctx.SaveCombatSettings?.Invoke(); });
                 bool refill = settings.PetAutoRefill;
                 if (ImGui.Checkbox("Refill empty essences with Encapsulated Spirit", ref refill)) _ctx.Post(() => { settings.PetAutoRefill = refill; _ctx.SaveCombatSettings?.Invoke(); });
+                int refillAt = settings.PetRefillAtCharges;
+                ImGui.SetNextItemWidth(90);
+                if (ImGui.InputInt("Refill at or below (charges)", ref refillAt)) _ctx.Post(() => { settings.PetRefillAtCharges = Math.Clamp(refillAt, 0, 999); _ctx.SaveCombatSettings?.Invoke(); });
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("0 refills an essence only when it is empty. 3 or 5 refills it before it runs dry.\nNeeds Refill empty essences on, an Encapsulated Spirit in the pack, and the essence listed as a Pet in the Items panel.");
+                bool refillManual = settings.PetRefillWhileManual;
+                if (ImGui.Checkbox("Refill essences while I play by hand (no summoning)", ref refillManual)) _ctx.Post(() => { settings.PetRefillWhileManual = refillManual; _ctx.SaveCombatSettings?.Invoke(); });
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("With the bot off (or Summon Pets off), RynthAi still refills the listed essences, only when you are standing idle: no cast, no attack swing, nothing in flight.\nIt never summons. If the refill drops you out of your combat stance, it puts you back.");
                 ImGui.TextUnformatted("Pet element");
                 ImGui.SameLine();
                 ImGui.SetNextItemWidth(110);

@@ -14,6 +14,9 @@ internal static partial class Program
         Run(nameof(FollowRejoinsWhenOff), FollowRejoinsWhenOff);
         Run(nameof(FollowNeverCutsBack), FollowNeverCutsBack);
         Run(nameof(FollowHeights), FollowHeights);
+        Run(nameof(FollowRejoinsAhead), FollowRejoinsAhead);
+        Run(nameof(FollowStallsWhenGettingNowhere), FollowStallsWhenGettingNowhere);
+        Run(nameof(FollowShortWalk), FollowShortWalk);
     }
 
     // An L: 100 yd east, then 100 yd north.
@@ -71,6 +74,62 @@ internal static partial class Program
         bool threw = false;
         try { _ = new TripFollow(1, 0, new[] { new WorldPt(0, 0, 0) }); } catch (ArgumentException) { threw = true; }
         Check(threw, "one point isn't a walk");
+    }
+
+    private static void FollowRejoinsAhead()
+    {
+        var f = new TripFollow(1, 0, LWalk());
+        f.Aim(1050, 1000, out _, out _);
+        // Knocked off beside a spot 10 yd behind the progress: never aim back past where you had got to.
+        WorldPt a = f.Aim(1040, 970, out double off, out _);
+        Near(off, 30, 1e-6, "30 yd off, nearest point behind the progress");
+        Near(a.X, 1050 + TripFollow.RejoinUnits, 1e-6, "rejoins just ahead of the progress, not behind it");
+    }
+
+    private static void FollowStallsWhenGettingNowhere()
+    {
+        var f = new TripFollow(1, 0, LWalk());
+        bool stalled = false;
+        // Walking along it: never stalled, however long.
+        for (int i = 0; i <= 20; i++) { f.Aim(1000 + i * 3, 1000, out double off, out _); stalled |= f.Stalled(off, i * 700); }
+        Check(!stalled, "headway along the walk: never stalled");
+        // Turning on the spot: stalled once NoProgressMs has passed, not before.
+        long t = 20 * 700;
+        f.Aim(1060, 1000, out double at, out _);
+        f.Stalled(at, t + 2000);
+        Check(!f.Stalled(at, t + TripFollow.NoProgressMs - 100), "not yet");
+        Check(f.Stalled(at, t + TripFollow.NoProgressMs + 700), "no headway for NoProgressMs: stalled");
+
+        // A break (a pause, a portal) starts the clock again.
+        var g = new TripFollow(1, 0, LWalk());
+        g.Aim(1050, 1000, out double o, out _);
+        g.Stalled(o, 0);
+        Check(!g.Stalled(o, 60_000), "after a gap the clock starts again");
+
+        // Far off the walk and walking back to it is headway, though the progress stands still.
+        var h = new TripFollow(1, 0, LWalk());
+        h.Aim(1050, 1000, out o, out _);
+        h.Stalled(o, 0);
+        stalled = false;
+        for (int i = 1; i <= 12; i++) { h.Aim(1050, 900 + i * 6, out o, out _); stalled |= h.Stalled(o, i * 700); }
+        Check(!stalled, "getting closer to the walk: not stalled");
+        // Stuck out there (no closer): stalled.
+        for (int i = 13; i <= 20; i++) { h.Aim(1050, 972, out o, out _); stalled |= h.Stalled(o, i * 700); }
+        Check(stalled, "off the walk and getting no closer: stalled");
+
+        // Swinging across the off-the-walk line doesn't keep starting the clock again.
+        var k = new TripFollow(1, 0, LWalk());
+        k.Aim(1050, 1000, out o, out _);
+        k.Stalled(o, 0);
+        stalled = false;
+        for (int i = 1; i <= 12; i++) { k.Aim(1050, i % 2 == 0 ? 987 : 985, out o, out _); stalled |= k.Stalled(o, i * 700); }
+        Check(stalled, "rocking at the edge of the walk: stalled");
+    }
+
+    private static void FollowShortWalk()
+    {
+        Check(TripFollow.Short(0, 0, 36, 0), "36 yd: short");
+        Check(!TripFollow.Short(0, 0, TripFollow.ShortUnits + 1, 0), "past ShortUnits: kept to the path");
     }
 
     private static void FollowHeights()

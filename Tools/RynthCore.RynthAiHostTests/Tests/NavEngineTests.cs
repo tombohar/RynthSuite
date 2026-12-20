@@ -50,8 +50,10 @@ internal static class NavEngineTests
         r.Add("nav engine (11-28): back from a fight, a clear walk to the waypoint (or a map that can't say): nothing changes", InSightClearOrUnknown);
         r.Add("nav engine (11-28): back from a fight, only the leg out of the waypoint in sight: goes on from there, passing over it", InSightAhead);
         r.Add("nav engine (11-28): back from a fight, nothing of the route near in sight: the map's way to the waypoint", InSightNoneFallsBack);
+        r.Add("nav engine (12-15): no straight walk to the next waypoint on the same level: the map's way there at once", NoStraightWalkSameLevel);
         r.Add("nav engine (11-28): a fight during the walk to the route in sight: looked at again from where it ends", InSightInterrupted);
         r.Add("nav engine (11-28): Lugian Excavations 0x02E7 on the real dats: the patrol's legs are clear walks, the 18:56 wall stuck isn't, and the route in sight is found from there and from the rooms off the route (if the dats are here)", InSightLugianRealDats);
+        r.Add("use when passing (12-09): Lugian Excavations 0x02E7 on the real dats: an object along a patrol leg is in sight, one behind the 18:56 stuck's wall isn't (if the dats are here)", UseWhenPassingSightLugianRealDats);
         r.Add("nav engine (11-29): the map's long way back through fight after fight: planned again after each while it gets nearer; three that bring it no nearer end it", LongWalkThroughFights);
         r.Add("nav engine (11-29): the nearest waypoint on foot (the patrol's start with nothing in sight): the shortest walk of the nearest few and the old start", NearestOnFootPick);
         r.Add("nav engine: Go To Closest Waypoint off keeps the last waypoint (hazard/corpse still rejoin)", ResumeNearestOff);
@@ -861,6 +863,7 @@ internal static class NavEngineTests
             var nav = new Nav(Square(), idx: 2, planner: p);
             nav.E.KeepWaypointAfterPause = () => true;
             nav.Tick();
+            p.SightAsks.Clear();   // the walk to [2] from the start, asked once on its first tick (12-15)
             nav.E.Stop();
             At(14, 52);
             nav.Run(1.0);
@@ -873,13 +876,36 @@ internal static class NavEngineTests
 
         // A pause that hardly moved the character (half a yard): nothing between, nothing asked.
         FakeHost.Reset(); At(14, 40);
-        var q = new FakePlanner { InSight = _ => false };
+        var q = new FakePlanner { InSight = ClearFromStart };
         var still = new Nav(Square(), idx: 2, planner: q);
         still.Tick();
+        q.SightAsks.Clear();
         still.E.Stop();
         At(14.5, 40);
         still.Run(1.0);
-        Check.Eq(q.SightAsks.Count, 0, "a pause that moved under 1 yd: not asked");
+        Check.True(q.SightAsks.TrueForAll(a => ReferenceEquals(a.Target, still.S.CurrentRoute.Points[2])), "a pause that moved under 1 yd: no other spot of the route asked about");
+    }
+
+    // The walk to the waypoint is clear from where the character starts (14, 40), behind a wall from anywhere else.
+    private static bool? ClearFromStart(NavPoint _) => _n == 14 && _e == 40;
+
+    // 2026-12-15 (Tusker Cave, the sunken ramp at the portal-in spot): no straight walk to the next waypoint, on the
+    // same level: the map's way there at once (it ran at the ramp's side wall, turning); a clear walk: nothing asked again.
+    private static void NoStraightWalkSameLevel()
+    {
+        FakeHost.Reset(); At(14, 40);
+        var p = new FakePlanner { InSight = _ => false, GivePlan = true };
+        var nav = new Nav(Square(), idx: 2, planner: p);
+        nav.Tick();
+        Check.Eq(LogCount("(no straight walk to [2])"), 1, "the map's way to [2] at once");
+        Check.True(nav.Recovery.Contains("via fake planner"), $"walking it ({nav.Recovery})");
+
+        FakeHost.Reset(); At(14, 40);
+        var q = new FakePlanner { InSight = _ => true, GivePlan = true };
+        var nav2 = new Nav(Square(), idx: 2, planner: q);
+        nav2.Run(1.0);
+        Check.True(q.SightAsks.Count >= 1, "a clear walk: looked at on the way to [2]");
+        Check.Eq(nav2.Recovery, "none", "a clear walk: straight on");
     }
 
     private static void InSightAhead()
@@ -906,7 +932,7 @@ internal static class NavEngineTests
     private static void InSightNoneFallsBack()
     {
         FakeHost.Reset(); At(14, 40);
-        var p = new FakePlanner { InSight = _ => false, GivePlan = true };
+        var p = new FakePlanner { InSight = ClearFromStart, GivePlan = true };
         var nav = new Nav(Square(), idx: 2, planner: p);
         nav.E.KeepWaypointAfterPause = () => true;
         nav.Tick();
@@ -919,7 +945,7 @@ internal static class NavEngineTests
 
         // And no way on the map either: as before (straight on, the stuck escapes if it sticks).
         FakeHost.Reset(); At(14, 40);
-        var q = new FakePlanner { InSight = _ => false };
+        var q = new FakePlanner { InSight = ClearFromStart };
         var nav2 = new Nav(Square(), idx: 2, planner: q);
         nav2.E.KeepWaypointAfterPause = () => true;
         nav2.Tick();
@@ -967,7 +993,7 @@ internal static class NavEngineTests
     {
         FakeHost.Reset(); At(14, 40);
         double walk = 530;
-        var p = new FakePlanner { InSight = _ => false, WalkYd = _ => walk };
+        var p = new FakePlanner { InSight = ClearFromStart, WalkYd = _ => walk };
         var nav = new Nav(Square(), idx: 2, planner: p);
         nav.E.KeepWaypointAfterPause = () => true;
         nav.Tick();
@@ -1083,6 +1109,40 @@ internal static class NavEngineTests
         }
     }
 
+    private static void UseWhenPassingSightLugianRealDats()
+    {
+        string acDir = DunRouteTests.AcDir;
+        if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return; }
+        var loader = new GeometryLoader();
+        if (!loader.Initialize(acDir)) { Console.WriteLine("    (geometry loader failed: " + loader.StatusMessage + ")"); return; }
+        try
+        {
+            var geo = DungeonPathfinder.GetGeometry(0x02E7, loader.CellDat, loader.DungeonLOS);
+            Check.True(geo != null, "Lugian Excavations loaded");
+            if (geo == null) return;
+            var pts = LugianPatrol.Select(p => World(p.X, p.Y, p.Z)).ToList();
+            int n = pts.Count, seen = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var a = pts[i];
+                var b = pts[(i + 1) % n];
+                if (NavRecoveryPlanner.WalkInSightOn(geo, a.NS, a.EW, a.Z * 240.0, b) != true) continue;
+                // A clear walk: an object at the leg's end is in sight from its start.
+                if (RynthAiPlugin.UseWhenPassingInSightOn(geo, a.NS, a.EW, a.Z * 240.0, b.NS, b.EW, b.Z * 240.0)) seen++;
+                else Console.WriteLine($"    [{i}]->[{(i + 1) % n}] a clear walk but the object not in sight");
+            }
+            Check.True(seen >= n - 4, $"objects at the ends of the clear patrol legs are in sight ({seen}/{n})");
+
+            var stuck = World(2 * 192 + 332.13, 0xE7 * 192 - 397.02, 0);
+            var behind = pts[15];
+            Check.False(RynthAiPlugin.UseWhenPassingInSightOn(geo, stuck.NS, stuck.EW, 0, behind.NS, behind.EW, behind.Z * 240.0),
+                "from the 18:56 stuck, an object at [15] (behind the wall) is not in sight");
+            Check.True(RynthAiPlugin.UseWhenPassingInSightOn(geo, stuck.NS, stuck.EW, 0, stuck.NS, stuck.EW, 0),
+                "an object where the character stands is in sight");
+        }
+        finally { DungeonPathfinder.InvalidateCache(); }
+    }
+
     private static void InSightLugianRealDats()
     {
         string acDir = DunRouteTests.AcDir;
@@ -1123,18 +1183,18 @@ internal static class NavEngineTests
             var nav = new Nav(route, idx: 15, other: gp);
             nav.E.KeepWaypointAfterPause = () => true;
             nav.Tick();
+            gp.LastClear = null;   // the walk to [15] from the leg, asked on its first tick (12-15)
             nav.E.Stop();
             AtNav(stuck);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             nav.Run(0.3);
             sw.Stop();
-            string line = FakeHost.Logs.FirstOrDefault(l => l.Contains("walking to the route in sight first")) ?? "(none)";
+            // The route in sight from here ([16]->[17]) is outside the narrow window (12-14: the legs next to the
+            // waypoint only), so it takes the map's way to [15].
+            string line = FakeHost.Logs.FirstOrDefault(l => l.Contains("no spot of the route near it in sight")) ?? "(none)";
             if (line == "(none)") foreach (var l in FakeHost.Logs.Where(l => l.Contains("Nav:"))) Console.WriteLine("      " + l);
-            Check.True(line.Contains("[16]->[17]"), "from there the route is in sight on [16]->[17] (also on the loop's way back, [47]->[48], out of reach)");
+            Check.True(line.Contains("[15]") && line.Contains("the map's way there"), "from there the map's way to [15]: " + line);
             Console.WriteLine($"    from the 18:56 stuck: {line.Replace("Nav: ", "")} [{sw.ElapsedMilliseconds} ms for the ticks]");
-            Check.True(line != "(none)" && gp.LastClear != null, "from there it walks to the route in sight");
-            if (gp.LastClear is { } spot)
-                Check.Eq(NavRecoveryPlanner.WalkInSightOn(geo, stuck.NS, stuck.EW, 0, spot), (bool?)true, "a spot it can walk to straight");
 
             // Every room off the route on the patrol's levels: the patrol heading for the waypoint nearest it, but no clear walk
             // there. How often is a route spot in sight found (the rest go to the map's way, through the doorways)?

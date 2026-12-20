@@ -59,7 +59,7 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
         // The Vision window draws with ImGui.NET bound to the engine's cimgui, in its look.
         RynthCore.Plugin.Shared.ImGuiNativeBinding.Ensure(msg => Host.Log("[RynthVision] " + msg));
         RynthCore.Plugin.Shared.RynthUi.RynthUi.Init(Host);
-        _hostsWindow = Ui.VisionManifest.HostsWindow(Host.HasAmbientLight, Host.HasSetPanelOpen, Host.HasSettingsDrawers, Host.HasUiTheme);
+        _hostsWindow = Ui.VisionManifest.HostsWindow(Host.Version, Host.HasSetPanelOpen, Host.HasSettingsDrawers, Host.HasUiTheme);
         _settings.Load();
         _window    = new LandblockWindow(_terrain);
         _radarRing = new RadarRingOverlay(Host, _settings);
@@ -134,7 +134,8 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
     {
         _terrainAttempted = true;
         var sw = Stopwatch.StartNew();
-        bool ok = _terrain.Initialize();
+        // The host's folder for the client's dats (API v102; rynth-host's is the link client's, not its own).
+        bool ok = _terrain.Initialize(RynthCore.Plugin.Shared.ClientDataFolder.Find(Host));
         if (ok)
             Host.Log($"[RynthVision] Terrain data ready ({sw.Elapsed.TotalMilliseconds:F0} ms).");
         else

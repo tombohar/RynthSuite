@@ -76,6 +76,20 @@ Check(w.LevelBox.ItemCount == s.Levels.Count + 1 && w.LevelBox.IsEnabled, $"leve
 Pump(200);
 Frame("01-loaded");
 
+Console.WriteLine("where the portal drops you in");
+var arrival = s.Markers.FirstOrDefault(m => m.Type == "Arrival");
+Check(arrival != null && arrival.Name.Contains("Rithwic Crypt"), $"an Arrive marker for the entrance portal ({arrival?.Name})");
+if (arrival != null)
+{
+    string hovered = "";
+    void OnHover(string t) => hovered = t;
+    map.HoverText += OnHover;
+    w.MouseMove(OnWindow(map, map.ScreenOf(arrival.Pos))); Pump(150);
+    map.HoverText -= OnHover;
+    Check(hovered.StartsWith("Arrival: from Rithwic Crypt"), $"hovering it names it: {hovered.Split("    ")[0]}");
+    Frame("01b-arrival");
+}
+
 Console.WriteLine("draw: click five floors of the top level");
 int top = s.Levels.Count - 1;
 var floors = s.Floors.Where(f => f.Level == top && !f.Sloped && (f.MaxX - f.MinX) > 3 && (f.MaxY - f.MinY) > 3).ToList();

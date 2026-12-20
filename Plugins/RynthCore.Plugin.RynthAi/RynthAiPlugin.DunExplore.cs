@@ -193,7 +193,8 @@ public sealed partial class RynthAiPlugin
     /// <summary>The door opener gave up on a door (DoorInteractionController): a shut door to an explore.</summary>
     private void NoteExploreDoorRefused(uint doorId, string why)
     {
-        if (_dunExplore is not { Active: true } || doorId == 0) return;
+        if (doorId == 0) return;
+        if (_dunExplore is not { Active: true }) { NotePatrolDoorRefused(doorId, why); return; }
         _exploreRefusedDoors[doorId] = why;
         _dunExplore.NextCheckAt = 0;   // looked at on the next tick
     }

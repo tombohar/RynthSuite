@@ -45,6 +45,8 @@ internal static class LootCorpseTests
         r.Add("corpse: a corpse named late (stored nameless) becomes a Corpse on access", CorpseNamedLateOnAccess);
         r.Add("loot chain: own corpse appears -> claimed -> opened -> item moved into the pack", FullLootChain);
         r.Add("loot chain: 'My Kills Only' loots your kill and skips another player's", OwnershipModes);
+        r.Add("loot chain: your pet's kill is yours, also after the pet is gone; another owner's pet's is not", PetKillIsOwners);
+        r.Add("loot chain: a stranger's pet of your pet's name costs one refused open, and teaches nothing about sharing", PetNameRefusedOnce);
         r.Add("loot chain: an item the cache never saw created is found in the corpse's contents and looted", UnseenItemRescued);
         r.Add("loot chain: without GetContainerContents an unseen item stays unseen (no crash)", UnseenItemOldEngine);
         r.Add("loot chain: an item the client lists but can't read yet holds the finish, and is looted once it reads", UnreadItemHoldsFinish);
@@ -268,6 +270,89 @@ internal static class LootCorpseTests
         Check.True(FakeHost.ExternalMoves.Contains((Gem, Player, 0)),
             "the gem is moved into the main pack (moves: " + string.Join(",", FakeHost.ExternalMoves.Select(m => $"{m.Id:X8}->{m.Target:X8}")) + ")");
         Check.False(FakeHost.Uses.Contains(Gem), "never used (a use can wield)");
+    }
+
+    // "Killed by <pet>.": My Kills Only passed by the corpses your own pet finished.
+    private const uint Pet = 0x80261200, OtherPet = 0x80261201, TheirPet = 0x80261202, Stranger = 0x50000D77;
+    private const uint PetOwnerProp = 44;
+
+    private static void PetUp(uint id, string name, uint owner)
+    {
+        FakeHost.Names[id] = name;
+        FakeHost.ItemTypes[id] = ItemTypeCreature;
+        FakeHost.Positions[id] = (Me0.Cell, Me0.X + 3.0f, Me0.Y, Me0.Z);
+        FakeHost.InstanceIds[(id, PetOwnerProp)] = owner;
+    }
+
+    private static void PetKillIsOwners()
+    {
+        BaseWorld(corpsePositioned: true);
+        FakeHost.Strings[(Corpse, LongDescKey)] = "Killed by Ember Wisp.";
+        FakeHost.Names[Stranger] = "Passing Stranger";
+        PetUp(Pet, "Ember Wisp", Player);
+        PetUp(OtherPet, "Frost Wisp", Stranger);
+        var bot = new Bot(FakeHost.Create(Player));
+        foreach (uint id in new[] { Corpse, Pet, OtherPet }) bot.Cache.OnCreateObject(id);
+        bot.Cache.Tick();
+
+        Check.Eq(bot.P.KillerForLootRights("Ember Wisp"), Me, "your pet's name reads as you");
+        Check.Eq(bot.P.KillerForLootRights("Frost Wisp"), "Passing Stranger", "another player's pet reads as them");
+        Check.Eq(bot.P.KillerForLootRights("Drudge Ravener"), "Drudge Ravener", "a monster keeps its name");
+
+        // The pet is gone when the corpse is looked at.
+        bot.Cache.OnDeleteObject(Pet);
+        FakeHost.InstanceIds.Remove((Pet, PetOwnerProp));
+        Check.True(bot.HasLootWork(), "looting wants the tick: your pet's kill");
+        bot.Tick(BotActivity.Looting);
+        Check.True(FakeHost.Uses.Contains(Corpse), "the corpse is opened under My Kills Only (before: passed by)");
+
+        FakeHost.Strings[(Corpse, LongDescKey)] = "Killed by Frost Wisp.";
+        var fresh = new Bot(FakeHost.Create(Player));
+        foreach (uint id in new[] { Corpse, OtherPet }) fresh.Cache.OnCreateObject(id);
+        fresh.Cache.Tick();
+        Check.False(fresh.HasLootWork(), "another player's pet's kill is not yours");
+
+        // A fellow's pet, the fellow out of sight: the fellowship list names the owner.
+        var tracker = new FellowshipTracker();
+        void Field(string f, object v) => typeof(FellowshipTracker).GetField(f, Any)!.SetValue(tracker, v);
+        Field("_lastRefresh", DateTime.MaxValue);
+        Field("_memberCache", new Dictionary<int, string> { [unchecked((int)Stranger)] = "Far Fellow" });
+        FakeHost.Names.Remove(Stranger);
+        var grouped = new Bot(FakeHost.Create(Player));
+        grouped.Set("_fellowshipTracker", tracker);
+        grouped.P.InFellowshipOverride = () => true;
+        grouped.S.LootOwnership = 1;   // Fellowship Kills
+        foreach (uint id in new[] { Corpse, OtherPet }) grouped.Cache.OnCreateObject(id);
+        grouped.Cache.Tick();
+        Check.Eq(grouped.P.KillerForLootRights("Frost Wisp"), "Far Fellow", "a fellow's pet reads as the fellow");
+        Check.True(grouped.HasLootWork(), "Fellowship Kills takes a fellow's pet's kill");
+    }
+
+    private static void PetNameRefusedOnce()
+    {
+        BaseWorld(corpsePositioned: true);
+        FakeHost.Strings[(Corpse, LongDescKey)] = "Killed by Ember Wisp.";
+        FakeHost.Names[Stranger] = "Passing Stranger";
+        PetUp(Pet, "Ember Wisp", Player);
+        PetUp(TheirPet, "Ember Wisp", Stranger);
+        var bot = new Bot(FakeHost.Create(Player));
+        bot.P.InFellowshipOverride = () => true;
+        foreach (uint id in new[] { Corpse, TheirPet, Pet }) bot.Cache.OnCreateObject(id);
+        bot.Cache.Tick();
+        Check.Eq(bot.P.KillerForLootRights("Ember Wisp"), Me, "yours is kept over a stranger's of the same name");
+
+        bot.Tick(BotActivity.Looting);
+        Check.True(FakeHost.Uses.Contains(Corpse), "the name reads as yours: it is opened");
+        bot.P.NoteLootRightsText("You do not yet have the right to loot the Corpse of Ancient Water Elemental.");
+        bot.Tick(BotActivity.Looting);
+        Check.True(CorpseFinished(bot), "refused: set aside for good");
+        int opens = FakeHost.Uses.Count(u => u == Corpse);
+        for (int i = 0; i < 5; i++) { bot.Tick(BotActivity.Looting); Thread.Sleep(10); }
+        Check.Eq(FakeHost.Uses.Count(u => u == Corpse), opens, "never opened again");
+        Check.Eq(opens, 1, "one refused open");
+        var shares = bot.Get<RynthCore.Plugin.RynthAi.Loot.LootShareTracker>("_lootShares");
+        Check.Eq(shares.For("Another Fellow", ""), RynthCore.Plugin.RynthAi.Loot.LootShareTracker.Share.Unknown,
+            "the fellowship is not marked as not sharing");
     }
 
     // 2026-10-11, Silentkelpie: a Necrolytic Extract on his own kill, a Keep rule for it, left on

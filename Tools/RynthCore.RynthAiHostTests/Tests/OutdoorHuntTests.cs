@@ -31,6 +31,8 @@ internal static class OutdoorHuntTests
         r.Add("hunt roam: inside the fence only; Hunt Radius anywhere roams Hunt Range round the start; on by default (and the setting)", RoamFenceAndDefaults);
         r.Add("hunt: /ra hunt range|radius answer and cap; status and stop don't toggle it; panel opens the window", Commands);
         r.Add("hunt: the target dies: the next one; no pathfinder: it stands", NextAndNoPathfinder);
+        r.Add("hunt (12-11, no map data): no map under it from the start: it waits and says so, leaving no monster out; tiles found: it hunts", NoMapData);
+        r.Add("hunt (12-11): off the mesh after it was on it (a crumb): not the no-map wait, the monsters go the usual way", OffMeshLater);
         r.Add("hunt: the settings round-trip with the rest (saved, copied, engine payload)", Settings);
         r.Add("hunt (test 10-23): a monster 12 yd away but a 143 yd walk is too far round; the one being walked to is kept past Hunt Range", FarRound);
         r.Add("hunt (test 10-23): at a wall with the monster on its far side: no 1 yd walks every half second; left out after NoFightSec", WallBetween);
@@ -169,7 +171,8 @@ internal static class OutdoorHuntTests
         cost.Start(T0, me);
         var counted = new Nav();
         d = cost.Tick(T0, me, true, Sorted(many), counted.Path);
-        Check.Eq(counted.Calls, cost.PickCandidates, "a path for each of the top few only");
+        // + 1: the first pick asks once whether there's a map under the character (12-11, no map data).
+        Check.Eq(counted.Calls, cost.PickCandidates + 1, "a path for each of the top few only (and the one map check)");
         int target = d.TargetId;
         Check.True(target != 0, "one chosen");
         // Walking to it: kept, even with a bigger pack turning up.
@@ -640,11 +643,16 @@ internal static class OutdoorHuntTests
         public readonly Dictionary<(double, double), (OutdoorHunt.Vec End, double Gap)> Walls = new();
         public int Calls;
         public bool Unavailable;
+        /// <summary>No navmesh tiles anywhere (no map data installed).</summary>
+        public bool NoMesh;
+        /// <summary>Starts here have no mesh under them (a crumb off a mapped area).</summary>
+        public readonly HashSet<(double, double)> NoMeshFrom = new();
 
         public OutdoorHunt.PathResult Path(OutdoorHunt.Vec a, OutdoorHunt.Vec b)
         {
             Calls++;
             if (Unavailable) return new(OutdoorHunt.PathStatus.Unavailable, Array.Empty<OutdoorHunt.Vec>(), 0, 0);
+            if (NoMesh || NoMeshFrom.Contains((a.X, a.Y))) return new(OutdoorHunt.PathStatus.NoMesh, Array.Empty<OutdoorHunt.Vec>(), 0, 0);
             if (Overrides.TryGetValue((b.X, b.Y), out var o)) return o;
             if (Walls.TryGetValue((b.X, b.Y), out var w)) return new(OutdoorHunt.PathStatus.Partial, new[] { w.End }, a.DistanceTo(w.End), w.Gap);
             return new(OutdoorHunt.PathStatus.Ok, new[] { b }, a.DistanceTo(b), 0);
@@ -1115,6 +1123,42 @@ internal static class OutdoorHuntTests
         d = none.Tick(T0, me, true, Sorted(C(1, 1010, 1000, me)), gone.Path);
         Check.Eq(d.Act, OutdoorHunt.Act.Idle, "RynthNav missing: stands");
         Check.Eq(d.Why, "no pathfinder", "and says why");
+    }
+
+    private static void NoMapData()
+    {
+        var me = V(1000, 1000);
+        var h = new OutdoorHunt();
+        h.Start(T0, me);
+        var nav = new Nav { NoMesh = true };
+        var list = Sorted(C(1, 1010, 1000, me), C(2, 1030, 1000, me));
+        var d = h.Tick(T0, me, true, list, nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.Idle, "no map: it stands");
+        Check.Eq(h.Note, OutdoorHunt.NoMapNote, "and says there is no map here");
+        Check.True(h.Note.Contains("/rnav navdata"), "and where to look");
+        Check.True(!h.IsSkipped(1, T0) && !h.IsSkipped(2, T0), "no monster left out for it");
+        d = h.Tick(T0.AddSeconds(5), me, true, list, nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.Idle, "still none: still waits");
+        nav.NoMesh = false;   // the tiles were installed (or it walked onto mapped ground)
+        d = h.Tick(T0.AddSeconds(10), me, true, list, nav.Path);
+        Check.Eq(d.Act, OutdoorHunt.Act.Walk, "map found: it hunts");
+        Check.Eq(d.TargetId, 1, "the nearest");
+    }
+
+    private static void OffMeshLater()
+    {
+        var me = V(1000, 1000);
+        var h = new OutdoorHunt();
+        h.Start(T0, me);
+        var nav = new Nav();
+        var d = h.Tick(T0, me, true, Sorted(C(1, 1010, 1000, me)), nav.Path);
+        Check.Eq(d.TargetId, 1, "on the map: hunting");
+        var crumb = V(1005, 1000);
+        nav.NoMeshFrom.Add((1005, 1000));
+        var list = Sorted(C(2, 1030, 1000, crumb));
+        d = h.Tick(T0.AddSeconds(10), crumb, true, list, nav.Path);
+        Check.True(h.Note != OutdoorHunt.NoMapNote, "off the mesh later: not the no-map note: " + h.Note);
+        Check.True(h.IsSkipped(2, T0.AddSeconds(11)), "the monster goes the usual way (left out, then StepBack)");
     }
 
     private static void FarRound()

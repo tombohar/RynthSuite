@@ -59,6 +59,7 @@ namespace RynthInventory.Tests
                 Run("merge rules", Merge);
                 Run("one server under two spellings", ServerSpellings);
                 Run("search, filters, sort, totals", Search);
+                Run("salvage is named by its material", SalvageMaterial);
                 Run("search by ratings (cd3, cdr 2, vit1)", RatingSearchTests);
                 Run("categories and names", Names);
                 Run("scheduler: login scans", SchedulerLogin);
@@ -276,6 +277,24 @@ namespace RynthInventory.Tests
         }
 
         // ── Merge and search ────────────────────────────────────────────────
+
+        private static void SalvageMaterial()
+        {
+            ItemRecord steel = Item(1, "Salvage", ItemCategory.Salvage, 10), iron = Item(2, "Salvage", ItemCategory.Salvage, 20);
+            ItemRecord named = Item(3, "Salvaged Iron", ItemCategory.Salvage), ring = Item(4, "Gold Ring", ItemCategory.Jewelry);
+            steel.Material = 64; iron.Material = 61; named.Material = 61; ring.Material = 60;
+            Eq(InventoryIndex.DisplayName(steel), "Salvage (" + ItemNames.Material(64) + ")", "the material is added");
+            Eq(InventoryIndex.DisplayName(named), "Salvaged Iron", "not said twice");
+            Eq(InventoryIndex.DisplayName(ring), "Gold Ring", "only salvage");
+
+            var index = InventoryIndex.Build(new[] { Snap("Aelrynth", "tom", "Buffy", Now, steel, iron) }, null, "Aelrynth", "Buffy");
+            InventoryResult all = index.Query(new InventoryQuery());
+            Eq(all.Totals.Count, 2, "a total per material");
+            Eq(all.Rows[0].Item.Id, 2u, "sorted by the shown name: Iron before Steel");
+            InventoryResult found = index.Query(new InventoryQuery { Text = ItemNames.Material(64) });
+            Eq(found.Rows.Count, 1, "found by material in a name search");
+            Eq(found.Totals[0].Name, InventoryIndex.DisplayName(steel), "and totalled under the shown name");
+        }
 
         private static InventoryIndex SampleIndex(out CharacterSnapshot live)
         {

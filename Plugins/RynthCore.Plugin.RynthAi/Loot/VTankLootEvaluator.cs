@@ -502,8 +502,8 @@ public static class VTankLootEvaluator
         {
             VTankNodeTypes.SpellNameMatch                  => MatchSpellNameMatch(itemId, ctx, d),
             VTankNodeTypes.StringValueMatch                => MatchStringValue(item, d),
-            VTankNodeTypes.LongValKeyLE                    => Long(d) is var (val,key) && LongOf(item, key) <= val,
-            VTankNodeTypes.LongValKeyGE                    => Long(d) is var (val,key) && LongOf(item, key) >= val,
+            VTankNodeTypes.LongValKeyLE                    => Long(d) is var (val,key) && Comparable(item, key, out int v) && v <= val,
+            VTankNodeTypes.LongValKeyGE                    => Long(d) is var (val,key) && Comparable(item, key, out int v) && v >= val,
             // VTank compares double keys as floats: 1.2 + 0.09 must still be >= 1.29.
             VTankNodeTypes.DoubleValKeyLE                  => Double(d) is var (val,key) && (float)item.Values(FloatKey(key), 0.0) <= (float)val,
             VTankNodeTypes.DoubleValKeyGE                  => Double(d) is var (val,key) && (float)item.Values(FloatKey(key), 0.0) >= (float)val,
@@ -514,7 +514,7 @@ public static class VTankLootEvaluator
             VTankNodeTypes.MinDamageGE                     => MatchMinDamageGE(item, d),
             VTankNodeTypes.LongValKeyFlagExists            => Long(d) is var (flag,fkey) && (LongOf(item, fkey) & flag) != 0,
             VTankNodeTypes.LongValKeyE                     => Long(d) is var (val,key) && LongOf(item, key) == val,
-            VTankNodeTypes.LongValKeyNE                    => Long(d) is var (val,key) && LongOf(item, key) != val,
+            VTankNodeTypes.LongValKeyNE                    => Long(d) is var (val,key) && Comparable(item, key, out int v) && v != val,
             VTankNodeTypes.AnySimilarColor                 => true, // needs portal.dat — optimistic
             VTankNodeTypes.SimilarColorArmorType           => true, // needs portal.dat — optimistic
             VTankNodeTypes.SlotSimilarColor                => true, // needs portal.dat — optimistic
@@ -829,6 +829,14 @@ public static class VTankLootEvaluator
         int v = 0;
         foreach (int k in ImbueKeys) v |= item.Values((LongValueKey)k, 0);
         return v;
+    }
+
+    // A long key's value for <=, >= and !=: false for a grade key on an item with no grade
+    // (T11Keys.IsNoGrade). "= 0" still finds the ungraded ones.
+    private static bool Comparable(WorldObject item, int key, out int value)
+    {
+        value = LongOf(item, key);
+        return !RynthCore.Loot.T11.T11Keys.IsNoGrade(key, value);
     }
     private static (double Val, int Key) Double(IList<string> d) => (ReadDouble(d, 0), ReadInt(d, 1));
     // Buffed long/double helpers store value as double in slot 0 (matching VTank's "Read" of doubles).

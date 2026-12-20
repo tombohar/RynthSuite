@@ -1115,6 +1115,9 @@ public partial class BuffManager : IDisposable
         {
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_buffTimerPath)!);
             var lines = new List<string>();
+            // Keyed to the character's age when it can be read (see BuffTimerAge), else wall-clock as before.
+            bool haveAge = TryReadAge(out double ageNow);
+            DateTime saveNow = RynthClock.Now;
             foreach (var kvp in _ramBuffTimers)
             {
                 var info = kvp.Value;
@@ -1123,16 +1126,26 @@ public partial class BuffManager : IDisposable
                 // server-side, so it must be re-proven by a fresh live read,
                 // not restored from disk as still-active.
                 if (info.IsPermanent) continue;
-                lines.Add($"ram|{kvp.Key}|{info.Expiration.Ticks}|{info.SpellLevel}|{info.SpellName}");
+                if (haveAge)
+                    lines.Add(BuffTimerAge.Format(BuffTimerAge.RamTag, 0, kvp.Key, info.Expiration, info.Expiration, info.SpellLevel, info.SpellName, ageNow, saveNow));
+                else
+                    lines.Add($"ram|{kvp.Key}|{info.Expiration.Ticks}|{info.SpellLevel}|{info.SpellName}");
             }
             foreach (var kvp in _itemSpellTimers)
             {
                 var info = kvp.Value;
-                lines.Add($"item|{kvp.Key}|{info.CastAt.Ticks}|{info.ExpiresAt.Ticks}|{info.SpellLevel}|{info.SpellName}");
+                if (haveAge)
+                    lines.Add(BuffTimerAge.Format(BuffTimerAge.ItemTag, 0, kvp.Key, info.CastAt, info.ExpiresAt, info.SpellLevel, info.SpellName, ageNow, saveNow));
+                else
+                    lines.Add($"item|{kvp.Key}|{info.CastAt.Ticks}|{info.ExpiresAt.Ticks}|{info.SpellLevel}|{info.SpellName}");
             }
+            // Age-keyed lines still waiting for the age to be readable: written back as they were read,
+            // so a save before the restore doesn't drop them.
+            foreach (string[] pending in _pendingAgeLines) lines.Add(string.Join("|", pending));
+            foreach (int fam in _auraOnPlayer) lines.Add($"auraplayer|{fam}");
             // Last: a build from before the shield's lines reads them as old-style lines that
             // expired long ago (no exception, so the lines above are loaded either way).
-            SaveShieldTimers(lines);
+            SaveShieldTimers(lines, haveAge, ageNow, saveNow);
             // The "char doesn't know this spell" blacklist is NO LONGER persisted.
             // Persisting it meant one lag-induced no-chat timeout permanently
             // poisoned a KNOWN spell across all future sessions, collapsing the
@@ -1143,6 +1156,27 @@ public partial class BuffManager : IDisposable
         catch { }
     }
 
+    // ── Age-keyed timers (a 2026-12-17 #rynthsuite Discord ask) ─────────────────────────────────────
+    private readonly CharacterAgeClock _ageClock = new();
+    private readonly List<string[]> _pendingAgeLines = new();
+    private long _nextAgeRestoreTryMs;
+
+    /// <summary>The character's age (seconds played) now; false while the property can't be read.</summary>
+    private bool TryReadAge(out double ageNow)
+    {
+        DateTime now = RynthClock.Now;
+        if (_host.HasGetObjectIntProperty)
+        {
+            uint pid = _host.GetPlayerId();
+            if (pid != 0 && _host.TryGetObjectIntProperty(pid, (uint)CharacterAgeClock.PropAge, out int age))
+                _ageClock.Observe(age, now);
+        }
+        return _ageClock.TryNow(now, out ageNow);
+    }
+
+    /// <summary>Age-keyed lines held until the age can be read (a login before the properties arrive).</summary>
+    internal int PendingAgeTimerLines => _pendingAgeLines.Count;
+
     public void LoadBuffTimers()
     {
         if (string.IsNullOrEmpty(_buffTimerPath)) return;
@@ -1152,9 +1186,26 @@ public partial class BuffManager : IDisposable
             _ramBuffTimers.Clear();
             _itemSpellTimers.Clear();
             _shieldSpellTimers.Clear();
+            _pendingAgeLines.Clear();
             foreach (string line in System.IO.File.ReadAllLines(_buffTimerPath))
             {
                 string[] p = line.Split('|');
+                if (p[0] == "auraplayer")
+                {
+                    if (p.Length >= 2 && int.TryParse(p[1], out int auraFam)) _auraOnPlayer.Add(auraFam);
+                    continue;
+                }
+                if (BuffTimerAge.IsAgeTag(p[0]))
+                {
+                    // A hot reload: the character never logged out, so the wall-clock ticks in the line
+                    // are right and the age clock may be anchored late. Otherwise the age decides, and
+                    // when it can't be read yet the line waits (never a guess).
+                    if (!BuffTimerAge.TryParse(p, out AgedTimerLine aged)) continue;
+                    if (CarriedOverSession) RestoreAgedTimer(aged, byAge: false, 0, RynthClock.Now);
+                    else if (TryReadAge(out double ageNow)) RestoreAgedTimer(aged, byAge: true, ageNow, RynthClock.Now);
+                    else _pendingAgeLines.Add(p);
+                    continue;
+                }
                 if (LoadShieldTimer(p)) continue;
 
                 if (p[0] == "item" && p.Length >= 6)
@@ -1192,12 +1243,76 @@ public partial class BuffManager : IDisposable
                         _ramBuffTimers[family] = new RamTimerInfo { Expiration = expiration, SpellLevel = level, SpellName = name };
                 }
             }
-            int total = _ramBuffTimers.Count + _itemSpellTimers.Count + _shieldSpellTimers.Count;
-            if (total > 0)
-                RoutineChat.Diagnostic(_host, $"[RynthAi] Restored {_ramBuffTimers.Count} player + {_itemSpellTimers.Count} item spell timer(s)" +
-                                  (_shieldSpellTimers.Count > 0 ? $" + {_shieldSpellTimers.Count} on the shield." : "."));
+            ReportRestored();
         }
         catch { }
+    }
+
+    private void ReportRestored()
+    {
+        int total = _ramBuffTimers.Count + _itemSpellTimers.Count + _shieldSpellTimers.Count;
+        if (total > 0)
+            RoutineChat.Diagnostic(_host, $"[RynthAi] Restored {_ramBuffTimers.Count} player + {_itemSpellTimers.Count} item spell timer(s)" +
+                              (_shieldSpellTimers.Count > 0 ? $" + {_shieldSpellTimers.Count} on the shield." : "."));
+    }
+
+    /// <summary>
+    /// Puts one age-keyed line back. What is already held wins: a cast made this session, and for a
+    /// player buff the live enchantment read (once it has run, a restored player timer is not added,
+    /// so a buff the server no longer has can't come back).
+    /// </summary>
+    private void RestoreAgedTimer(AgedTimerLine t, bool byAge, double ageNow, DateTime now)
+    {
+        DateTime expiresAt, castAt;
+        if (byAge)
+        {
+            if (BuffTimerAge.RemainingSeconds(ageNow, t.ExpiresAge) <= 0) return;
+            expiresAt = BuffTimerAge.FromAge(ageNow, now, t.ExpiresAge);
+            castAt = t.Tag == BuffTimerAge.RamTag ? expiresAt : expiresAt - TimeSpan.FromSeconds(Math.Max(0, t.ExpiresAge - t.CastAge));
+        }
+        else
+        {
+            expiresAt = new DateTime(t.ExpiresTicks);
+            castAt = new DateTime(t.CastTicks);
+        }
+        if (expiresAt <= now) return;
+        int family = new SpellInfo(0, t.Name).Family;
+        switch (t.Tag)
+        {
+            case BuffTimerAge.RamTag:
+                if (_liveBuffsRefreshed || _ramBuffTimers.ContainsKey(family)) return;
+                _ramBuffTimers[family] = new RamTimerInfo { Expiration = expiresAt, SpellLevel = t.Level, SpellName = t.Name };
+                break;
+            case BuffTimerAge.ItemTag:
+                if (_itemSpellTimers.ContainsKey(family)) return;
+                _itemSpellTimers[family] = new ItemSpellRecord { CastAt = castAt, ExpiresAt = expiresAt, SpellLevel = t.Level, SpellName = t.Name };
+                break;
+            case BuffTimerAge.ShieldTag:
+                long key = ShieldKey(unchecked((int)t.Id), t.Family);
+                if (_shieldSpellTimers.ContainsKey(key)) return;
+                _shieldSpellTimers[key] = new ItemSpellRecord { CastAt = castAt, ExpiresAt = expiresAt, SpellLevel = t.Level, SpellName = t.Name };
+                break;
+        }
+    }
+
+    /// <summary>
+    /// The age-keyed lines that were waiting for the character's age: restored once it reads. Called
+    /// every heartbeat; while any wait it tries once a second.
+    /// </summary>
+    internal void ResolvePendingAgeTimers()
+    {
+        if (_pendingAgeLines.Count == 0) return;
+        long ms = Environment.TickCount64;
+        if (ms < _nextAgeRestoreTryMs) return;
+        _nextAgeRestoreTryMs = ms + 1000;
+        if (!TryReadAge(out double ageNow)) return;
+        DateTime now = RynthClock.Now;
+        var waiting = _pendingAgeLines.ToArray();
+        _pendingAgeLines.Clear();
+        foreach (string[] p in waiting)
+            if (BuffTimerAge.TryParse(p, out AgedTimerLine aged)) RestoreAgedTimer(aged, byAge: true, ageNow, now);
+        ReportRestored();
+        SaveBuffTimers();
     }
 
     public void Dispose() { }
@@ -1505,6 +1620,7 @@ public partial class BuffManager : IDisposable
 
     public void OnHeartbeat()
     {
+        ResolvePendingAgeTimers();
         bool track = _settings.IsMacroRunning && _vitals.MaxHealth > 0;
         NoteKitProgress();   // every heartbeat: the vitals step is not reached while the kit's heal motion plays
         _healHold = "";
@@ -2965,12 +3081,25 @@ public partial class BuffManager : IDisposable
         if (playerId == 0) return false;
         if (HeldCastBlocksItemUse(out string heldWhy)) return VitalNo(heldWhy);
         if (fromPack) _host.Log($"[RynthAi] Vitals: using {kit.Name} from the pack.");
-        _host.UseOnFor(unchecked((uint)kit.Id), playerId, "Buff", "vitals: healing kit on yourself");
+        UseKitOnSelf(kit, playerId, "vitals: healing kit on yourself");
         _lastCastAttempt = RynthClock.Now;
         MarkKitUsed();
         NoteKitInFlight(kit);
         NoteHealSent(kit.Name ?? "healing kit");
         return true;
+    }
+
+    /// <summary>
+    /// A kit on the player. One whose Usable (int 16) names no target (its high word is 0: a server's one-click
+    /// kits, such as Project ACX's) takes a plain use: the retail client and others refuse to use it on anything.
+    /// </summary>
+    private void UseKitOnSelf(WorldObject kit, uint playerId, string why)
+    {
+        int usable = kit.Values(16, 0);
+        if (usable > 0 && (usable & unchecked((int)0xFFFF0000)) == 0)
+            _host.UseFor(unchecked((uint)kit.Id), "Buff", why);
+        else
+            _host.UseOnFor(unchecked((uint)kit.Id), playerId, "Buff", why);
     }
 
     /// <summary>
@@ -3014,7 +3143,7 @@ public partial class BuffManager : IDisposable
         if (playerId == 0) return false;
         if (HeldCastBlocksItemUse(out _)) return false;
         _host.Log($"[RynthAi] Vitals: using {kit.Name} from the pack.");
-        _host.UseOnFor(unchecked((uint)kit.Id), playerId, "Buff", "vitals: stamina kit on yourself");
+        UseKitOnSelf(kit, playerId, "vitals: stamina kit on yourself");
         _vitalActionsSent++;
         _lastCastAttempt = RynthClock.Now;
         MarkKitUsed(stamina: true);
@@ -3684,9 +3813,10 @@ public partial class BuffManager : IDisposable
     /// <summary>
     /// Buffing casts only spells that stay on (2026-11-27): never a heal for health, stamina or mana
     /// (Heal Self, Revitalize, Mana Boost, Stamina to Mana and the other transfers; the vitals do
-    /// those, at Heal At and the like) and never a dispel, even when a list or a buff profile names
-    /// one. Lasting boosts (Regeneration, Rejuvenation, Mana Renewal) stay. The spell catalog decides
-    /// (a duration above 0 and a family that isn't a dispel); a spell it doesn't know goes by name.
+    /// those, at Heal At and the like), never a dispel and never a debuff (a Void damage-over-time
+    /// spell or a curse lasts too), even when a list or a buff profile names one. Lasting boosts
+    /// (Regeneration, Rejuvenation, Mana Renewal) stay. The spell catalog decides (a duration above
+    /// 0, not a debuff, and a family that isn't a dispel); a spell it doesn't know goes by name.
     /// Spotted by SilentKelpie (rynth PR #12); re-implemented here.
     /// </summary>
     internal static bool IsLastingBuff(int spellId)
@@ -3694,7 +3824,7 @@ public partial class BuffManager : IDisposable
         SpellCatalog.EnsureLoaded();
         SpellCatalogEntry? c = SpellCatalog.Get(spellId);
         if (c != null)
-            return c.DurationSec > 0 && !c.FamilyName.Contains("Dispel", StringComparison.OrdinalIgnoreCase);
+            return c.DurationSec > 0 && !c.IsDebuff && !c.FamilyName.Contains("Dispel", StringComparison.OrdinalIgnoreCase);
         return !IsVitalOrDispelName(SpellTableStub.GetById(spellId)?.Name ?? "");
     }
 
@@ -3907,6 +4037,21 @@ public partial class BuffManager : IDisposable
         }
     }
 
+    // Weapon aura families a live read has shown on the player (later-era servers). Kept in bufftimers.txt
+    // ('auraplayer|family') so a relog knows before the first read.
+    private readonly HashSet<int> _auraOnPlayer = new();
+    internal bool AuraSeenOnPlayer(int family) => _auraOnPlayer.Contains(family);
+
+    private bool AuraJudgedFromPlayer(SpellInfo spell)
+    {
+        if (!WeaponAuraRules.IsWeaponAura(spell.Name)) return false;
+        bool onNow = _ramBuffTimers.TryGetValue(spell.Family, out RamTimerInfo? t)
+                     && !(t.IsPermanent && _settings.CastBuffsOverItemBuffs);
+        double? since = _itemSpellTimers.TryGetValue(spell.Family, out ItemSpellRecord? it)
+            ? (RynthClock.Now - it.CastAt).TotalSeconds : null;
+        return WeaponAuraRules.UsePlayerEnchantments(true, onNow, _auraOnPlayer.Contains(spell.Family), since);
+    }
+
     private bool IsBuffActive(int spellId, int? rebufferSecOverride = null)
     {
         var targetSpell = SpellTableStub.GetById(spellId);
@@ -3946,8 +4091,10 @@ public partial class BuffManager : IDisposable
         // every tick, so logging here would spam. The actual cast announces
         // itself via the existing "Casting: X" line in CheckAndCastSelfBuffs.
 
-        // Item spells (armor banes, Impenetrability) tracked in their own dictionary.
-        if (IsItemEnchantment(targetSpell.Name))
+        // Item spells (armor banes, Impenetrability) tracked in their own dictionary. A weapon aura that
+        // the server puts on the player (later-era servers) is a player buff: judged below from the
+        // live enchantments, like every other (WeaponAuraRules).
+        if (IsItemEnchantment(targetSpell.Name) && !AuraJudgedFromPlayer(targetSpell))
         {
             if (_itemSpellTimers.TryGetValue(targetSpell.Family, out ItemSpellRecord? itemTimer))
             {
@@ -4319,7 +4466,10 @@ public partial class BuffManager : IDisposable
         var preservedItemTimers = new Dictionary<int, RamTimerInfo>();
         foreach (var kvp in _ramBuffTimers)
         {
-            if (kvp.Value.Expiration > RynthClock.Now && IsItemEnchantment(kvp.Value.SpellName))
+            // A weapon aura the server puts on the player is not kept past the live read: when the read no
+            // longer holds it (expired, dispelled, death) it is gone, not carried on its old timer.
+            if (kvp.Value.Expiration > RynthClock.Now && IsItemEnchantment(kvp.Value.SpellName)
+                && !_auraOnPlayer.Contains(kvp.Key))
                 preservedItemTimers[kvp.Key] = kvp.Value;
         }
 
@@ -4332,6 +4482,12 @@ public partial class BuffManager : IDisposable
             {
                 _host.Log($"[BuffDiag] refresh DROP: id={spellIds[i]} unresolved by SpellTableStub (no name) — would never re-add to RAM timers");
                 continue;
+            }
+
+            // A weapon aura in the player's own registry: this server puts them on the player.
+            if (WeaponAuraRules.IsWeaponAura(spellInfo.Name) && _auraOnPlayer.Add(spellInfo.Family))
+            {
+                _host.Log($"[BuffDiag] weapon aura '{spellInfo.Name}' (fam={spellInfo.Family}) is on the player: its timer is read from the live enchantments");
             }
 
             double remainingSeconds = expiryTimes[i] - serverNow;

@@ -100,7 +100,8 @@ internal sealed record SessionStatsView(
     int Deaths,
     long Rad,
     double RadPerHour,
-    bool MaxLevel)
+    bool MaxLevel,
+    double XpPerHour5Min = 0)
 {
     public static readonly SessionStatsView Empty =
         new(DateTime.UtcNow, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false);
@@ -179,6 +180,8 @@ internal sealed class SessionStats
     private readonly List<(DateTime At, long Xp)> _unattributedXp = new();
 
     // Luminance.
+    // XP total at each poll, for the XP/hour of the last five minutes (in memory only: not saved).
+    private readonly List<(DateTime At, long Xp)> _xpSamples = new();
     private TrackerRise _xpRise, _lumRise, _radRise, _bankedRise, _drawnRise, _bankRise;
     private long _lumOwn;               // "You've banked" amounts, all session
     private long _bankIncome;           // bank rises, deposits and transfers taken out
@@ -233,6 +236,7 @@ internal sealed class SessionStats
         _xpKills = _openKills = 0;
         _killWindowUntil = DateTime.MinValue;
         _unattributedXp.Clear();
+        _xpSamples.Clear();
         _killCounter.Reset();
         _xpRise.Clear(); _lumRise.Clear(); _radRise.Clear(); _bankedRise.Clear(); _drawnRise.Clear(); _bankRise.Clear();
         _lumOwn = _bankIncome = _ownSinceBank = 0;
@@ -353,6 +357,8 @@ internal sealed class SessionStats
         {
             long gained = _xpRise.Take(xp);
             _xpTotal += gained;
+            _xpSamples.Add((now, _xpTotal));
+            PruneXpSamples(now);
             if (inKillWindow) _killXp += gained;
             else if (gained > 0)
             {
@@ -468,7 +474,43 @@ internal sealed class SessionStats
             XpPerKill,
             _deaths,
             _radTotal, _radTotal / hours,
-            _maxLevel);
+            _maxLevel,
+            XpPerHour5Min(now));
+    }
+
+    /// <summary>The window of the XP/hour "5min" figure.</summary>
+    public static readonly TimeSpan XpRateWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// XP per hour over the last five minutes. A session younger than that gives its own average;
+    /// after a plugin reload the window starts at the first reading since, so it is shorter
+    /// until five minutes have passed.
+    /// </summary>
+    public double XpPerHour5Min(DateTime now)
+    {
+        DateTime cutoff = now - XpRateWindow;
+        DateTime from;
+        long fromXp;
+        if (_sessionStart >= cutoff) { from = _sessionStart; fromXp = 0; }
+        else if (_xpSamples.Count == 0) return 0;
+        else
+        {
+            // The latest reading at or before the cutoff; the oldest one kept when none is that old.
+            int i = 0;
+            while (i + 1 < _xpSamples.Count && _xpSamples[i + 1].At <= cutoff) i++;
+            (from, fromXp) = _xpSamples[i];
+        }
+        double seconds = Math.Max((now - from).TotalSeconds, 1);
+        return Math.Max(0, _xpTotal - fromXp) / (seconds / 3600.0);
+    }
+
+    // Keeps one reading at or before the cutoff (the window's start) and everything after it.
+    private void PruneXpSamples(DateTime now)
+    {
+        DateTime cutoff = now - XpRateWindow;
+        int drop = 0;
+        while (drop + 1 < _xpSamples.Count && _xpSamples[drop + 1].At <= cutoff) drop++;
+        if (drop > 0) _xpSamples.RemoveRange(0, drop);
     }
 
     // ── Persistence (TrackerSessionStore) ────────────────────────────────────

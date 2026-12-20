@@ -869,7 +869,7 @@ internal sealed unsafe partial class SortWindow
 
             // 0.6.1: a name typed in, no item needed ("Pyreal" sends every item with Pyreal in its name).
             SafeImGui.Text("Items whose name has:");
-            float addW = ImGui.CalcTextSize("Add").X + ImGui.GetStyle().FramePadding.X * 2;
+            float addW = ImGui.CalcTextSize("Add").X + ImGui.CalcTextSize("Also").X + (ImGui.GetStyle().FramePadding.X + ImGui.GetStyle().ItemSpacing.X) * 2;
             ImGui.SetNextItemWidth(Math.Max(D(120), ImGui.GetContentRegionAvail().X - addW - ImGui.GetStyle().ItemSpacing.X));
             if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
             bool enter = ImGui.InputTextWithHint("##kname", "Part of a name, like Pyreal or Scarab", ref _kindsText, (uint)Sorting.SortRule.MaxNameLength, ImGuiInputTextFlags.EnterReturnsTrue);
@@ -879,9 +879,21 @@ internal sealed unsafe partial class SortWindow
             bool add = ImGui.Button("Add##kname");
             if (!typed) ImGui.EndDisabled();
             SafeImGui.SetItemTooltip("Any item with this in its name goes here, whatever its kind (a name beats a kind). It leaves any other pack's rules.");
+            ImGui.SameLine();
+            if (!typed) ImGui.BeginDisabled();
+            bool also = ImGui.Button("Also##kname");
+            if (!typed) ImGui.EndDisabled();
+            SafeImGui.SetItemTooltip("Keep the name with the pack that has it now; this pack takes those items when that one is full.");
             if ((enter || add) && typed)
             {
                 _act.SendNameText(pk.Number, _kindsText.Trim());
+                _kindsText = string.Empty;
+                ImGui.CloseCurrentPopup();
+                return;
+            }
+            if (also && typed)
+            {
+                _act.AddNameOverflow(pk.Number, _kindsText.Trim());
                 _kindsText = string.Empty;
                 ImGui.CloseCurrentPopup();
                 return;

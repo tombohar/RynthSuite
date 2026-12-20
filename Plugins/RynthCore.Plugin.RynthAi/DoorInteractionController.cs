@@ -638,10 +638,18 @@ public sealed partial class RynthAiPlugin
 
         int bestId = 0;
         double bestAlong = double.MaxValue;
+        uint seenId = 0; double seenDist = double.MaxValue; int doors = 0;   // the nearest door, for the log
         foreach (var wo in _objectCache.GetLandscapeObjects())
         {
             uint uid = unchecked((uint)wo.Id);
             if (!DoorObjects.IsDoor(Host, uid, wo.Name)) continue;
+            doors++;
+            if (Host.TryGetObjectPosition(uid, out uint ncell, out float nx, out float ny, out _))
+            {
+                double ndx = ((ncell >> 24) & 0xFF) * 192.0 + nx - ax, ndy = ((ncell >> 16) & 0xFF) * 192.0 + ny - ay;
+                double nd = Math.Sqrt(ndx * ndx + ndy * ndy);
+                if (nd < seenDist) { seenDist = nd; seenId = uid; }
+            }
             if (_doorOpenedRecently.TryGetValue(wo.Id, out long openedAt) && (now - openedAt) < DoorOpenedSkipMs) continue;
             if (_doorLockedRecently.ContainsKey(wo.Id)) continue;
             if (IsDoorOpen(wo.Id)) continue;
@@ -664,6 +672,15 @@ public sealed partial class RynthAiPlugin
                 }
                 along += len;
             }
+        }
+        // Beside a door and none to open: say what the nearest one reads as, every 3 s.
+        if (bestId == 0 && now - _doorLastDiagAt >= 3000 && (doors == 0 || seenDist <= rangeYards * 2))
+        {
+            _doorLastDiagAt = now;
+            int near = unchecked((int)seenId);
+            Host.Log(doors == 0
+                ? "[RynthAi] Door: no door known here (path scan)"
+                : $"[RynthAi] Door: none to open on the path; nearest 0x{seenId:X8} at {seenDist:0.0} m ({GetDoorStateDebug(near)}, openedLately={_doorOpenedRecently.ContainsKey(near)}, lockedLately={_doorLockedRecently.ContainsKey(near)}, me=({ax:0.0},{ay:0.0}), path={string.Join(" ", path.ConvertAll(q => $"({q.X:0.0},{q.Y:0.0})"))})");
         }
         return bestId;
     }

@@ -58,7 +58,14 @@ public static class VirindiTankProfileImporter
 
     /// <param name="lootDestDir">RynthAi LootProfiles folder.</param>
     /// <param name="mergeMonsterRules">When true, deserialized rules are merged into <paramref name="settings"/>.</param>
-    public static Result Import(string lootDestDir, LegacyUiSettings settings, bool mergeMonsterRules)
+    /// <param name="characterName">
+    /// The logged-in character. VirindiTank keeps one .usd per character (<c>--Name_Server.usd</c>), and the
+    /// monster rules and ring options go into this character's settings, so only that character's .usd files
+    /// are read (<see cref="PreferCharacterUsdFiles"/>). Null or blank: every .usd under the roots, as before.
+    /// </param>
+    /// <param name="roots">The VirindiTank folders to scan; null = <see cref="DefaultVirindiTankRoots"/> (tests pass their own).</param>
+    public static Result Import(string lootDestDir, LegacyUiSettings settings, bool mergeMonsterRules,
+        string? characterName = null, IReadOnlyList<string>? roots = null)
     {
         var result = new Result();
         if (string.IsNullOrEmpty(lootDestDir))
@@ -75,7 +82,7 @@ public static class VirindiTankProfileImporter
         }
 
         var seenSrc = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string root in DefaultVirindiTankRoots())
+        foreach (string root in roots ?? DefaultVirindiTankRoots())
         {
             foreach (string utl in EnumerateFilesRecursive(root, "*.utl", maxDepth: 6))
             {
@@ -107,7 +114,8 @@ public static class VirindiTankProfileImporter
                 foreach (string jsonPath in EnumerateFilesRecursive(root, "monsters.json", maxDepth: 8))
                     TryMergeMonsterFile(jsonPath, settings, result);
 
-                foreach (string usdPath in EnumerateFilesRecursive(root, "*.usd", maxDepth: 6))
+                foreach (string usdPath in PreferCharacterUsdFiles(
+                             EnumerateFilesRecursive(root, "*.usd", maxDepth: 6), characterName, result.LogLines))
                     TryMergeUsdMyMonstersScf(usdPath, settings, result);
             }
         }
@@ -119,6 +127,38 @@ public static class VirindiTankProfileImporter
             result.LogLines.Add("No .utl loot files, Rynth monsters.json, or text MyMonsters .usd found under VirindiTank paths.");
 
         return result;
+    }
+
+    /// <summary>
+    /// Keeps the .usd files that are <paramref name="characterName"/>'s own VirindiTank profile. With no
+    /// name, or when none of the files is that character's, every file is kept (the import as it was) and
+    /// the log says why. Other characters' profiles are skipped, so their monsters and ring options can't
+    /// mix into this character's settings.
+    /// </summary>
+    internal static List<string> PreferCharacterUsdFiles(IEnumerable<string> usdPaths, string? characterName, List<string> log)
+    {
+        var all = usdPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (string.IsNullOrWhiteSpace(characterName) || all.Count == 0) return all;
+
+        string name = characterName.Trim();
+        var own = all.Where(p => UsdFileIsCharacters(p, name)).ToList();
+        if (own.Count == 0)
+        {
+            log.Add($"Monsters: no .usd is this character's (--{name}_*.usd); reading all {all.Count}.");
+            return all;
+        }
+        if (own.Count < all.Count)
+            log.Add($"Monsters: reading the {own.Count} .usd of this character; skipped {all.Count - own.Count} of other characters.");
+        return own;
+    }
+
+    /// <summary>True when the file is that character's VirindiTank profile: <c>--Name_Server.usd</c> (or <c>--Name_Server_Extra.usd</c>).</summary>
+    internal static bool UsdFileIsCharacters(string path, string characterName)
+    {
+        string file = Path.GetFileNameWithoutExtension(path);
+        return file.StartsWith("--" + characterName + "_", StringComparison.OrdinalIgnoreCase)
+            || file.StartsWith(characterName + "_", StringComparison.OrdinalIgnoreCase)
+            || file.Equals(characterName, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>SQLite-backed VT profiles are skipped here; use Monster Editor import for those.</summary>
@@ -184,9 +224,10 @@ public static class VirindiTankProfileImporter
 
     /// <summary>
     /// The ring options of the .usd profiles read (VtRingSettings) into Min Ring Targets and Ring
-    /// Range: the import is the player's, so these two settings may change here and only here. This
-    /// import reads every profile under the VirindiTank folders, so it sets them only when every
-    /// profile that has ring options agrees; profiles that differ leave both alone and say so.
+    /// Range: the import is the player's, so these two settings may change here and only here. Given a
+    /// character the import reads only that character's profiles; without one it reads every profile
+    /// under the VirindiTank folders, and sets them only when every profile that has ring options
+    /// agrees; profiles that differ leave both alone and say so.
     /// None found: the settings are left as they are.
     /// </summary>
     internal static void ApplyRingSettings(LegacyUiSettings settings, Result result)

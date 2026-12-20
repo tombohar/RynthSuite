@@ -15,10 +15,10 @@ public static class LootEvaluator
         => condition switch
         {
             ObjectClassCondition c      => ScrollLearner.ClassMatches(item, (int)c.ObjectClass),
-            LongValKeyGECondition c     => item.Values(c.Key, 0) >= c.Value,
-            LongValKeyLECondition c     => item.Values(c.Key, 0) <= c.Value,
+            LongValKeyGECondition c     => Comparable(item, c.Key, out int v) && v >= c.Value,
+            LongValKeyLECondition c     => Comparable(item, c.Key, out int v) && v <= c.Value,
             LongValKeyECondition c      => item.Values(c.Key, 0) == c.Value,
-            LongValKeyNECondition c     => item.Values(c.Key, 0) != c.Value,
+            LongValKeyNECondition c     => Comparable(item, c.Key, out int v) && v != c.Value,
             LongValKeyFlagCondition c   => (item.Values(c.Key, 0) & c.FlagValue) != 0,
             DoubleValKeyGECondition c   => item.Values((DoubleValueKey)c.Key, 0.0) >= c.Value,
             DoubleValKeyLECondition c   => item.Values((DoubleValueKey)c.Key, 0.0) <= c.Value,
@@ -63,6 +63,13 @@ public static class LootEvaluator
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    // False for a grade key on an item with no grade (T11Keys.IsNoGrade), as the VTank path judges it.
+    private static bool Comparable(WorldObject item, int key, out int value)
+    {
+        value = item.Values(key, 0);
+        return !RynthCore.Loot.T11.T11Keys.IsNoGrade(key, value);
+    }
 
     private static bool EvalString(WorldObject item, StringValueCondition c)
     {

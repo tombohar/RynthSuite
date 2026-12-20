@@ -158,7 +158,7 @@ public sealed partial class RynthAiPlugin
         bool? attackable = Host.HasObjectIsAttackable ? Host.ObjectIsAttackable(id) : null;
         uint? bitfield = Host.HasGetObjectBitfield && Host.TryGetObjectBitfield(id, out uint bf) ? bf : null;
         int? pk = Host.HasGetObjectIntProperty && Host.TryGetObjectIntProperty(id, PropIntPkStatus, out int pks) ? pks : null;
-        int ctype = _combatManager != null ? _combatManager.CreatureTypeOf(wcid, name, unchecked((int)id))
+        int ctype = _combatManager != null ? _combatManager.RecordedCreatureType(wcid, name, unchecked((int)id))
             : Host.HasGetObjectIntProperty && Host.TryGetObjectIntProperty(id, PropIntCreatureType, out int ct) ? ct
             : CreatureWeakness.TableCreatureType(wcid, name);
         bool hasPos = Host.TryGetObjectPosition(id, out uint cell, out float x, out float y, out float z);

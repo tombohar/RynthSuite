@@ -25,7 +25,9 @@ namespace RynthCore.Plugin.RynthAi;
 ///     active. Re-summon when the pet despawns mid-fight (lifespan / death), after
 ///     the essence's retail ~45 s use cooldown (Summoning wiki / ACE PetDevice).
 ///   * Auto-refill an empty essence from an Encapsulated Spirit in inventory
-///     (gated on <c>PetAutoRefill</c>).
+///     (gated on <c>PetAutoRefill</c>); <c>PetRefillAtCharges</c> moves the line from "empty" to
+///     "this many charges or fewer", and <c>PetRefillWhileManual</c> keeps the refill (only the
+///     refill) working while the bot is off (2026-12-18 #rynthsuite Discord ask).
 ///
 /// Mirrors <see cref="ManaStoneManager"/>: busy-gated, chat-driven, timeout-
 /// guarded, one in-flight action at a time. Entirely plugin-side; the only AC
@@ -138,7 +140,7 @@ internal sealed class PetManager
     private const long DeviceNoSpiritCooldownMs  = 15_000;
     private const long ServerSaidFullTrustMs     = 30 * 60_000;
     private const long RefillWindowMs            = 120_000;  // two refills inside this and the
-    private const int  RefillsPerWindow          = 2;        // essence still reads empty:
+    private const int  RefillsPerWindow          = 2;        // essence still reads empty (or at or below the refill line):
     private const long RefillLoopParkMs          = 300_000;  // park it this long
     /// <summary>The gesture gate closed this long is stuck, not a gesture (CastGateWatchdog's 4 s).</summary>
     internal const long GestureStuckMs           = 4_000;
@@ -154,6 +156,24 @@ internal sealed class PetManager
     // taken as stuck (logged once until it reads open again).
     private long _gateClosedSince;
     private bool _gateStuck;
+
+    // Refill-only play (bot off, PetRefillWhileManual): the character must have been quiet (busy count 0,
+    // no cast gesture) this long before a refill goes out, so it never lands in the middle of a swing or a cast.
+    internal const long ManualQuietMs = 2_000;
+    private long _quietSince;            // since when the character reads quiet (0 = not quiet)
+    private long _topUpNextAt;           // no spirit in the pack: not looked for again before this
+    private bool _noSpiritSaid;          // said once until a spirit turns up
+    // A refill can drop the character out of its combat stance (the server's use of an item on an item has
+    // been seen to force peace mode). In refill-only play the stance it was in is asked for again once the
+    // refill is over, only if it was really dropped to peace and the player has not changed it since.
+    private int  _stanceToRestore;       // 0 = nothing to restore
+    private long _restoreAfter;
+    private long _restoreUntil;
+    private bool _refillIsManual;        // the refill in flight was a refill-only one
+    /// <summary>The stance is put back no sooner than this after the refill ends (the server may restore it itself).</summary>
+    private const long StanceRestoreDelayMs = 1_500;
+    private const long StanceRestoreWindowMs = 8_000;
+    private const long NoSpiritRecheckMs = 15_000;
 
     // Pets not counted as out (ghost / gone from the client), each logged once.
     private readonly HashSet<int> _ignoredPetsLogged = new();
@@ -183,6 +203,7 @@ internal sealed class PetManager
     private readonly HashSet<int> _petsOutAtSummon = new();
     private long _claimNewPetsUntil;
     private readonly HashSet<int> _otherPetsLogged = new();
+    private bool _noPetListedSaid;   // "nothing typed Pet" said once (R-20261214-015452-8a02)
 
     // No combat pet device (R-20261108-215240-651b, PetDeviceKind): listed essences skipped, each
     // logged once; essences not appraised yet, when we asked for their appraisal; the essence a
@@ -251,11 +272,22 @@ internal sealed class PetManager
 
     public void OnHeartbeat(int busyCount)
     {
-        if (!_settings.SummonPets)     { Reset(); return; }
-        if (!_settings.IsMacroRunning) { Reset(); return; }
+        // The bot summons (and refills at 0 / the refill line) only with Summon Pets on and the bot running.
+        // Otherwise the refill alone runs when PetRefillWhileManual asks for it: no summon, nothing else.
+        bool bot        = _settings.SummonPets && _settings.IsMacroRunning;
+        bool refillOnly = !bot && ManualRefillOn(_settings);
+        if (!bot && !refillOnly)
+        {
+            Reset();
+            _quietSince = 0; _stanceToRestore = 0; _refillIsManual = false;
+            return;
+        }
 
         long now = NowMs;
         ObserveGestureGate(now);
+        // Quiet = nothing in flight on the client and no cast gesture; the clock restarts at every busy read.
+        if (busyCount > 0 || !_host.CanCastNow) _quietSince = 0;
+        else if (_quietSince == 0) _quietSince = now;
 
         // Positive completion checks for the in-flight action (don't wait for chat).
         if (_state == PetState.Summoning)
@@ -283,9 +315,12 @@ internal sealed class PetManager
         else if (_state == PetState.Refilling)
         {
             bool spiritGone = _activeSpiritId != 0 && _objectCache[_activeSpiritId] == null;
-            if (spiritGone || DeviceHasCharges(_activeDeviceId))
+            // Done once the read rose above what it was when the refill went out (0 for an empty one; a
+            // refill from 3 charges is not done at "has charges", which it already had).
+            if (spiritGone || ReadCharges(_activeDeviceId) > Math.Max(_preActionCharges, 0))
             {
                 RynthLog.Write(LogCat.Pets, $"[RynthAi] Pet: refill complete (essence 0x{(uint)_activeDeviceId:X8}).");
+                EndRefill(now);
                 GoIdle();
             }
         }
@@ -312,6 +347,7 @@ internal sealed class PetManager
             // resummon after the cooldown (false assume + short park left gaps).
             if (_state != PetState.Summoning && _activeDeviceId != 0)
                 _deviceCooldownUntil[_activeDeviceId] = now + DeviceFailCooldownMs;   // refill timeout: park as before
+            if (_state == PetState.Refilling) EndRefill(now);
             if (summonConfirmed)
             {
                 _summonCooldownUntil = _actionIssuedAt + DeviceUseCooldownMs;
@@ -330,8 +366,130 @@ internal sealed class PetManager
         if (now - _lastThinkAt < ThinkIntervalMs) return;
         _lastThinkAt = now;
 
-        if (_state == PetState.Idle)
+        if (_state != PetState.Idle) return;
+        if (refillOnly)
+        {
+            if (RestoreStance(now)) return;
+            if (ManualGateOpen(busyCount, _host.CanCastNow, _quietSince == 0 ? 0 : now - _quietSince))
+                TryTopUp(now, manual: true);
+            return;
+        }
+        if (!TryTopUp(now, manual: false))
             TryBeginAction(now);
+    }
+
+    /// <summary>The refill that works with the bot off: asked for, and the refill itself is on.</summary>
+    internal static bool ManualRefillOn(LegacyUiSettings s) => s.PetRefillWhileManual && s.PetAutoRefill;
+
+    /// <summary>
+    /// The refill-only gate: nothing in flight (busy count 0), no cast gesture, and quiet for
+    /// <see cref="ManualQuietMs"/>. AC says nothing about the chat box to a plugin, so typing is not part of it
+    /// (a refill is a pack action; it takes no keystroke from the chat entry).
+    /// </summary>
+    internal static bool ManualGateOpen(int busyCount, bool castGestureClear, long quietMs)
+        => busyCount <= 0 && castGestureClear && quietMs >= ManualQuietMs;
+
+    internal enum TopUpVerdict { Skip, Refill, ReadInProgress }
+
+    /// <summary>
+    /// Should an essence reading <paramref name="charges"/> (-1 = unreadable) be refilled now, with the line at
+    /// <paramref name="threshold"/>? The guards are the empty path's: an unreadable read, a read the server has
+    /// contradicted (it called the essence full after the read last changed), and a 0 right after a read of 2 or
+    /// more (a rescan in progress) are not refilled from.
+    /// </summary>
+    internal static TopUpVerdict DecideTopUp(int charges, int threshold, int lastCharges, bool serverSaidFull)
+    {
+        if (charges < 0 || threshold < 0) return TopUpVerdict.Skip;
+        if (charges > threshold) return TopUpVerdict.Skip;
+        if (serverSaidFull) return TopUpVerdict.Skip;
+        if (charges == 0 && lastCharges > 1) return TopUpVerdict.ReadInProgress;
+        return TopUpVerdict.Refill;
+    }
+
+    /// <summary>
+    /// Refills a listed essence that reads at or below the refill line, outside a fight. With the bot on, the
+    /// line is <c>PetRefillAtCharges</c> (0 = off here: the empty path of <see cref="TryBeginAction"/> keeps its
+    /// job) and it waits for no monster within the pet range; refill-only play uses the line too (0 = empty).
+    /// Returns true when a refill went out.
+    /// </summary>
+    private bool TryTopUp(long now, bool manual)
+    {
+        if (!_settings.PetAutoRefill) return false;
+        int threshold = Math.Clamp(_settings.PetRefillAtCharges, 0, 999);
+        if (!manual && threshold <= 0) return false;
+        if (now < _topUpNextAt || !_host.HasUseObjectOn) return false;
+        if (!manual)
+        {
+            if (BoostNavRule.Active(_settings) || MonstersNearby()) return false;   // in a fight the empty path (and the summon) decide
+            if (!IsSummoningTrained()) return false;
+        }
+        foreach (int deviceId in CombatDevices(EnumeratePetDevices(), now))
+        {
+            if (_deviceCooldownUntil.TryGetValue(deviceId, out long until) && now < until) continue;
+            int charges = ReadCharges(deviceId);
+            if (charges > 0)
+            {
+                _lastCharges[deviceId] = charges;
+                _serverSaidEmpty.Remove(deviceId);
+            }
+            int last = _lastCharges.TryGetValue(deviceId, out int l) ? l : -1;
+            var verdict = DecideTopUp(charges, threshold, last, ServerSaidFull(deviceId, now));
+            if (verdict == TopUpVerdict.ReadInProgress)
+            {
+                _lastCharges.Remove(deviceId);   // once: the next 0 is believed
+                _host.Log($"[RynthAi] Pet: essence 0x{(uint)deviceId:X8} reads 0 charges right after {last}; taken as a read in progress, not refilling yet.");
+                continue;
+            }
+            if (verdict != TopUpVerdict.Refill) continue;
+
+            int spiritId = FindEncapsulatedSpirit();
+            if (spiritId == 0)
+            {
+                _topUpNextAt = now + NoSpiritRecheckMs;
+                if (!_noSpiritSaid)
+                {
+                    _noSpiritSaid = true;
+                    _host.Log($"[RynthAi] Pet: essence 0x{(uint)deviceId:X8} reads {charges} charge(s) (refill line {threshold}), but there is no Encapsulated Spirit in the pack.");
+                }
+                return false;
+            }
+            _noSpiritSaid = false;
+            if (RefillLooping(deviceId, now, charges)) continue;
+            _refillIsManual = manual;
+            IssueRefill(deviceId, spiritId, charges, strictGate: manual);
+            return _state == PetState.Refilling;
+        }
+        return false;
+    }
+
+    /// <summary>A refill ended (confirmed, or timed out): in refill-only play the stance it started from is put back after a moment.</summary>
+    private void EndRefill(long now)
+    {
+        if (_stanceToRestore != 0)
+        {
+            _restoreAfter = now + StanceRestoreDelayMs;
+            _restoreUntil = now + StanceRestoreWindowMs;
+        }
+    }
+
+    /// <summary>
+    /// Puts the player back in the stance a refill-only refill found them in, if the refill dropped them to peace.
+    /// A stance that is still the old one (the server kept or restored it), or any other (the player changed it),
+    /// is left alone. Returns true when the request went out.
+    /// </summary>
+    private bool RestoreStance(long now)
+    {
+        if (_stanceToRestore == 0 || _state != PetState.Idle) return false;
+        if (now > _restoreUntil) { _stanceToRestore = 0; return false; }
+        if (now < _restoreAfter) return false;
+        int want = _stanceToRestore;
+        int cur = _host.HasGetCurrentCombatMode ? _host.GetCurrentCombatMode() : -1;
+        if (cur != CombatMode.NonCombat) { _stanceToRestore = 0; return false; }   // kept, restored by the server, or changed by the player
+        if (_quietSince == 0 || now - _quietSince < 500) return false;
+        if (!_host.ChangeCombatModeFor(want, "Pet", "back to the stance before the refill")) return false;
+        _host.Log($"[RynthAi] Pet: the refill dropped the character to peace mode; asked for stance {want} again.");
+        _stanceToRestore = 0;
+        return true;
     }
 
     public void OnChatWindowText(string? text)
@@ -420,6 +578,7 @@ internal sealed class PetManager
             if (added || full)
             {
                 OnServerSaidFull(_activeDeviceId, added);
+                EndRefill(NowMs);
                 GoIdle();
             }
         }
@@ -510,6 +669,15 @@ internal sealed class PetManager
 
         // Only summon when mobs are near (the user's trigger).
         if (!MonstersNearby()) return;
+
+        // Nothing in the Items list typed Pet (R-20261214-015452-8a02: an essence typed General was never
+        // summoned, and nothing said why): said once, in chat and the log.
+        if (!_noPetListedSaid && !_settings.ConsumableRules.Exists(r => r.Type.Equals("Pet", StringComparison.OrdinalIgnoreCase)))
+        {
+            _noPetListedSaid = true;
+            _host.Log("[RynthAi] Pet: Summon Pets is on and monsters are near, but nothing in the Items list has Type Pet - nothing to summon.");
+            _host.WriteToChat("[RynthAi] Summon Pets is on, but no summoning essence is listed as a Pet. Add it in the Items panel and set its Type to Pet.", 1);
+        }
 
         // A pet out that is none of the player's combat pets (R-20261108-194528-ab84: a drudge the
         // player says they never chose) holds nothing: the chosen essence is summoned anyway. The ticked
@@ -650,14 +818,23 @@ internal sealed class PetManager
         _host.UseFor(unchecked((uint)deviceId), "Pet", "summon a pet from the essence");
     }
 
-    private void IssueRefill(int deviceId, int spiritId)
+    private void IssueRefill(int deviceId, int spiritId, int charges = 0, bool strictGate = false)
     {
         if (!_host.HasUseObjectOn) return;
-        if (!GestureGateOpen()) return; // same gesture gate as IssueSummon
+        // Same gesture gate as IssueSummon; refill-only play never goes on past a stuck gate (the player may be casting).
+        if (strictGate ? !_host.CanCastNow : !GestureGateOpen()) return;
         _state          = PetState.Refilling;
         _activeDeviceId = deviceId;
         _activeSpiritId = spiritId;
+        _preActionCharges = Math.Max(charges, 0);
         _actionIssuedAt = NowMs;
+        // Refill-only play: remember a combat stance to put back (null host support = nothing to remember).
+        _stanceToRestore = 0;
+        if (strictGate && _host.HasGetCurrentCombatMode)
+        {
+            int mode = _host.GetCurrentCombatMode();
+            if (mode > CombatMode.NonCombat) _stanceToRestore = mode;
+        }
         CountRefill(deviceId, _actionIssuedAt);
         _host.Log($"[RynthAi] Pet: refilling essence 0x{(uint)deviceId:X8} with spirit 0x{(uint)spiritId:X8}.");
         _host.UseOnFor(unchecked((uint)spiritId), unchecked((uint)deviceId), "Pet", "refill the essence with a spirit");
@@ -723,13 +900,13 @@ internal sealed class PetManager
     /// a spirit and force peace mode again. An essence holds dozens of summons, so two real
     /// refills that close together don't happen.
     /// </summary>
-    private bool RefillLooping(int deviceId, long now)
+    private bool RefillLooping(int deviceId, long now, int charges = 0)
     {
         if (!_refills.TryGetValue(deviceId, out var r) || now - r.Since >= RefillWindowMs || r.Count < RefillsPerWindow)
             return false;
         _refills.Remove(deviceId);
         _deviceCooldownUntil[deviceId] = now + RefillLoopParkMs;
-        _host.Log($"[RynthAi] Pet: essence 0x{(uint)deviceId:X8} was refilled {r.Count}x in {(now - r.Since) / 1000}s and still reads empty; parking it for {RefillLoopParkMs / 60_000} min.");
+        _host.Log($"[RynthAi] Pet: essence 0x{(uint)deviceId:X8} was refilled {r.Count}x in {(now - r.Since) / 1000}s and still reads {(charges > 0 ? charges + " charge(s), at or below the refill line" : "empty")}; parking it for {RefillLoopParkMs / 60_000} min.");
         return true;
     }
 
@@ -918,8 +1095,7 @@ internal sealed class PetManager
     /// <summary>The pet is named for the essence: "&lt;me&gt;'s Fire Moar" for "Fire Moar Essence (50)".</summary>
     private static bool NamedFor(string petName, string essenceName)
     {
-        int i = essenceName.IndexOf(" Essence", StringComparison.OrdinalIgnoreCase);
-        string b = (i > 0 ? essenceName[..i] : essenceName).Trim();
+        string b = PetEssenceName.BaseName(essenceName);
         return b.Length >= 3 && petName.Contains(b, StringComparison.OrdinalIgnoreCase);
     }
 

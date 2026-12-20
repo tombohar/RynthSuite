@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RynthCore.Plugin.RynthSort;
 using System.Linq;
 using RynthCore.Plugin.RynthSort.Screen;
 using RynthCore.Plugin.RynthSort.Sorting;
@@ -68,6 +69,58 @@ namespace RynthSort.Tests
             big.Main.Items.Add(It(5, "Black Opal", ObjectClasses.Gem));
             moves = planner.Plan(big, new List<SortRule> { SortRule.ForClass(ObjectClasses.Gem, 1) }, SortScope.All, force: true, 0, 0);
             Check(moves.Count == 1 && planner.View.NoFit.Count == 0, "24 of 30: room");
+        }
+
+        // A 2026-12-16 #rynthsuite Discord ask: a name part (not only a kind) can go to several packs in order.
+        private static void FullPackNameOverflow()
+        {
+            SortInventory inv = Inv(2, cap: 2);
+            inv.Packs[0].Name = "Satchel";
+            inv.Packs[1].Name = "Backpack";
+            inv.Packs[0].Items.Add(It(1, "Jet", ObjectClasses.Gem));
+            inv.Main.Items.Add(It(10, "Opal Ring", ObjectClasses.Jewelry));
+            inv.Main.Items.Add(It(11, "Opal Amulet", ObjectClasses.Jewelry));
+            inv.Main.Items.Add(It(12, "Opal Crown", ObjectClasses.Jewelry));
+            SortController cs = ScreenController(inv);
+            cs.Data.Rules = new List<SortRule> { SortRule.ForName("Opal", 1) };
+
+            cs.Planner.Plan(inv, cs.Data.Rules, SortScope.All, force: true, 0, 0);
+
+            EditResult r;
+            r = RuleEdits.AddNameOverflow(cs.Data.Rules, cs.Planner.View, 2, "  OPAL ");
+            Check(r.Changed && r.Text == "\"OPAL\" goes to Satchel, and to Backpack when it is full. Nothing has moved yet.", $"name overflow ({r.Text})");
+            Check(cs.Data.Rules.Count == 2 && cs.Data.Rules[1].HasName("Opal") && cs.Data.Rules[0].HasName("Opal"), "a new rule after the first; the first keeps the name");
+            Check(!RuleEdits.AddNameOverflow(cs.Data.Rules, cs.Planner.View, 2, "Opal").Changed, "again: nothing");
+            Check(!RuleEdits.AddNameOverflow(cs.Data.Rules, cs.Planner.View, 1, "Opal").Changed, "the pack that has it can't be its own overflow");
+            Check(!RuleEdits.AddNameOverflow(cs.Data.Rules, cs.Planner.View, 9, "Opal").Changed && !RuleEdits.AddNameOverflow(cs.Data.Rules, cs.Planner.View, 2, "  ").Changed, "a pack not carried, a blank name");
+
+            // Planning: the Satchel has one slot left, so one ring goes there and the rest spill into the Backpack.
+            var planner = new SortPlanner();
+            List<SortMove> moves = planner.Plan(inv, cs.Data.Rules, SortScope.All, force: true, 0, 0);
+            Check(moves.Count == 3 && moves.Count(m => m.DestIndex == 1) == 1 && moves.Count(m => m.DestIndex == 2) == 2, "one into the Satchel, two spill into the Backpack");
+            Check(planner.View.NoFit.Count == 0, "nothing left over");
+
+            // The chips: the Backpack's says overflow, the Satchel's is the name's own.
+            ScreenModel m = Screen(cs);
+            ChipModel chip = m.Packs[1].Chips.Single();
+            Check(chip.Overflow && chip.IsName && chip.Tip.StartsWith("Items with \"OPAL\" in their name come here when Satchel is full", StringComparison.Ordinal), $"the overflow chip ({chip.Overflow}/{chip.IsName}/{chip.Tip})");
+            Check(!m.Packs[0].Chips.Single().Overflow, "the Satchel's chip is the name's own");
+
+            // A missing pack: the overflow rule's pack is gone, so the first pack alone decides and nothing breaks.
+            SortInventory one = Inv(1, cap: 1);
+            one.Packs[0].Items.Add(It(1, "Jet", ObjectClasses.Gem));
+            one.Main.Items.Add(It(10, "Opal Ring", ObjectClasses.Jewelry));
+            var rules = new List<SortRule> { SortRule.ForName("Opal", 1), SortRule.ForName("Opal", 2) };
+            moves = planner.Plan(one, rules, SortScope.All, force: true, 0, 0);
+            Check(moves.Count == 0 && planner.View.NoFit.Count == 1, "the Satchel is full and the second pack isn't carried: the ring waits");
+
+            // The saved form is unchanged: an old single-pack name rule loads as before.
+            var d = new CharacterSortData();
+            d.Rules.Add(SortRule.ForName("Opal", 1));
+            d.Rules.Add(SortRule.ForName("Opal", 2));
+            using var doc = System.Text.Json.JsonDocument.Parse(SortStore.ToJson(d));
+            CharacterSortData back = SortStore.Parse(doc.RootElement);
+            Check(back.Rules.Count == 2 && back.Rules[1].Pack == 2 && back.Rules[1].HasName("Opal"), "two rules with one name save and load");
         }
 
         private static void FullPackWarnings()

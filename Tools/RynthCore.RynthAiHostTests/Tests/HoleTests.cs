@@ -41,7 +41,7 @@ internal static class HoleTests
             foreach (bool holes in new[] { false, true })
             {
                 DungeonPathfinder.HolesEnabled = holes;
-                var route = DungeonPathfinder.BuildExploreRoute(graph, 0x039B0177, null, geo, null, new[] { exit }, (606.0, 29720.0, 6.0), null, out _);
+                var route = DungeonPathfinder.BuildExploreRoute(graph, 0x039B0177, null, geo, DungeonPatrolOptions.Default with { WallClearance = 1.0 }, new[] { exit }, (606.0, 29720.0, 6.0), null, out _);
                 int over = 0;
                 var pts = route.Points;
                 for (int i = 0; i + 1 < pts.Count; i++)

@@ -85,6 +85,8 @@ internal interface ISortWindowActions
     void WantLayouts(bool open);
     /// <summary>"Name has...": items whose name has <paramref name="text"/> in it go to side pack <paramref name="pack"/>.</summary>
     void SendNameText(int pack, string text);
+    /// <summary>"Also": as <see cref="SendNameText"/>, but the name stays with the pack that has it and <paramref name="pack"/> takes the items when that one is full.</summary>
+    void AddNameOverflow(int pack, string text);
     /// <summary>A side pack's card folded down to its header and rules, or opened (by the pack's object id).</summary>
     void SetCollapsed(uint packId, bool collapsed);
     /// <summary>The main pack's card folded or opened.</summary>

@@ -604,14 +604,17 @@ public partial class BuffManager
     }
 
     /// <summary>bufftimers.txt lines for the shield: "shield|id|family|castTicks|expiresTicks|level|name".</summary>
-    private void SaveShieldTimers(List<string> lines)
+    private void SaveShieldTimers(List<string> lines, bool haveAge, double ageNow, DateTime now)
     {
         foreach (var kvp in _shieldSpellTimers)
         {
             var info = kvp.Value;
             uint id = unchecked((uint)(kvp.Key >> 32));
             int family = unchecked((int)(kvp.Key & 0xFFFFFFFF));
-            lines.Add($"shield|{id}|{family}|{info.CastAt.Ticks}|{info.ExpiresAt.Ticks}|{info.SpellLevel}|{info.SpellName}");
+            if (haveAge)
+                lines.Add(BuffTimerAge.Format(BuffTimerAge.ShieldTag, id, family, info.CastAt, info.ExpiresAt, info.SpellLevel, info.SpellName, ageNow, now));
+            else
+                lines.Add($"shield|{id}|{family}|{info.CastAt.Ticks}|{info.ExpiresAt.Ticks}|{info.SpellLevel}|{info.SpellName}");
         }
         // "unbuffable|id|name": a shield that takes no spells (kept until /ra buffs unbuffable clear).
         foreach (var kv in _unbuffableShields)

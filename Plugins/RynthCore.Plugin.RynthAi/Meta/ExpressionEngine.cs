@@ -239,6 +239,11 @@ internal sealed partial class ExpressionEngine
     // `seconds` (BuffManager.CountBuffsDue): the character's, the item spells' and the shield's. -1 with buffing
     // off or no buff manager. A script asks it before a Thread, since Lua sees only the character's own.
     internal Func<int, int>? BuffsDue { get; set; }
+    // actiontrygiveprofile[] (2026-12-12): starts (or reports) a profile give run in RynthAi's give queue.
+    // Arguments: the run's key (profile path + target), the target, and the matching items (asked only
+    // when a run is started). Returns 1 while a run for that key is going, 0 when nothing is left to give
+    // or the queue is busy with another give. Null without a plugin: the action gives one match per call.
+    internal Func<string, uint, Func<IReadOnlyList<uint>?>, int>? ProfileGive { get; set; }
 
     // ── Backward-compat shim ──────────────────────────────────────────────────
 
@@ -1047,7 +1052,8 @@ internal sealed partial class ExpressionEngine
         if (_playerId == 0 || !_host.HasGetObjectIntProperty || !_host.HasGetObjectAttribute) return "0";
         if (!_host.TryGetObjectIntProperty(_playerId, 5u, out int current)) return "0";
         if (!_host.TryGetObjectAttribute(_playerId, 1u, 0, out uint strength) || strength == 0) return "0";
-        double pct = current * 100.0 / ((double)strength * 150.0);
+        int augs = _host.TryGetObjectIntProperty(_playerId, 230u, out int a) ? a : 0;   // carrying capacity augmentations
+        double pct = current * 100.0 / RynthAiPlugin.CarryCapacity(strength, augs);
         return pct.ToString("G", CultureInfo.InvariantCulture);
     }
 
@@ -1317,7 +1323,16 @@ internal sealed partial class ExpressionEngine
         if (expr) return Evaluate(a);
 
         int lb = a.IndexOf('[');
-        if (lb <= 0 || FindClose(a, lb, '[', ']') != a.Length) return a;
+        if (lb <= 0) return a;
+        int close = FindClose(a, lb, '[', ']');
+        // A call joined to more with '+' is an expression too: getcharstringprop[1] + `.*Mule`
+        // (R-20261216-204132-0cbb: it was searched for as typed, and only cstr[...] round it worked).
+        // An unknown function still falls back to the text as typed below, so "Pack[0-9]+x" keeps working.
+        if (close != a.Length)
+        {
+            string tail = a.Substring(close).TrimStart();
+            if (tail.Length < 2 || tail[0] != '+') return a;
+        }
         for (int i = 0; i < lb; i++)
             if (!char.IsLetterOrDigit(a[i]) && a[i] != '_') return a;
         _sawUnknownFn = false;
@@ -3103,8 +3118,6 @@ internal sealed partial class ExpressionEngine
 
     private string EvalActionTryGiveProfile(string profileArg, string targetNameArg)
     {
-        // No busy check — keep retrying the give for the first matching item each pulse.
-        // The item disappearing from GetInventory() is the confirmation it was accepted.
         if (_worldObjectCache == null || string.IsNullOrEmpty(profileArg) || string.IsNullOrEmpty(targetNameArg))
             return "0";
         // An NPC ignores MoveItemExternal (move-to-container): only AC's give action reaches one.
@@ -3118,7 +3131,6 @@ internal sealed partial class ExpressionEngine
                 _host.Log($"[RynthAi] actiontrygiveprofile: refused profile '{profileArg}' (only files inside ItemGiver\\).");
             return "0";
         }
-        bool isJson = profilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
 
         if (!File.Exists(profilePath)) return "0";
 
@@ -3135,13 +3147,32 @@ internal sealed partial class ExpressionEngine
         }
         if (targetId == 0) return "0";
 
-        DateTime mtime = File.GetLastWriteTime(profilePath);
+        // UtilityBelt's actiontrygiveprofile starts its ItemGiver: one call hands over EVERY matching
+        // stack and keeps going until they are all in or the target stops taking them. RynthAi's give
+        // queue (the one /ra ig uses) does that run: one give at a time, each answered before the next,
+        // an NPC that takes one item per give fed until the stack is gone. It used to give only the
+        // first match per call, so a meta that fires the action once (as UB metas do) handed in one
+        // stack and stopped. "1" while the run is going, "0" when nothing is left to give.
+        if (ProfileGive != null)
+            return ProfileGive(profilePath + "|" + targetId.ToString("X8"), targetId, () => MatchGiveProfile(profilePath)) > 0 ? "1" : "0";
 
-        // Each pulse: fire MoveItemExternal for the first matching item still in inventory.
-        // We retry the same item until it vanishes from the cache (server confirmed).
-        // Once gone, the next iteration naturally picks up the next item.
-        // Returns 1 while matching items remain, 0 when inventory is clear.
-        if (isJson)
+        // No plugin behind the engine (offline tools): the first match, one per call.
+        var matches = MatchGiveProfile(profilePath);
+        if (matches == null || matches.Count == 0) return "0";
+        _host.GiveObjectTo(matches[0], targetId, 0);
+        return "1";
+    }
+
+    /// <summary>
+    /// The carried items the give profile keeps (Keep, or VTank's Keep Up To), in pack order; null when
+    /// the profile cannot be loaded. Profiles are cached by path and file time.
+    /// </summary>
+    private List<uint>? MatchGiveProfile(string profilePath)
+    {
+        if (_worldObjectCache == null) return null;
+        DateTime mtime = File.GetLastWriteTime(profilePath);
+        var ids = new List<uint>();
+        if (profilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
         {
             RynthCore.Loot.LootProfile nativeProfile;
             if (_giveNativeProfileCache.TryGetValue(profilePath, out var nCached) && nCached.Mtime == mtime)
@@ -3153,15 +3184,13 @@ internal sealed partial class ExpressionEngine
                     nativeProfile = RynthCore.Loot.LootProfile.Load(profilePath);
                     _giveNativeProfileCache[profilePath] = (nativeProfile, mtime);
                 }
-                catch { return "0"; }
+                catch { return null; }
             }
 
             foreach (var wo in _worldObjectCache.GetInventory())
             {
                 var (action, _) = RynthCore.Plugin.RynthAi.Loot.LootEvaluator.Classify(nativeProfile, wo, null);
-                if (action != RynthCore.Loot.LootAction.Keep) continue;
-                _host.GiveObjectTo((uint)wo.Id, targetId, 0);
-                return "1";
+                if (action == RynthCore.Loot.LootAction.Keep) ids.Add((uint)wo.Id);
             }
         }
         else
@@ -3176,7 +3205,7 @@ internal sealed partial class ExpressionEngine
                     vtProfile = VTankLootParser.Load(profilePath);
                     _giveProfileCache[profilePath] = (vtProfile, mtime);
                 }
-                catch { return "0"; }
+                catch { return null; }
             }
 
             VTankLootContext lootCtx = new(_host, _playerId) { Cache = _worldObjectCache };
@@ -3185,14 +3214,11 @@ internal sealed partial class ExpressionEngine
                 VTankLootRule? match = null;
                 foreach (var rule in vtProfile.Rules)
                     if (VTankLootEvaluator.Match(rule, wo, lootCtx)) { match = rule; break; }
-
-                if (match == null || match.Action != VTankLootAction.Keep) continue;
-                _host.GiveObjectTo((uint)wo.Id, targetId, 0);
-                return "1";
+                if (match != null && (match.Action == VTankLootAction.Keep || match.Action == VTankLootAction.KeepUpTo))
+                    ids.Add((uint)wo.Id);
             }
         }
-
-        return "0"; // No matching items remain
+        return ids;
     }
 
     /// <summary>An NPC or a vendor (weenie bitfield first, as the meta's ObjectClass): a player never is.</summary>
@@ -3770,6 +3796,7 @@ internal sealed partial class ExpressionEngine
             ["WeaponSwapSettleMs"]         = (() => I(s.WeaponSwapSettleMs),         v => { if (int.TryParse(v, out int i)) s.WeaponSwapSettleMs         = Math.Clamp(i, 0, 3000); }),
             ["WeaponSwapMinHealthPct"]     = (() => I(s.WeaponSwapMinHealthPct),     v => { if (int.TryParse(v, out int i)) s.WeaponSwapMinHealthPct     = Math.Clamp(i, 0, 100); }),
             ["WeaponSwapMinGainPct"]       = (() => I(s.WeaponSwapMinGainPct),       v => { if (int.TryParse(v, out int i)) s.WeaponSwapMinGainPct       = Math.Clamp(i, 0, 200); }),
+            ["WeaponSwapsPerMinute"]       = (() => I(s.WeaponSwapsPerMinute),       v => { if (int.TryParse(v, out int i)) s.WeaponSwapsPerMinute       = Math.Clamp(i, 0, 30); }),
             ["SlayerMatchesElement"]       = (() => B(s.SlayerMatchesElement),       v => s.SlayerMatchesElement       = ToDouble(v) != 0),
             ["UseNativeAttack"]     = (() => B(s.UseNativeAttack),     v => s.UseNativeAttack     = ToDouble(v) != 0),
             ["WieldUnlistedWandWhenNoneListed"] = (() => B(s.WieldUnlistedWandWhenNoneListed), v => s.WieldUnlistedWandWhenNoneListed = ToDouble(v) != 0),

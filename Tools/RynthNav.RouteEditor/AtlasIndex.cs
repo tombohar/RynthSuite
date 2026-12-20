@@ -10,7 +10,12 @@ internal sealed class AtlasPlace
     public uint Cell;              // full cell id 0xLLLLCCCC (0 when unknown)
     public double Ns = double.NaN, Ew = double.NaN;
     public uint DungeonLb;         // a Dungeon entry: the dungeon's own landblock (its "lb")
+    /// <summary>A portal's destination cell (0 when it has none), and the landblock-local spot in
+    /// it when the Atlas gives one (NaN otherwise: older Atlases only name the cell).</summary>
+    public uint DestCell;
+    public float DestX = float.NaN, DestY = float.NaN, DestZ = float.NaN;
     public bool HasLoc => !double.IsNaN(Ns) && !double.IsNaN(Ew);
+    public bool HasDestSpot => !float.IsNaN(DestX) && !float.IsNaN(DestY) && !float.IsNaN(DestZ);
 }
 
 /// <summary>A row of the map search box.</summary>
@@ -54,6 +59,11 @@ internal sealed class AtlasIndex
                 if (e.TryGetProperty("ns", out var ns) && ns.ValueKind == JsonValueKind.Number) p.Ns = ns.GetDouble();
                 if (e.TryGetProperty("ew", out var ew) && ew.ValueKind == JsonValueKind.Number) p.Ew = ew.GetDouble();
                 if (p.Type == "Dungeon") p.DungeonLb = Hex(Str(e, "lb")) & 0xFFFF;
+                if (e.TryGetProperty("dest", out var dest) && dest.ValueKind == JsonValueKind.Object)
+                {
+                    p.DestCell = Hex(Str(dest, "cell"));
+                    p.DestX = Num(dest, "x"); p.DestY = Num(dest, "y"); p.DestZ = Num(dest, "z");
+                }
                 if (p.Name.Length == 0) continue;
                 a.Places.Add(p);
             }
@@ -94,6 +104,8 @@ internal sealed class AtlasIndex
     }
 
     private static string Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
+    private static float Num(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? (float)v.GetDouble() : float.NaN;
 
     private static uint Hex(string s) => uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint v) ? v : 0;
 }

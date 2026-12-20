@@ -110,11 +110,21 @@ internal sealed class LegacyWeaponsUi
     /// isn't listed yet: weapons (melee, missile, wands; the wielded one first, since
     /// combat treats the first weapon as the default), healing kits, lockpicks and
     /// pet essences. Mana stones are left out on purpose: listing any switches mana
-    /// tapping from "every mana stone" to "only these names".
+    /// tapping from "every mana stone" to "only these names". Ammunition is no weapon here: arrows
+    /// and darts are picked on the Damage tab. With <paramref name="unusable"/>, an item it gives a
+    /// reason for is left out, and its "name (reason)" added to <paramref name="skipped"/>.
     /// </summary>
-    public (int Weapons, int Consumables) FillFromPack(IReadOnlyList<WorldObject> inventory, uint playerId)
+    public (int Weapons, int Consumables) FillFromPack(IReadOnlyList<WorldObject> inventory, uint playerId,
+        Func<WorldObject, string?>? unusable = null, List<string>? skipped = null)
     {
         int weapons = 0, consumables = 0;
+        bool Usable(WorldObject wo)
+        {
+            string? why = unusable?.Invoke(wo);
+            if (why == null) return true;
+            skipped?.Add($"{wo.Name} ({why})");
+            return false;
+        }
         var ordered = inventory
             .OrderByDescending(wo => playerId != 0 && wo.Wielder == unchecked((int)playerId))
             .ThenBy(wo => wo.Name, StringComparer.OrdinalIgnoreCase);
@@ -122,7 +132,7 @@ internal sealed class LegacyWeaponsUi
         {
             if (IsWeapon(wo))
             {
-                if (_settings.ItemRules.Any(x => x.Id == wo.Id)) continue;
+                if (_settings.ItemRules.Any(x => x.Id == wo.Id) || !Usable(wo)) continue;
                 var info = WeaponElementTracker.ReadFrom(_host, wo.Id, wo.Name);
                 _settings.ItemRules.Add(new ItemRule { Id = wo.Id, Name = wo.Name, Element = info.Element, ElementSource = info.Source, Action = "Weapon" });
                 weapons++;
@@ -137,6 +147,7 @@ internal sealed class LegacyWeaponsUi
             // listed "Common Golem Essence" summoned a passive pet that held the slot
             // (2026-11-08, R-20261108-215240-651b). One not appraised yet is still listed, as before.
             if (type == "Pet" && PetDeviceKind.IsNotCombat(_host, unchecked((uint)wo.Id))) continue;
+            if (!Usable(wo)) continue;
             _settings.ConsumableRules.Add(new ConsumableRule { Id = wo.Id, Name = wo.Name, Type = type });
             consumables++;
         }
@@ -220,9 +231,10 @@ internal sealed class LegacyWeaponsUi
         return null;
     }
 
+    // Ammo stacks are MissileWeapon objects too (thrown weapons are not ammo and stay).
     private static bool IsWeapon(WorldObject wo) =>
         wo.ObjectClass == AcObjectClass.MeleeWeapon   ||
-        wo.ObjectClass == AcObjectClass.MissileWeapon ||
+        wo.ObjectClass == AcObjectClass.MissileWeapon && !CombatManager.IsAmmoItem(wo) ||
         wo.ObjectClass == AcObjectClass.WandStaffOrb;
 
     /// <summary>Auto-detect consumable type from item name.</summary>
@@ -279,7 +291,7 @@ internal sealed class LegacyWeaponsUi
             int open = n.LastIndexOf(" (", StringComparison.Ordinal);
             if (open > 0 && int.TryParse(n.AsSpan(open + 2, n.Length - open - 3), out _)) n = n[..open].TrimEnd();
         }
-        return n.EndsWith(" Essence", StringComparison.OrdinalIgnoreCase)
+        return PetEssenceName.EndsWithEssence(n)   // " Essense" too (Conquest, R-20261214-015452-8a02)
                && !n.StartsWith("Scroll of ", StringComparison.OrdinalIgnoreCase);
     }
 }

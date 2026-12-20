@@ -231,11 +231,12 @@ internal static class Program
 
         using JsonDocument none = JsonDocument.Parse(VisionManifest.Json(false));
         Check(!none.RootElement.TryGetProperty("windows", out _), "an older engine: no window, its own Vision panel stays");
-        Check(VisionManifest.HostsWindow(true, true, true, true), "v91 with plugin windows: hosted");
-        Check(!VisionManifest.HostsWindow(false, true, true, true), "no light hook (before v91): not hosted");
-        Check(!VisionManifest.HostsWindow(true, false, true, true), "no SetPanelOpen: not hosted");
-        Check(!VisionManifest.HostsWindow(true, true, false, true), "no engine drawers (Nameplates, Combat text): not hosted");
-        Check(!VisionManifest.HostsWindow(true, true, true, false), "no engine look: not hosted");
+        Check(VisionManifest.HostsWindow(91, true, true, true), "v91 with plugin windows: hosted");
+        Check(VisionManifest.HostsWindow(103, true, true, true), "a later host without the light hook (RynthHost): hosted");
+        Check(!VisionManifest.HostsWindow(90, true, true, true), "before v91 (the engine keeps its own Vision panel): not hosted");
+        Check(!VisionManifest.HostsWindow(91, false, true, true), "no SetPanelOpen: not hosted");
+        Check(!VisionManifest.HostsWindow(91, true, false, true), "no engine drawers (Nameplates, Combat text): not hosted");
+        Check(!VisionManifest.HostsWindow(91, true, true, false), "no engine look: not hosted");
     }
 
     private static void WindowFields()

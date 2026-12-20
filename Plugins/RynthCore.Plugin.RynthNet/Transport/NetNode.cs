@@ -226,6 +226,7 @@ public sealed class NetNode : IDisposable
             Track(Task.Run(AcceptLoopAsync));
             _supervisor = new Thread(SupervisorLoop) { IsBackground = true, Name = "RynthNet supervisor" };
             _supervisor.Start();
+            PipeMarkers.Add(PipeName);   // found by the others where the pipes can't be listed (Wine)
             Log($"[RynthNet] listening on {PipeName}");
             return true;
         }
@@ -267,6 +268,7 @@ public sealed class NetNode : IDisposable
         try { _cts?.Cancel(); } catch { }
         foreach (PeerConnection p in LiveConnections()) p.Close("shutdown");
         try { _firstServer?.Dispose(); } catch { }
+        if (PipeName.Length > 0) PipeMarkers.Remove(PipeName);
 
         bool clean = true;
         if (_supervisor != null)
@@ -366,7 +368,8 @@ public sealed class NetNode : IDisposable
     {
         CancellationToken ct = _cts!.Token;
         long nextScan = 0;
-        bool scanErrorLogged = false;
+        string? lastScanError = null;
+        bool fallbackLogged = false;
         while (!ct.IsCancellationRequested)
         {
             try
@@ -378,12 +381,19 @@ public sealed class NetNode : IDisposable
                     try
                     {
                         Scan(now, ct);
-                        scanErrorLogged = false;
+                        lastScanError = null;
+                        if (!fallbackLogged && PipeSecurityHelper.ListingError is { } why)
+                        {
+                            fallbackLogged = true;
+                            Log($"[RynthNet] the pipes can't be listed here ({why}): finding the others through {PipeMarkers.Folder}");
+                        }
                     }
-                    catch (Exception ex) when (!scanErrorLogged)
+                    catch (Exception ex)
                     {
-                        scanErrorLogged = true;
-                        Log($"[RynthNet] discovery failed: {ex.GetType().Name}: {ex.Message}");
+                        // Said once until a scan works again, not every scan (347 lines of one log, 2026-12-15).
+                        string text = ex.GetType().Name + ": " + ex.Message;
+                        if (text != lastScanError) Log($"[RynthNet] discovery failed: {text}");
+                        lastScanError = text;
                     }
                 }
                 Housekeeping(NowMs);
@@ -439,6 +449,8 @@ public sealed class NetNode : IDisposable
         {
             client.Dispose();
             lock (_lock) _badPipes[name] = now + 5000;
+            // A marker whose pipe is gone (its process reused the pid): drop it.
+            if (ex is FileNotFoundException && PipeSecurityHelper.ListingError != null) PipeMarkers.Remove(name);
             Log($"[RynthNet] can't open {name}: {ex.GetType().Name}: {ex.Message}");
             return;
         }

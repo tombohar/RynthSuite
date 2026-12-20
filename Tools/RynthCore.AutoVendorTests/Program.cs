@@ -604,6 +604,9 @@ internal static class Program
         Eq(AutoVendorRules.JudgeObjectClass(Cond(7, "29"), AcObjectClass.Misc, 0x80), Tri.Unknown, "Misc may still be a healing kit");
         Eq(AutoVendorRules.JudgeObjectClass(Cond(7, "16"), AcObjectClass.Misc, 0x80), Tri.No, "Misc is never a ManaStone");
         Eq(AutoVendorRules.JudgeObjectClass(Cond(7, "15"), AcObjectClass.Unknown, 0x10000000), Tri.No, "an unclassified type without the note bit: not a TradeNote");
+        Eq(AutoVendorRules.JudgeObjectClass(Cond(7, "39"), AcObjectClass.Misc, 0x80), Tri.No, "Misc (ink, glyph, kit) is never Salvage");
+        Eq(AutoVendorRules.JudgeObjectClass(Cond(7, "39"), AcObjectClass.Misc, 0), Tri.Unknown, "type unread: Salvage still unknown");
+        Eq(AutoVendorRules.JudgeObjectClass(Cond(7, "39"), AcObjectClass.Misc, 0x40000080), Tri.Unknown, "a Misc carrying the tinkering bit may be Salvage");
         var letterFacts = new ItemFacts { Appraised = true, ObjectClass = AcObjectClass.Book, ItemType = 0x2000 };
         var letter = AutoVendorRules.Decide(rules, JudgeFake(letterFacts, "Scarlet Red Letter", new() { [19] = 5 }));
         Check(letter.Rule == null && letter.Certain, "the letter: no rule matches, nothing to log");

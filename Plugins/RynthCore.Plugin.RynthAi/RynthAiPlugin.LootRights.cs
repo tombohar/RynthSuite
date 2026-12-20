@@ -80,7 +80,10 @@ public sealed partial class RynthAiPlugin
         string killer = corpse != null
             ? ExtractCorpseKillerName(corpse.Values(StringValueKey.LongDesc, string.Empty)) ?? string.Empty
             : string.Empty;
-        bool learned = noRight && (InFellowshipOverride?.Invoke() ?? _fellowshipTracker?.IsInFellowship == true);
+        // A pet's name is shared by every summon of its kind, so the refusal of a pet's kill says nothing
+        // about any fellow's sharing: it may have been a stranger's pet.
+        bool petKill = KillerForLootRights(killer) != killer;
+        bool learned = noRight && !petKill && (InFellowshipOverride?.Invoke() ?? _fellowshipTracker?.IsInFellowship == true);
         if (learned)
             _lootShares.NoteRefused(killer, FellowMembersKey());
 

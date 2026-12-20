@@ -77,7 +77,7 @@ public partial class BuffManager
             // One cast per base name: two tiers of the same line would fight over one family.
             if (_profileByKey.ContainsKey(e.Key)) continue;
             // A heal, a transfer or a dispel never stays on: as a "buff" it would be cast on every
-            // pass. Buffing never casts one (IsLastingBuff); the vitals do the heals.
+            // pass. A debuff is no buff. Buffing never casts one (IsLastingBuff); the vitals do the heals.
             if (e.SpellId != 0 && !IsLastingBuff(e.SpellId))
             {
                 notBuffs.Add(e.Name);
@@ -89,7 +89,7 @@ public partial class BuffManager
         _profileKeys = keys;
         ActiveBuffProfileName = profile.Name;
         if (notBuffs.Count > 0)
-            _host.Log($"[RynthAi] Buff profile '{profile.Name}': left out {string.Join(", ", notBuffs)} (a heal or dispel, not a buff: the vitals do heals).");
+            _host.Log($"[RynthAi] Buff profile '{profile.Name}': left out {string.Join(", ", notBuffs)} (a heal, dispel or debuff, not a buff: the vitals do heals).");
     }
 
     private void ClearBuffProfile(string chatLine)

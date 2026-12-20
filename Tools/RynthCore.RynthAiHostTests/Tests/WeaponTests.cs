@@ -47,6 +47,8 @@ internal static class WeaponTests
         r.Add("slayer: the Damage tab's learned best never beats it", SlayerBeatsLearnedBest);
         r.Add("slayer: bonus not sent (ACE never sends float 138) still slays, ranked below a known bonus", SlayerBonusUnknown);
         r.Add("slayer: creature type from the world-database table before the monster's appraisal", SlayerTypeFromTable);
+        r.Add("slayer: a monster typed 40 'Unknown' takes the type its name gives", SlayerType40);
+        r.Add("items fill: no ammunition and nothing the character can't use, named in the reply", FillListsUsableGearOnly);
         r.Add("slayer: other creature types, an x1 bonus and other kinds are ignored", SlayerNonMatching);
         r.Add("slayer: the bigger bonus wins, then the element order, then the hand", SlayerOrder);
         r.Add("slayer: creature type unknown, the old choice", SlayerUnknownType);
@@ -800,6 +802,84 @@ internal static class WeaponTests
         FakeHost.Ints[(ListedWand, 166)] = Olthoi;
         FakeHost.Ints[(Monster, 2)] = Olthoi;
         Check.Eq(unchecked((uint)rig.C.PlanFor(rig.Target, null).WeaponId), ListedWand, "the slayer wand, not the learned best");
+    }
+
+    // "Add From Pack" listed arrows as weapons, and gear the character couldn't wield or use.
+    private static void FillListsUsableGearOnly()
+    {
+        const uint Sword = 0x60000071, Great = 0x60000072, Bow = 0x60000073, Arrows = 0x60000074,
+                   BuffWand = 0x60000075, Pick = 0x60000076, Worn = 0x60000077, Unread = 0x60000078;
+        FakeHost.Reset();
+        (uint Id, string Name, uint Type)[] items =
+        {
+            (Sword, "Plain Sword", 0x1), (Great, "Great Blade", 0x1), (Bow, "Long Bow", 0x100), (Arrows, "Broadhead Arrow", 0x100),
+            (BuffWand, "Buff Wand", 0x8000), (Worn, "Held Blade", 0x1), (Unread, "Unread Blade", 0x1),
+        };
+        foreach (var (id, name, type) in items)
+        {
+            FakeHost.Names[id] = name; FakeHost.ItemTypes[id] = type; FakeHost.Containers[id] = Player;
+        }
+        FakeHost.Ints[(Arrows, 9)] = 0x00800000;                 // ValidLocations: the ammunition slot
+        FakeHost.Ints[(Great, 158)] = 7; FakeHost.Ints[(Great, 160)] = 275;   // wield requirement: level 275
+        FakeHost.Ints[(Player, 25)] = 126;
+        FakeHost.Ints[(Sword, 48)] = 45;                         // Light Weapons, trained
+        FakeHost.Ints[(Bow, 48)] = 47;                           // Missile Weapons, untrained
+        FakeHost.Ints[(BuffWand, 48)] = 34;                      // a caster keeps its place whatever it names
+        FakeHost.Ints[(Worn, 158)] = 7; FakeHost.Ints[(Worn, 160)] = 275;
+        FakeHost.Wielders[Worn] = Player;
+        FakeHost.Skills[(Player, 45)] = (300, 2);
+        FakeHost.Skills[(Player, 47)] = (10, 1);
+        FakeHost.Skills[(Player, 34)] = (0, 1);
+        FakeHost.Skills[(Player, 23)] = (0, 1);                  // Lockpick untrained
+        var host = FakeHost.Create(Player);
+        var skills = new CharacterSkills(host);
+        skills.SetPlayerId(Player);
+        Check.Eq(WieldRequirements.Unusable(host, skills, Great, AcObjectClass.MeleeWeapon), "needs level 275, you are 126", "wield requirement");
+        Check.Eq(WieldRequirements.Unusable(host, skills, Bow, AcObjectClass.MissileWeapon), "needs Missile Weapons, untrained", "weapon skill");
+        Check.Eq(WieldRequirements.Unusable(host, skills, Pick, AcObjectClass.Lockpick), "needs Lockpick, untrained", "lockpick");
+        Check.Eq(WieldRequirements.Unusable(host, skills, Unread, AcObjectClass.MeleeWeapon), null, "nothing known: usable");
+        FakeHost.Ints[(Unread, 369)] = 180;
+        Check.Eq(WieldRequirements.Unusable(host, skills, Unread, AcObjectClass.Misc), "needs level 180 to use, you are 126", "use level");
+        FakeHost.Ints.Remove((Unread, 369));
+
+        var cache = FakeHost.MakeCache(host, Player, items.Select(i => i.Id));
+        var dash = new LegacyDashboardRenderer(host);
+        string reply = dash.FillItemsFromPack(cache, Player, skills);
+        var listed = dash.Settings.ItemRules.Select(r => unchecked((uint)r.Id)).ToList();
+        Check.True(listed.Contains(Sword) && listed.Contains(BuffWand) && listed.Contains(Unread), "usable weapons are listed: " + reply);
+        Check.True(listed.Contains(Worn), "what is wielded stays");
+        Check.False(listed.Contains(Arrows), "ammunition is no weapon");
+        Check.False(listed.Contains(Great) || listed.Contains(Bow), "unusable weapons are left out");
+        Check.True(reply.Contains("Left out 2 you can't use") && reply.Contains("Great Blade (needs level 275")
+                   && !reply.Contains("Arrow"), "the reply says why: " + reply);
+    }
+
+    // ACE CreatureType 40 "Unknown" is what a weenie with no real type holds: it matched no slayer
+    // and hid the name's keyword.
+    private static void SlayerType40()
+    {
+        const int Unknown = CreatureWeakness.UnknownCreatureType;
+        var rig = new Rig(990001, "Olthoi Testling");
+        rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+        rig.C.InHandOverride = () => unchecked((int)FireWand);
+        FakeHost.Ints[(ListedWand, 166)] = Olthoi;
+        FakeHost.Ints[(Monster, 2)] = Unknown;
+
+        var p = rig.C.PlanFor(rig.Target, null);
+        Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "appraised 40, named Olthoi: the slayer wand");
+        Check.Eq(p.Source, "slayer (Olthoi)", "source");
+        Check.Eq(rig.C.RecordedCreatureType(990001, "Olthoi Testling", unchecked((int)Monster)), Unknown,
+            "what is recorded (mob locations) stays 40");
+        Check.Eq(rig.C.CreatureTypeOf(990001, "Custom Thing", unchecked((int)Monster)), Unknown, "no keyword in the name: still 40");
+        Check.Eq(CreatureWeakness.TypeFromName("Olthoid Thing"), 0, "keywords are whole words");
+
+        var weak = CreatureWeakness.Rank(0, "Olthoi Testling", Unknown, null);
+        Check.Eq(weak?.Source, "Olthoi type", "weakness for a 40: the named type's");
+        Check.Eq(CreatureWeakness.Rank(0, "Custom Thing", Unknown, null)?.Source, "Unknown type", "no keyword: as before");
+
+        FakeHost.Ints[(Monster, 2)] = Undead;
+        Check.Eq(rig.C.CreatureTypeOf(990001, "Olthoi Testling", unchecked((int)Monster)), Undead,
+            "a real appraised type wins over the name (the guess wasn't cached)");
     }
 
     private static void SlayerBonusUnknown()

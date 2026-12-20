@@ -53,6 +53,8 @@ internal static class CombatHookTests
         r.Add("combat hook: a script answer at an ignored monster is rejected, even one hitting us (RynthAi casts its own)", HookRejectsIgnoredTarget);
         r.Add("combat hook: a script heal (a drain) at a fight target whose rule turned to Priority 0 is rejected", HookHealRejectsIgnoredTarget);
         r.Add("blacklist: casts answered 'too busy' (UseDone 0x1D) are not no-damage casts (answered 0: the target is dropped)", RefusedCastsNotJudged);
+        r.Add("rings: a ring is cast untargeted (target 0) so the character doesn't turn; bolts keep the target", RingCastsUntargeted);
+        r.Add("rings: an untargeted ring's answers never mark the fight target a ghost, and the cast line says untargeted", RingAnswersNotGhost);
         r.Add("ghost (R-20261115-172110-9e6a): two casts answered 'target not acquired' (UseDone 0x42C) mark the target a ghost and stop the casting", NotAcquiredMarksGhost);
         r.Add("out of range (R-20261119-155301-121a): a cast answered 'Out of Range!' (UseDone 0x550) drops the target until it comes 3 m nearer", OutOfRangeDropsTarget);
         r.Add("out of range (R-20261201-190034-03c5): the target dropped in the tick's answer check gets no debuff cast at target 0 that tick", DroppedTargetNoDebuff);
@@ -137,7 +139,7 @@ internal static class CombatHookTests
         private static readonly FieldInfo WasArea = typeof(CombatManager).GetField("_lastCastWasRing", BindingFlags.NonPublic | BindingFlags.Instance)!;
         private readonly WorldObject _target = new(Target, "Drudge Skulker");
 
-        public AttackRig(bool think = false, Action? setup = null, uint[]? extraItems = null)
+        public AttackRig(bool think = false, Action? setup = null, uint[]? extraItems = null, bool ring = false)
         {
             FakeHost.Reset();
             setup?.Invoke();
@@ -153,6 +155,13 @@ internal static class CombatHookTests
             S.EnableCombat = true;
             S.MonsterRules.Clear();
             S.MonsterRules.Add(new MonsterRule { Name = "Default", DamageType = "Fire", UseBolt = true });
+            if (ring)
+            {
+                // A ring is due: the rule has Ring on, and the monsters near count as enough.
+                foreach (var row in SpellTable.Named("Cassius' Ring of Fire")) FakeHost.Spellbook.Add((uint)row.Id);
+                S.RingRange = 5; S.MinRingTargets = 1;
+                S.MonsterRules[0].UseRing = true;
+            }
             FakeHost.PlayerPose = (0x0101001Bu, 0f, 0f, 0f);
             FakeHost.Positions[Player] = FakeHost.PlayerPose;
             Place(Target, "Drudge Skulker", 0f, 10f);
@@ -171,6 +180,7 @@ internal static class CombatHookTests
             C.Vitals = new PlayerVitalsCache { MaxHealth = 200, CurrentHealth = 150, MaxStamina = 100, CurrentStamina = 40, MaxMana = 100, CurrentMana = 90 };
             C.ScanNearbyTargets();
             C.activeTargetId = Target;
+            if (ring) C.RingCountOverride = () => 3;
         }
 
         private static void Place(int id, string name, float x, float y)
@@ -1165,6 +1175,44 @@ internal static class CombatHookTests
         FakeHost.UseDone(0);
         ok.Attack();
         Check.Eq(ok.C.activeTargetId, Target, "answered 0: still the target");
+    });
+
+    // A 2026-12-16 #rynthsuite Discord ask: a ring hits everything around the caster and needs no
+    // target, but the cast was sent at the fight target, so the character turned to face it first.
+    private static void RingCastsUntargeted() => Guard(() =>
+    {
+        Check.Eq(CombatManager.CastTargetFor(true, Target), 0u, "the helper: a ring goes out with no target");
+        Check.Eq(CombatManager.CastTargetFor(false, Target), unchecked((uint)Target), "the helper: anything else keeps the fight target");
+
+        var bolt = new AttackRig();
+        bolt.Attack();
+        Check.Eq(FakeHost.Casts.Count, 1, "control: one cast");
+        Check.Eq(FakeHost.Casts[0], ((uint)Target, Id("Flame Bolt VI")), "control: a bolt is cast at the fight target");
+
+        var ring = new AttackRig(ring: true);
+        ring.Attack();
+        Check.Eq(FakeHost.Casts.Count, 1, "ring: one cast");
+        Check.Eq(FakeHost.Casts[0].SpellId, Id("Cassius' Ring of Fire"), "ring: the ring spell is cast");
+        Check.Eq(FakeHost.Casts[0].Target, 0u, "ring: with no target, so the character doesn't turn");
+        Check.True(ring.LastWasArea, "ring: still booked as an area cast");
+        Check.Eq(ring.C.activeTargetId, Target, "ring: the fight target is kept");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("[CombatCast]") && l.Contains("ring=True untargeted")), "ring: the [CombatCast] line says untargeted");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("[CombatCast]") && l.Contains("ring=False")) == false, "ring: no bolt line");
+    });
+
+    private static void RingAnswersNotGhost() => Guard(() =>
+    {
+        var rig = new AttackRig(setup: () => { FakeHost.ServerGates = true; FakeHost.LastUseDoneCalls = true; }, ring: true);
+        rig.S.EnableRaycasting = false;
+        for (int i = 0; i < 3; i++)
+        {
+            rig.Attack();
+            FakeHost.UseDone(CombatManager.TargetNotAcquiredErr);
+        }
+        rig.Attack();
+        Check.True(FakeHost.Casts.Count >= 3 && FakeHost.Casts.All(c => c.Target == 0), "every ring went out untargeted");
+        Check.False(rig.C.Ghosts.IsGhost(Target), "answers to untargeted rings never make the fight target a ghost");
+        Check.Eq(rig.C.activeTargetId, Target, "and it is not dropped");
     });
 
     private static void NotAcquiredMarksGhost() => Guard(() =>

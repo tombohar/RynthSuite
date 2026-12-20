@@ -89,6 +89,50 @@ internal static class WieldRequirements
         return null;
     }
 
+    /// <summary>ACE PropertyInt WeaponSkill: the skill a weapon is fought with.</summary>
+    private const uint PropWeaponSkill = 48;
+    // ACE PropertyInt UseRequiresSkill / UseRequiresSkillSpec / UseRequiresLevel.
+    private const uint PropUseRequiresSkill = 366, PropUseRequiresSkillSpec = 368, PropUseRequiresLevel = 369;
+
+    /// <summary>
+    /// Why the character has no use for an item of <paramref name="kind"/>, or null, for "Add From
+    /// Pack": an unmet wield requirement (<see cref="Unmet"/>), a melee or missile weapon's own skill
+    /// untrained, a lockpick with Lockpick untrained, or a use requirement (a skill that must be
+    /// trained or specialized, a character level). A skill level an item's use or activation asks
+    /// for is not held against it: buffs raise it. Not known (not appraised) reads as usable.
+    /// </summary>
+    public static string? Unusable(RynthCoreHost host, CharacterSkills? skills, uint itemId, AcObjectClass kind)
+    {
+        string? unmet = Unmet(host, skills, itemId);
+        if (unmet != null) return unmet;
+        if (kind == AcObjectClass.Lockpick)
+            return skills != null && skills[AcSkillType.Lockpick].Training < 2 ? "needs Lockpick, untrained" : null;
+        if (!host.HasGetObjectIntProperty) return null;
+        // A caster is left alone: a buff wand is wielded whatever skill it names.
+        if (kind is AcObjectClass.MeleeWeapon or AcObjectClass.MissileWeapon
+            && Untrained(host, skills, itemId, PropWeaponSkill, 2) is { } weapon)
+            return $"needs {Name(weapon)}, untrained";
+        if (Untrained(host, skills, itemId, PropUseRequiresSkill, 2) is { } use)
+            return $"needs {Name(use)}, untrained";
+        if (Untrained(host, skills, itemId, PropUseRequiresSkillSpec, 3) is { } spec)
+            return $"needs {Name(spec)} specialized";
+        if (host.TryGetObjectIntProperty(itemId, PropUseRequiresLevel, out int need) && need > 0)
+        {
+            uint pid = host.GetPlayerId();
+            if (pid != 0 && host.TryGetObjectIntProperty(pid, PropLevel, out int level) && level > 0 && level < need)
+                return $"needs level {need} to use, you are {level}";
+        }
+        return null;
+    }
+
+    /// <summary>The skill the item's property <paramref name="prop"/> names, when the character's training in it is below <paramref name="training"/>.</summary>
+    private static AcSkillType? Untrained(RynthCoreHost host, CharacterSkills? skills, uint itemId, uint prop, int training)
+    {
+        if (skills == null || !host.TryGetObjectIntProperty(itemId, prop, out int stype) || stype <= 0) return null;
+        AcSkillType? skill = SkillOf((uint)stype);
+        return skill != null && skills[skill.Value].Training < training ? skill : null;
+    }
+
     /// <summary>The item has a wield requirement (any set) per its appraisal.</summary>
     public static bool Has(RynthCoreHost host, uint itemId)
     {
