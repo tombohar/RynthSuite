@@ -84,7 +84,7 @@ internal static class NavEngineTests
         r.Add("nav point reach: values under 1.5 yd work (it used to be floored at 1.5)", ReachBelowOneAndAHalf);
         r.Add("nav point reach: a doorway point is reached within 1 yd, its sweep pass within 1.5 yd", DoorwayPointTight);
         r.Add("nav point reach: no lookahead corner cut at a doorway point (or at a small reach)", DoorwayNoLookahead);
-        r.Add("nav point reach: Follow stops within it and moves again 3 yd farther out", FollowUsesReach);
+        r.Add("nav point reach: Follow stops within it + 1.5 yd of a standing leader, goes again 3 yd farther out, never stops behind a moving one", FollowUsesReach);
         r.Add("nav point reach: metas set it as FollowNavMin (yd) or VTank's NavCloseStopRange (x240)", ReachFromMetas);
 
         r.Add("nav engine: a one-point Circular camp route holds on the spot", CampCircularHolds);   // was a known failure; fixed by 91178c1
@@ -1910,14 +1910,29 @@ internal static class NavEngineTests
         var nav = new Nav(Route(RT.Circular, Pt(50, 0)));
         nav.S.FollowMode = true;
         nav.S.FollowTargetId = leader;
-        LeaderAt(4, 0); nav.Tick();
-        Check.False(FakeHost.AutoRun, "4 yd: inside reach + 3 (4.5), stays put");
-        LeaderAt(6, 0); nav.Tick();
-        Check.True(FakeHost.AutoRun, "6 yd: follows");
-        LeaderAt(2, 0); nav.Tick();
-        Check.True(FakeHost.AutoRun, "2 yd: still closing in (it used to stop at 5)");
-        LeaderAt(1.2, 0); nav.Tick();
-        Check.False(FakeHost.AutoRun, "1.2 yd: within the 1.5 yd reach, stops");
+        LeaderAt(2.5, 0); nav.Tick();
+        Check.False(FakeHost.AutoRun, "a standing leader 2.5 yd off: inside reach + 1.5 (3), stays put");
+        LeaderAt(5.5, 0); nav.Tick();
+        Check.True(FakeHost.AutoRun, "they move off: follows at once");
+        At(3, 0); LeaderAt(5.6, 0); nav.Tick();
+        Check.True(FakeHost.AutoRun, "2.6 yd behind one still moving: keeps going (their spot only updates about once a second)");
+        nav.Run(2.0);
+        Check.False(FakeHost.AutoRun, "they stand: stops");
+
+        // Standing, from a stop: 5 yd is inside stop + 3 (6), 8 yd is past it.
+        FakeHost.Reset(); At(0, 0); Face(10, 0);
+        var rest = new Nav(Route(RT.Circular, Pt(50, 0)));
+        rest.S.FollowMode = true;
+        rest.S.FollowTargetId = leader;
+        LeaderAt(2.5, 0); rest.Tick();
+        LeaderAt(5, 0); rest.Run(2.0);
+        Check.True(FakeHost.AutoRun, "5 yd, after they moved: closing in");
+        At(2.5, 0); rest.Run(0.3);
+        Check.False(FakeHost.AutoRun, "2.5 yd: stops");
+        At(0, 0); rest.Run(0.3);
+        Check.False(FakeHost.AutoRun, "5 yd from a standing leader after a stop: stays put");
+        At(-3, 0); rest.Run(0.3);
+        Check.True(FakeHost.AutoRun, "8 yd: goes again");
     }
 
     private static void ReachFromMetas()
