@@ -6236,7 +6236,8 @@ public partial class CombatManager : IDisposable
         bool ownElement = ownRule && MonsterRuleFields.FromOwnRule(rule!, "DamageType");
         var plan = WeaponPlanner.Choose(listed, ruleElement, weak, e => CanCastElement(e, rule),
             fixedId, fixedSource, learnedId, ctype, fixedIsDefault, minGain, PreferredDamageFor(rule),
-            ruleIsOwn: ownElement, slayerMatchesElement: _settings.SlayerMatchesElement);
+            ruleIsOwn: ownElement, slayerMatchesElement: _settings.SlayerMatchesElement,
+            measured: c => _damageStore?.MeasuredDamage(wcid, unchecked((uint)c.Id), c.Element) ?? double.NaN);
         // A damage type on the Default row is every monster's, not a choice for this one. A slayer
         // picked under Slayer Must Match Element is this monster's whatever rule it has.
         if (plan.ForThisMonster && plan.Basis != WeaponBasis.Slayer && !ownElement && (fixedId == 0 || fixedIsDefault))
