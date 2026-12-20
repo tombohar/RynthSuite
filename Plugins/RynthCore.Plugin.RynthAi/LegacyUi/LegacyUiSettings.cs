@@ -131,6 +131,10 @@ public sealed class LegacyUiSettings
     public bool  NavRecoveryEnabled = true;
     public float NavOffTrackYards = 170f;        // off track beyond this (never below 160: metas pull the bot up to ~159 yd away)
     public int   NavMaxDetourAttempts = 3;       // detours per waypoint before falling back to the escape ladder alone
+    // Use When Passing (Settings > Navigation; NavUseWhenPassing.cs, 2026-12-09): while a route runs, a listed
+    // object within reach is used once (Crystalline crystals, levers), the route waits up to 4 s, then goes on.
+    public string NavUseNames = string.Empty;    // comma-separated whole object names, any case; empty = off
+    public float NavUseReachYards = NavUseWhenPassing.ReachYardsDefault;   // how close an object must be (yd)
     // Dungeon patrol (/ra dunnav-patrol, Settings > Navigation > Dungeon Patrol; DungeonPatrolOptions).
     // The defaults are the patrol as it was before these settings (2026-10-12). A running patrol
     // is rebuilt when one changes (RynthAiCommands.TickDunPatrolReroute).
