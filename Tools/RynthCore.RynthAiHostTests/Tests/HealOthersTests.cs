@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using RynthCore.Plugin.RynthAi;
 using RynthCore.Plugin.RynthAi.LegacyUi;
 using RynthCore.PluginSdk;
+using RynthCore.PluginSdk.Net;
+using RynthCore.PluginCore;
 using RynthCore.RynthAiHostTests.Fakes;
 using RynthCore.RynthAiTests.Harness;
 
@@ -29,6 +32,44 @@ internal static class HealOthersTests
         r.Add("heal others: the switch, range and mana floor load from a profile; old profiles stay off", SettingsLoad);
         r.Add("heal others: the fellowship book follows full updates, member updates and departures", Book);
         r.Add("heal others: the buff heartbeat reaches it, after our own heal", Heartbeat);
+        r.Add("follow: the fellowship leader comes from the server's fellowship events (rynth-host has no client memory)", FollowLeaderFromEvents);
+    }
+
+    // 12-17 (in a fellowship led by another character, on Mattekar): RynthAi said "not in a fellowship", because it only read the
+    // retail client's memory. The leader now comes from the server's fellowship events on every client (the memory only until
+    // the first event of a login), and goes with a disband, our own quit or a logout.
+    private static void FollowLeaderFromEvents()
+    {
+        FakeHost.Reset(); FakeHost.Create(playerId: 0x50000005);
+        var plugin = new RynthAiPlugin();
+        var any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        typeof(RynthPluginBase).GetMethod("Attach", any)!.Invoke(plugin, new object[] { FakeHost.LastApi });
+        Check.Eq(plugin.FellowshipLeaderId(), 0u, "no fellowship yet: no leader");
+        plugin.NoteFellowshipEvent(GameEventType.FellowshipFullUpdate, FullUpdate(0x50000006, (0x50000006, "Fellow Leader"), (0x50000005, "Fellow Tester")));
+        Check.Eq(plugin.FellowshipLeaderId(), 0x50000006u, "the leader from the full update");
+        plugin.NoteFellowshipEvent(GameEventType.FellowshipDisband, Array.Empty<byte>());
+        Check.Eq(plugin.FellowshipLeaderId(), 0u, "disbanded: no leader");
+        plugin.NoteFellowshipEvent(GameEventType.FellowshipFullUpdate, FullUpdate(0x50000005, (0x50000005, "Fellow Tester")));
+        Check.Eq(plugin.FellowshipLeaderId(), 0x50000005u, "we lead: the id is ours (follow leaves it alone)");
+        plugin.OnLogout();
+        Check.Eq(plugin.FellowshipLeaderId(), 0u, "after a logout nothing is kept: the next login's events say");
+        plugin.NoteFellowshipEvent(GameEventType.FellowshipFullUpdate, FullUpdate(0x50000006, (0x50000006, "Fellow Leader"), (0x50000005, "Fellow Tester")));
+        plugin.NoteFellowshipEvent(GameEventType.FellowshipQuit, BitConverter.GetBytes(0x50000005u));
+        Check.Eq(plugin.FellowshipLeaderId(), 0u, "we quit: no leader");
+    }
+
+    /// <summary>A 0x02BE body as the server sends it: the fellows table, name, leader, four flags, empty departed and lock tables.</summary>
+    private static byte[] FullUpdate(uint leader, params (uint Id, string Name)[] members)
+    {
+        var b = new List<byte>();
+        void U16(int v) => b.AddRange(BitConverter.GetBytes((ushort)v));
+        void U32(uint v) => b.AddRange(BitConverter.GetBytes(v));
+        void Str(string s) { byte[] e = System.Text.Encoding.Latin1.GetBytes(s); U16(e.Length); b.AddRange(e); for (int i = (4 - ((2 + e.Length) & 3)) & 3; i > 0; i--) b.Add(0); }
+        U16(members.Length); U16(16);
+        foreach (var (id, name) in members) { U32(id); for (int i = 0; i < 9; i++) U32(100); U32(1); Str(name); }
+        Str("Fellows"); U32(leader); U32(1); U32(1); U32(1); U32(0);
+        U16(0); U16(0); U16(0); U16(0);
+        return b.ToArray();
     }
 
     private static (BuffManager B, LegacyUiSettings S, PlayerVitalsCache V) Rig(Action<LegacyUiSettings>? set = null)

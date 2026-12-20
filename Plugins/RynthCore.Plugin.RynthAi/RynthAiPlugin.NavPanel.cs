@@ -42,7 +42,7 @@ public sealed partial class RynthAiPlugin
         // Follow: who, and who is around.
         p.FollowOn = s.FollowMode;
         p.FollowWho = s.FollowNamedTargetId != 0 ? 2 : 1;
-        int leader = _fellowshipTracker?.IsInFellowship == true ? _fellowshipTracker.LeaderId : 0;
+        int leader = unchecked((int)FellowshipLeaderId());
         if (leader != 0 && leader != me)
         {
             p.LeaderName = ObjectName(unchecked((uint)leader));

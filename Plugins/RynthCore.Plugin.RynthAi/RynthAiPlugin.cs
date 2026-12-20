@@ -407,6 +407,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         try { OnLogoutCommandButtons(); } catch (Exception ex) { RynthLog.Exception(LogCat.Commands, ex, "command buttons logout"); }
         Loot.T11ItemSupport.Reset();
         _boostNavNoticeSaid = false;   // the Boost Nav Priority notice: once per session
+        ForgetFellowshipEvents();      // the next login's fellowship comes from its own events
         // A real logout: the next OnLoginComplete is a fresh login, not a hot reload.
         ClearInGameMarker();
         ForgetMetaResume();   // and its meta starts in Default
@@ -2494,11 +2495,10 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         {
             pushSettings.FollowTargetId = pushSettings.FollowNamedTargetId;
         }
-        else if (pushSettings.FollowMode && _fellowshipTracker != null)
+        else if (pushSettings.FollowMode)
         {
-            int leader = _fellowshipTracker.LeaderId;
-            pushSettings.FollowTargetId =
-                (leader != 0 && !_fellowshipTracker.IsLeader) ? unchecked((uint)leader) : 0u;
+            uint leader = FellowshipLeaderId();
+            pushSettings.FollowTargetId = leader != 0 && leader != Host.GetPlayerId() ? leader : 0u;
         }
         else
         {
