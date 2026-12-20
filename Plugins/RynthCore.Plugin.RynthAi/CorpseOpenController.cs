@@ -1470,7 +1470,11 @@ public sealed partial class RynthAiPlugin
         string killerName = ExtractCorpseKillerName(longDesc) ?? string.Empty;
         string myName = GetPlayerNameForLootOwnership();
         bool inFellowship = InFellowshipOverride?.Invoke() ?? _fellowshipTracker?.IsInFellowship == true;
-        bool killerIsFellow = !string.IsNullOrWhiteSpace(killerName) && _fellowshipTracker?.IsMember(killerName) == true;
+        // A pet's kill is its owner's: the corpse says "Killed by Alice's Golem" (2026-12-18: a summoner's golem kills
+        // were skipped in My Kills Only and the looter wandered off them). killerOwner is the name before "'s ".
+        string killerOwner = PetOwnerName(killerName);
+        bool killerIsFellow = !string.IsNullOrWhiteSpace(killerName)
+            && (_fellowshipTracker?.IsMember(killerName) == true || killerOwner.Length > 0 && _fellowshipTracker?.IsMember(killerOwner) == true);
 
         if (settings == null)
         {
@@ -1578,7 +1582,8 @@ public sealed partial class RynthAiPlugin
             }
 
             bool matchesPlayer = !string.IsNullOrWhiteSpace(myName)
-                && NormalizeCharName(killerName).Equals(NormalizeCharName(myName), StringComparison.OrdinalIgnoreCase);
+                && (NormalizeCharName(killerName).Equals(NormalizeCharName(myName), StringComparison.OrdinalIgnoreCase)
+                    || killerOwner.Length > 0 && NormalizeCharName(killerOwner).Equals(NormalizeCharName(myName), StringComparison.OrdinalIgnoreCase));
             return new CorpseLootDecision
             {
                 ShouldLoot = matchesPlayer,
@@ -1596,7 +1601,8 @@ public sealed partial class RynthAiPlugin
 
         if (!string.IsNullOrWhiteSpace(killerName)
             && !string.IsNullOrWhiteSpace(myName)
-            && NormalizeCharName(killerName).Equals(NormalizeCharName(myName), StringComparison.OrdinalIgnoreCase))
+            && (NormalizeCharName(killerName).Equals(NormalizeCharName(myName), StringComparison.OrdinalIgnoreCase)
+                || killerOwner.Length > 0 && NormalizeCharName(killerOwner).Equals(NormalizeCharName(myName), StringComparison.OrdinalIgnoreCase)))
         {
             return new CorpseLootDecision
             {
@@ -1704,6 +1710,14 @@ public sealed partial class RynthAiPlugin
     }
 
     /// <summary>Strip GM/admin sigils (leading '+', surrounding whitespace) so admin characters
+    /// <summary>The owner's name in a pet's name ("Alice's Golem" -> "Alice"); empty when it isn't "<name>'s <pet>".</summary>
+    internal static string PetOwnerName(string killerName)
+    {
+        if (string.IsNullOrWhiteSpace(killerName)) return string.Empty;
+        int k = killerName.IndexOf("'s ", StringComparison.Ordinal);
+        return k > 0 ? killerName.Substring(0, k) : string.Empty;
+    }
+
     /// whose player-object name is "+Buffi" match the "Killed by Buffi." string in corpse LongDesc.</summary>
     private static string NormalizeCharName(string? name)
     {
