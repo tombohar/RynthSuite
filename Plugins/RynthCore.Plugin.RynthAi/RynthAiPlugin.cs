@@ -294,6 +294,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                 MonsterStats.CombatEvents.GameEvents.CopyTo(events, 1);
                 // The fellowship members' vitals, for Heal Others (RynthAiPlugin.HealOthers.cs).
                 FellowshipEvents.CopyTo(events, 1 + MonsterStats.CombatEvents.GameEvents.Length);
+                _gameEventsWanted = events;
                 int sm = Host.SetServerMessageInterest(ReadOnlySpan<uint>.Empty, events);
                 _combatEventsStreaming = sm == 1;
                 if (sm != 1) Host.Log($"[RynthAi] Server messages: not streaming ({sm}); locked doors are read from chat only, and the Monster Stats count no melee or missile attacks.");
@@ -689,6 +690,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         NavCoordinateHelper.WaypointInSight = pt =>
             Environment.CurrentManagedThreadId == Volatile.Read(ref _tickThreadId) ? sightPlanner.StraightWalkInSight(pt) : null;
         if (_objectCache != null) _navigationEngine.SetWorldObjectCache(_objectCache);
+        _navigationEngine.PlaceOf = PlaceOf;   // RynthAiPlugin.Places.cs
         _navMarkerRenderer = new NavMarkerRenderer(Host, _dashboard.Settings)
         {
             GeometrySource = () => _raycast is { IsInitialized: true } rc ? rc.GeometryLoader : null,
@@ -1024,6 +1026,20 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// as nav work in its own right: without this, turning Follow on with no route loaded would
     /// leave the arbiter's wantNav false and NavigationEngine.Tick would never do the following.
     /// </summary>
+    internal const uint UpdateMotionOpcode = 0xF74C;
+    private uint[]? _gameEventsWanted;   // what Initialize asked for, kept for asking again
+    private bool _motionsWanted;
+
+    /// <summary>Each tick: the creatures' motions too while following (what the leader clicked), not otherwise: there are many.</summary>
+    private void TickFollowMotions(bool following)
+    {
+        if (following == _motionsWanted || _gameEventsWanted == null) return;
+        _motionsWanted = following;
+        Host.SetServerMessageInterest(following ? new[] { UpdateMotionOpcode } : ReadOnlySpan<uint>.Empty, _gameEventsWanted);
+    }
+
+    internal void NoteMotion(ReadOnlySpan<byte> body) => _navigationEngine?.NoteMotion(body);
+
     internal static bool IsFollowActive(LegacyUiSettings settings)
         => (settings.FollowMode && settings.FollowTargetId != 0)
            || (settings.CurrentRoute != null && settings.CurrentRoute.RouteType == NavRouteType.Follow
@@ -2077,6 +2093,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                     if (engaged && wantLoot && BoostLootFirst(settings)) engaged = false;
                     bool wantSalvage = _salvageManager != null && _salvageManager.IsBusy;
                     bool followActive = IsFollowActive(settings);
+                    TickFollowMotions(followActive);
                     bool wantNav = NavWantsTick(settings);
                     // Loot starvation: a lootable corpse in range has waited LootStarveMs behind
                     // combat and no monster is within LootStarveCloseYards. A busy spawn always

@@ -252,6 +252,8 @@ internal static unsafe class FakeHost
     public static uint GroundContainer;
     /// <summary>The item selected in the game (GetSelectedItemId); 0 = none.</summary>
     public static uint SelectedItem;
+    /// <summary>Which way an object faces (compass degrees, GetObjectHeading); one not listed has no heading.</summary>
+    public static readonly Dictionary<uint, float> ObjectHeadings = new();
     /// <summary>Opt-in (set before Create): UseObjectOn (an item used on another, e.g. a spirit on a
     /// pet essence); every call lands in <see cref="UsesOn"/>.</summary>
     public static bool UseOnCalls;
@@ -345,6 +347,7 @@ internal static unsafe class FakeHost
         SalvageDirectCalls = false; SalvageDirects.Clear(); SalvageDirectAnswer = null; OnSalvageDirect = null;
         CloseContainerCalls = false; Closes.Clear(); GroundContainer = 0;
         SelectedItem = 0;
+        ObjectHeadings.Clear();
         UseOnCalls = false; UsesOn.Clear();
         PluginCommandCalls = false; PluginCommandDelivered = true; PluginCommandAnswer = null; PluginCommands.Clear(); PluginCommandChatCounts.Clear();
         TradeVendorCalls = false; TradeActions.Clear(); VendorSells.Clear(); VendorBuys.Clear();
@@ -505,6 +508,7 @@ internal static unsafe class FakeHost
         }
         api.GetObjectWcidFn         = (IntPtr)(delegate* unmanaged[Cdecl]<uint, uint>)&GetObjectWcid;
         api.GetSelectedItemIdFn     = (IntPtr)(delegate* unmanaged[Cdecl]<uint>)&GetSelectedItemId;
+        api.GetObjectHeadingFn      = (IntPtr)(delegate* unmanaged[Cdecl]<uint, float*, int>)&GetObjectHeading;
         api.ReadKnownSpellsFn       = (IntPtr)(delegate* unmanaged[Cdecl]<uint*, int, int>)&ReadKnownSpells;
         api.LogFn                   = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, void>)&Log;
         api.WriteToChatFn           = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int, int>)&WriteToChat;
@@ -916,6 +920,13 @@ internal static unsafe class FakeHost
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static uint GetSelectedItemId() => SelectedItem;
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static int GetObjectHeading(uint id, float* deg)
+    {
+        if (!ObjectHeadings.TryGetValue(id, out float h)) return 0;
+        *deg = h;
+        return 1;
+    }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static int SetAutoRun(int on) { AutoRun = on != 0; AutoRunCalls.Add(AutoRun); Sent.Add(AutoRun ? "autorun on" : "autorun off"); return 1; }

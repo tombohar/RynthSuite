@@ -19,6 +19,7 @@ internal static class DunHuntTests
 {
     public static void Register(Runner r)
     {
+        r.Add("nav panel: the Follow tab knows players: the one selected, who is around", FollowTabKnowsPlayers);
         r.Add("dun hunt: the visible cells read from cell.dat are kept apart from the walking neighbours", VisibleNotNeighbours);
         r.Add("dun hunt: with nothing known it looks from where the most unseen cells show, sees everything in fewer walks than rooms, then waits", LooksThenWaits);
         r.Add("dun hunt: the monster with the shortest walk first, a higher Priority before it; one not on foot is left (and listed for a jump)", MonsterOrder);
@@ -873,6 +874,34 @@ internal static class DunHuntTests
         var p = new NavBridgePayload();
         rig.Call("FillNavPanelState", p);
         return p;
+    }
+
+    /// <summary>The Follow tab: the fellowship leader, whoever is selected and who is around, with players as the game sends
+    /// them (creatures by type: the cache files them as Monster, and the tab knew none of them, 2026-12-20).</summary>
+    private static void FollowTabKnowsPlayers()
+    {
+        const uint Friend = 0x50000077;
+        var rig = HuntRig("NavProfiles-follow-tab");
+        FakeHost.Positions[(uint)rig.Get("_playerId")!] = FakeHost.PlayerPose;
+        FakeHost.Names[Friend] = "Fellow Leader";
+        FakeHost.ItemTypes[Friend] = 0x10;
+        FakeHost.Positions[Friend] = FakeHost.PlayerPose;
+        FakeHost.Names[MobA] = "West Mob";
+        FakeHost.ItemTypes[MobA] = 0x10;
+        FakeHost.Positions[MobA] = FakeHost.PlayerPose;
+        var cache = (WorldObjectCache)rig.Get("_objectCache")!;
+        cache.OnCreateObject(Friend); cache.OnCreateObject(MobA);
+        for (int i = 0; i < 5; i++) cache.Tick();
+
+        FakeHost.SelectedItem = MobA;
+        Check.Eq(Panel(rig).SelectedName, "", "a monster selected: nobody to follow");
+        FakeHost.SelectedItem = Friend;
+        var p = Panel(rig);
+        Check.Eq(p.SelectedName, "Fellow Leader", "a player selected: offered by name");
+        Check.Eq(string.Join(",", p.Nearby.Select(n => n.Name)), "Fellow Leader", "who is around: the player, not the monster");
+        Check.Eq(p.LeaderName, "", "no fellowship: no leader");
+        rig.P.HandleNavPanelCommand(new NavCommand { Cmd = "follow", Text = "target" });
+        Check.True(rig.S.FollowMode && rig.S.FollowNamedTargetId == Friend, "Follow with them selected: on, after them");
     }
 
     private static void PluginMonsterPatrol()

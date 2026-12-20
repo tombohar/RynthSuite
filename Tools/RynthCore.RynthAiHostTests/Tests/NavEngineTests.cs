@@ -85,6 +85,15 @@ internal static class NavEngineTests
         r.Add("nav point reach: a doorway point is reached within 1 yd, its sweep pass within 1.5 yd", DoorwayPointTight);
         r.Add("nav point reach: no lookahead corner cut at a doorway point (or at a small reach)", DoorwayNoLookahead);
         r.Add("nav point reach: Follow stops within it + 1.5 yd of a standing leader, goes again 3 yd farther out, never stops behind a moving one", FollowUsesReach);
+        r.Add("follow: the leader jumps away beside a portal: walked to and used", () => FollowPortal(known: true));
+        r.Add("follow: the portal comes into view only after they are gone: on to where they were, then used", () => FollowPortal(known: false));
+        r.Add("follow: two portals close together: the one on the way they were running, and the choice stands", FollowPortalChoice);
+        r.Add("follow: a sharp turn into the portal beside: the one that leads where they came out", FollowPortalByPlace);
+        r.Add("follow: the portal they clicked is the one, also for no town; called off by their own step, or by landing elsewhere", FollowClickedPortal);
+        r.Add("follow: they let go of the run key: stops at once, not 1.5 s later past them", FollowStopsWithThem);
+        r.Add("follow: brakes short of a portal the leader only runs past, goes on when the way is clear", FollowBrakesForPortal);
+        r.Add("follow: out of sight beside a portal (a logout) isn't through it; far away a moment later is", FollowOutOfSight);
+        r.Add("follow: a leader who recalled (no portal there) isn't run after; back in sight: followed again", FollowRecalled);
         r.Add("nav point reach: metas set it as FollowNavMin (yd) or VTank's NavCloseStopRange (x240)", ReachFromMetas);
 
         r.Add("nav engine: a one-point Circular camp route holds on the spot", CampCircularHolds);   // was a known failure; fixed by 91178c1
@@ -1933,6 +1942,222 @@ internal static class NavEngineTests
         Check.False(FakeHost.AutoRun, "5 yd from a standing leader after a stop: stays put");
         At(-3, 0); rest.Run(0.3);
         Check.True(FakeHost.AutoRun, "8 yd: goes again");
+    }
+
+    private const uint FlLeader = 0x50000077, FlPortal = 0x7018A07F, FlMe = 0x50000001;
+
+    private static void FlLeaderAt(double north, double east)
+    {
+        uint cell = FakeHost.NavCell(NS0 + north / 240.0, EW0 + east / 240.0, out float x, out float y);
+        FakeHost.Positions[FlLeader] = (cell, x, y, 0f);
+    }
+
+    /// <summary>Following a leader who runs 24 yd north, the character 5 yd behind.</summary>
+    private static Nav FollowRig(out WorldObjectCache cache)
+    {
+        FakeHost.Reset(); At(0, 0); Face(10, 0);
+        FakeHost.WeaponCalls = true;   // UseObject
+        cache = FakeHost.MakeCache(FakeHost.Create(), FlMe, new List<uint>());
+        var nav = new Nav(Route(RT.Circular, Pt(50, 0)));
+        nav.E.SetWorldObjectCache(cache);
+        nav.S.FollowMode = true;
+        nav.S.FollowTargetId = FlLeader;
+        for (int n = 3; n <= 24; n += 3) { FlLeaderAt(n, 0); At(Math.Max(0, n - 5), 0); nav.Run(0.5); }
+        Check.True(FakeHost.AutoRun, "rig: following");
+        return nav;
+    }
+
+    private static void PortalAppears(WorldObjectCache cache, double north)
+    {
+        uint cell = FakeHost.NavCell(NS0 + north / 240.0, EW0, out float x, out float y);
+        FakeHost.Names[FlPortal] = "Portal to Holtburg";
+        FakeHost.ItemTypes[FlPortal] = 0x10000;
+        FakeHost.Positions[FlPortal] = (cell, x, y, 0f);
+        cache.OnCreateObject(FlPortal);
+        for (int i = 0; i < 5; i++) cache.Tick();
+        Check.True(cache.GetLandscapeObjects().Any(o => (uint)o.Id == FlPortal && o.ObjectClass == RynthCore.Loot.AcObjectClass.Portal), "rig: the portal is known as one");
+    }
+
+    private static void FollowPortal(bool known)
+    {
+        var nav = FollowRig(out var cache);
+        if (known) PortalAppears(cache, 27);
+        nav.Run(0.3);
+        FlLeaderAt(33000, 4000);   // gone: the server's next spot for them is the far side
+        nav.Run(0.5);
+        Check.Eq(FakeHost.Uses.Count, 0, "not used from 8 yd off");
+        Check.True(FakeHost.AutoRun && (FakeHost.HeadingDeg < 20 || FakeHost.HeadingDeg > 340), $"walks on north to where they were, not after them ({FakeHost.HeadingDeg:F0})");
+        if (!known) PortalAppears(cache, 27);
+        At(23, 0); nav.Run(0.6);
+        At(25, 0); nav.Run(0.6);
+        Check.True(FakeHost.Uses.Contains(FlPortal), "the portal is used once it is near");
+        Check.True(FakeHost.Logs.Any(l => l.Contains(known ? "the leader jumped by portal" : "came into view")), "and the log says which way it was found");
+    }
+
+    private static void FollowPortalChoice()
+    {
+        const uint Beside = 0x7018A07E;
+        var nav = FollowRig(out var cache);       // they run north at 6 yd/s, last seen at 24
+        PortalAppears(cache, 29);                 // ahead on their way
+        uint cell = FakeHost.NavCell(NS0 + 22 / 240.0, EW0 + 4 / 240.0, out float x, out float y);
+        FakeHost.Names[Beside] = "Portal to Kryst"; FakeHost.ItemTypes[Beside] = 0x10000; FakeHost.Positions[Beside] = (cell, x, y, 0f);
+        cache.OnCreateObject(Beside);             // nearer their last spot, off their way
+        for (int i = 0; i < 5; i++) cache.Tick();
+        nav.Run(0.4);
+        FlLeaderAt(33000, 4000);
+        nav.Run(1.0);
+        At(26, 0); nav.Run(0.6);
+        Check.True(FakeHost.Uses.Contains(FlPortal) && !FakeHost.Uses.Contains(Beside), $"the one ahead is used ({string.Join(", ", FakeHost.Uses.Select(u => u.ToString("X8")))})");
+        Check.Eq(FakeHost.Logs.Count(l => l.Contains("the leader jumped by portal")), 1, "chosen once");
+    }
+
+    private static void FollowPortalByPlace()
+    {
+        Check.Eq(string.Join("|", new[] { "Portal to Holtburg", "Lin Portal", "Facility Hub" }.Select(NavigationEngine.PortalPlace)), "Holtburg|Lin|Facility Hub", "the place in a portal's name");
+        const string Atlas = "{\"id\":1,\"op\":\"atlas\",\"state\":\"done\",\"detail\":\"\",\"result\":{\"places\":[{\"name\":\"Holtburg\",\"kind\":\"Portal\",\"ns\":45.0,\"ew\":32.3},"
+            + "{\"name\":\"Holtburg South\",\"kind\":\"Town\",\"ns\":1.0,\"ew\":2.0},{\"name\":\"Holtburg\",\"kind\":\"Town\",\"ns\":42.1,\"ew\":33.6}]}}";
+        Check.True(RynthAiPlugin.TryReadPlace(Atlas, "holtburg", out var at) && at == (42.1, 33.6), $"the town of that name from the Atlas ({at})");
+        Check.False(RynthAiPlugin.TryReadPlace("{\"id\":1,\"state\":\"queued\",\"result\":null}", "Holtburg", out _), "not done yet: asked again");
+
+        // They run north for Kara's portal and turn off into Holtburg's beside it.
+        const uint Beside = 0x7018A07E;
+        foreach (bool known in new[] { true, false })
+        {
+            var nav = FollowRig(out var cache);
+            nav.E.PlaceOf = n => !known ? null : n switch
+            {
+                "Holtburg" => (NS0 + 6000 / 240.0, EW0 + 3000 / 240.0),
+                "Kara" => (NS0 - 6000 / 240.0, EW0),
+                _ => null,
+            };
+            PortalAppears(cache, 29);
+            FakeHost.Names[FlPortal] = "Portal to Kara";
+            uint cell = FakeHost.NavCell(NS0 + 27 / 240.0, EW0 + 5 / 240.0, out float x, out float y);
+            FakeHost.Names[Beside] = "Portal to Holtburg"; FakeHost.ItemTypes[Beside] = 0x10000; FakeHost.Positions[Beside] = (cell, x, y, 0f);
+            cache = FakeHost.MakeCache(FakeHost.Create(), FlMe, new[] { FlPortal, Beside });
+            nav.E.SetWorldObjectCache(cache);
+            nav.Run(2.2);                       // the list of portals is read again every 2 s
+            FlLeaderAt(24.5, 0); nav.Run(0.3);
+            FlLeaderAt(6000, 3100);
+            nav.Run(0.5);
+            At(26, 1); nav.Run(0.6);
+            uint want = known ? Beside : FlPortal;
+            Check.True(FakeHost.Uses.Count > 0 && FakeHost.Uses.All(u => u == want), $"{(known ? "they came out in Holtburg: its portal" : "towns not known: the one ahead, as before")} ({string.Join(", ", FakeHost.Uses.Select(u => u.ToString("X8")))})");
+        }
+    }
+
+    private static void FollowClickedPortal()
+    {
+        const uint Beside = 0x7018A07E;
+        byte[] Motion(uint who, byte type, bool own, uint target) => BitConverter.GetBytes(who).Concat(new byte[6])
+            .Concat(new byte[] { (byte)(own ? 1 : 0), 0, type, 0, 0x3D, 0 }).Concat(BitConverter.GetBytes(target)).ToArray();
+
+        foreach (var (what, type, by, then, town, want) in new[]
+        {
+            ("walking to it", (byte)6, FlLeader, false, false, Beside),
+            ("turning to it", (byte)8, FlLeader, false, false, Beside),
+            ("somebody else's click", (byte)6, 0x50000099u, false, false, FlPortal),
+            ("called off by their own step", (byte)6, FlLeader, true, false, FlPortal),
+            ("clicked, but named for another town than they are in", (byte)6, FlLeader, false, true, FlPortal),
+        })
+        {
+            var nav = FollowRig(out var cache);
+            PortalAppears(cache, 29);                  // ahead on their way
+            FakeHost.Names[FlPortal] = "Facility Hub";
+            uint cell = FakeHost.NavCell(NS0 + 23 / 240.0, EW0 + 6 / 240.0, out float x, out float y);
+            FakeHost.Names[Beside] = town ? "Portal to Kara" : "Deep Cave"; FakeHost.ItemTypes[Beside] = 0x10000; FakeHost.Positions[Beside] = (cell, x, y, 0f);
+            nav.E.SetWorldObjectCache(FakeHost.MakeCache(FakeHost.Create(), FlMe, new[] { FlPortal, Beside }));
+            nav.E.PlaceOf = n => n == "Kara" ? (NS0 - 6000 / 240.0, EW0) : null;
+            nav.Run(2.2);
+            nav.E.NoteMotion(Motion(by, type, own: false, Beside));
+            if (then) nav.E.NoteMotion(Motion(FlLeader, 0, own: true, 0));
+            FlLeaderAt(24.5, 0); nav.Run(0.3);
+            FlLeaderAt(6000, 3000);
+            nav.Run(0.5);
+            At(26, 3); nav.Run(0.8);
+            Check.True(FakeHost.Uses.Count > 0 && FakeHost.Uses.All(u => u == want), $"{what}: {(want == Beside ? "the clicked one" : "the one ahead")} ({string.Join(", ", FakeHost.Uses.Select(u => u.ToString("X8")))})");
+        }
+    }
+
+    private static void FollowStopsWithThem()
+    {
+        // id, three sequences, their own, pad, type 0, flags, stance; then flags, stance, forward command, forward speed
+        byte[] Step(ushort forward) => BitConverter.GetBytes(FlLeader).Concat(new byte[6]).Concat(new byte[] { 1, 0, 0, 0, 0x3D, 0 })
+            .Concat(BitConverter.GetBytes(forward != 0 ? 0x07u : 0x01u)).Concat(BitConverter.GetBytes((ushort)0x3D))
+            .Concat(forward != 0 ? BitConverter.GetBytes(forward).Concat(BitConverter.GetBytes(2.5f)) : Array.Empty<byte>()).ToArray();
+
+        foreach (bool told in new[] { true, false })
+        {
+            var nav = FollowRig(out _);
+            nav.E.NoteMotion(Step(0x07));
+            FlLeaderAt(25, 0); At(23.4, 0); nav.Tick(100);
+            Check.True(FakeHost.AutoRun, "1.6 yd behind one who runs: runs on");
+            if (told) nav.E.NoteMotion(Step(0));
+            nav.Tick(100);
+            Check.Eq(FakeHost.AutoRun, !told, told ? "they stopped: stops at once" : "without the word: not yet, their spot is a second old");
+        }
+
+        // They set off again: with them at once, the way they face, though their spot is still the old one.
+        var off = FollowRig(out _);
+        FlLeaderAt(24, 0); At(22.5, 0); off.E.NoteMotion(Step(0)); off.Run(0.4);
+        Check.False(FakeHost.AutoRun, "they stand, 1.5 yd off: stands");
+        FakeHost.ObjectHeadings[FlLeader] = 90f;   // they turned east
+        off.E.NoteMotion(Step(0x07)); off.Run(0.5);
+        Check.True(FakeHost.AutoRun, "they set off: so does he, before their spot changes");
+        Check.True(FakeHost.HeadingDeg is > 40 and < 100, $"the way they face, east ({FakeHost.HeadingDeg:F0})");
+        off.Run(2.0);
+        Check.False(FakeHost.AutoRun, "no new spot in 1.5 s: waits again");
+        Check.Eq(string.Join(",", new ushort[] { 0x07, 0x05, 0x06, 0 }.Select(f => NavigationEngine.StepYdPerSec(Step(f).AsSpan(16)))), "10,3,-2,0", "run, walk, back, stand");
+
+        // a motion missed: their spot keeps changing, so they run
+        var on = FollowRig(out _);
+        on.E.NoteMotion(Step(0));
+        for (int n = 25; n <= 29; n++) { FlLeaderAt(n, 0); At(n - 2.5, 0); on.Tick(100); }
+        Check.True(FakeHost.AutoRun, "spots that keep changing win over an old 'stands'");
+    }
+
+    private static void FollowBrakesForPortal()
+    {
+        var nav = FollowRig(out var cache);   // running north behind them, at 19; they are at 24
+        PortalAppears(cache, 25);
+        nav.Run(2.2);
+        At(14, 0); Face(30, 0); FlLeaderAt(25.5, 1); nav.Run(0.3);
+        Check.True(FakeHost.AutoRun, "11 yd short of it: runs");
+        At(21.5, 0); Face(30, 0); FlLeaderAt(25.6, 1); nav.Tick(100);
+        Check.False(FakeHost.AutoRun, "3.5 yd before it with the leader a yard beside it: stops");
+        Check.Eq(FakeHost.Uses.Count, 0, "and doesn't use it");
+        Check.Eq(FakeHost.Logs.Count(l => l.Contains("stops short of a portal")), 1, "said once");
+        FlLeaderAt(21.5, 8); nav.Run(0.5);
+        Check.True(FakeHost.AutoRun, "they go on to the east: after them");
+    }
+
+    private static void FollowOutOfSight()
+    {
+        foreach (bool teleported in new[] { false, true })
+        {
+            var nav = FollowRig(out var cache);
+            PortalAppears(cache, 27);
+            nav.Run(0.3);
+            FakeHost.Positions.Remove(FlLeader);   // the client has nothing on them any more
+            nav.Run(0.5);
+            At(23.5, 0); nav.Run(1.0);
+            Check.Eq(FakeHost.Uses.Count, 0, "out of sight 3 yd from a portal: not used");
+            if (teleported) FlLeaderAt(6000, 3000);
+            nav.Run(2.0);
+            Check.Eq(FakeHost.Uses.Contains(FlPortal), teleported, teleported ? "then far away: they took it, so does he" : "still nothing on them: waits there");
+        }
+    }
+
+    private static void FollowRecalled()
+    {
+        var nav = FollowRig(out _);
+        FlLeaderAt(33000, 4000);
+        nav.Run(0.5);
+        At(24, 0); nav.Run(15);
+        Check.False(FakeHost.AutoRun, "at their last spot: waits, doesn't run 33 km after them");
+        Check.Eq(FakeHost.Uses.Count, 0, "nothing used");
+        FlLeaderAt(32, 0); nav.Run(0.3);
+        Check.True(FakeHost.AutoRun, "they are back 8 yd off: followed again");
     }
 
     private static void ReachFromMetas()
