@@ -23,6 +23,9 @@ public partial class CombatManager
         {
             if (wo.Id == playerId || (int)wo.ObjectClass != (int)AcObjectClass.Monster) continue;
             if (IsSpellProjectileName(wo.Name)) continue;
+            // A player or anyone's pet, as the scan: the hunt took its own pet for the nearest monster and
+            // walked after it (2026-12-19: 196 of 455 walks, one of them up to an acid pool).
+            if (IsPlayerOrPet != null && IsPlayerOrPet(wo.Id)) continue;
             double dist = _worldFilter.DistanceFrom(meCell, meX, meY, meZ, wo.Id, out bool hasPos, out _, out _);
             if (!hasPos || dist > maxYd) continue;
             bool isForced = wo.Id != 0 && wo.Id == forced;
