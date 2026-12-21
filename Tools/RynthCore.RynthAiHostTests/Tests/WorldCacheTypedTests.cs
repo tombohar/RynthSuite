@@ -194,6 +194,14 @@ internal static class WorldCacheTypedTests
         Where(c, staticAcid, AcObjectClass.Unknown, false, true, "the static hotspot stays scenery");
         Check.True(c.IsHazardCell(Dungeon + 3), "an untyped hotspot registers");
         Check.False(c.IsHazardCell(Dungeon + 4), "gauntlets named Lava on the floor are not a hazard (as before)");
+        // 0x6347's acid pools are plain "Acid" (2026-12-19): the whole name counts, a part of one doesn't.
+        uint plainAcid = Obj("Acid", TMisc, container: null, cell: Dungeon + 5, id: 0x71D90005);
+        uint magMa = Obj("\"Mag-Ma!\"", TMisc, container: null, cell: Dungeon + 6, id: 0x71D90006);
+        uint vial = Obj("Vial of Acid", TMisc, container: 0, cell: Dungeon + 7);
+        var c2 = Classify(plainAcid, magMa, vial);
+        Check.True(c2.IsHazardCell(Dungeon + 5), "a pool named just Acid registers");
+        Check.True(c2.IsHazardCell(Dungeon + 6), "a pool named \"Mag-Ma!\" registers");
+        Check.False(c2.IsHazardCell(Dungeon + 7), "a Vial of Acid on the floor is not a hazard");
         Check.True(System.IO.Directory.Exists(System.IO.Path.Combine(Program.TempRoot, "DungeonHazards")), "hazards persist to the scratch folder, not C:\\Games");
     }
 

@@ -83,10 +83,54 @@ internal sealed partial class LegacyDashboardRenderer
         RynthLog.Trace(LogCat.Navigation, "[NavEdit] " + text);
     }
 
+    // ── Shared selection ─────────────────────────────────────────────────
+    // The step new points go by: the Nav panel and the World Map show and set the same one (selectEditPoint, and
+    // BuildNavJson's Edit... fields). It is the step itself, so it keeps its place when others are added, moved or
+    // deleted; an add after it selects the new step, one before it doesn't, so steps added in a row stay in order.
+    private NavPoint? _editStep;
+    private int _editAddMode;            // 0 = new steps go at the end, 1 = before it, 2 = after it
+    private int _editLastIndex = -1;
+    private long _editSelectionVersion;  // up by one when the step, its number or the mode changes; 0 = never used
+    private long _editPick;              // the Nav panel's number for its last selectEditPoint
+
+    private int EditSelectedIndex
+    {
+        get
+        {
+            int i = _editStep == null ? -1 : RoutePoints.IndexOf(_editStep);
+            if (i < 0) _editStep = null;   // deleted, or another route
+            if (i != _editLastIndex) { _editLastIndex = i; _editSelectionVersion++; }
+            return i;
+        }
+    }
+
+    private void SelectEditStep(NavCommand cmd)
+    {
+        _editStep = cmd.Index >= 0 && cmd.Index < RoutePoints.Count ? RoutePoints[cmd.Index] : null;
+        _editLastIndex = _editStep == null ? -1 : cmd.Index;
+        _editAddMode = Math.Clamp(cmd.AddMode, 0, 2);
+        if (cmd.Pick != 0) _editPick = cmd.Pick;
+        _editSelectionVersion++;
+    }
+
+    /// <summary>A panel's add goes by the shared selection: the row number the panel sent may be a poll old.</summary>
+    private void GoByEditSelection(NavCommand cmd)
+    {
+        if (!cmd.UseEditSelection || _editSelectionVersion == 0) return;
+        cmd.InsertAt = EditSelectedIndex;
+        cmd.AddMode = cmd.InsertAt < 0 ? 0 : _editAddMode;
+    }
+
+    private bool AddsAfterSelection(int addMode, int insertAt) =>
+        addMode == 2 && insertAt >= 0 && insertAt == EditSelectedIndex;
+
     private void HandleNavEditCommand(NavCommand cmd)
     {
         switch (cmd.Cmd)
         {
+            case "selectEditPoint":
+                SelectEditStep(cmd);
+                break;
             case "movePoints":
             {
                 var sel = PointsAt(cmd.Indices);
@@ -157,9 +201,14 @@ internal sealed partial class LegacyDashboardRenderer
             }
             case "addPause":
             {
-                if (!TryNavHere(out NavPoint p)) return;
-                p.Type = NavPointType.Pause;
-                p.PauseTimeMs = (int)(Math.Clamp(cmd.Seconds, 0.1, 600.0) * 1000);
+                // Nav pauses where the step before it ends, so that is where the step is drawn: not where you stand.
+                NavPoint? at = NavMapEdit.PauseAnchor(RoutePoints, cmd.AddMode, cmd.InsertAt);
+                if (at == null && !TryNavHere(out at)) return;
+                var p = new NavPoint
+                {
+                    Type = NavPointType.Pause, NS = at.NS, EW = at.EW, Z = at.Z,
+                    PauseTimeMs = (int)(Math.Clamp(cmd.Seconds, 0.1, 600.0) * 1000),
+                };
                 InsertNavPoint(p, cmd.AddMode, cmd.InsertAt);
                 SetNavEditStatus($"Added a {p.PauseTimeMs / 1000.0:0.#} s pause.");
                 break;

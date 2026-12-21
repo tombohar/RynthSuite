@@ -314,8 +314,8 @@ public static unsafe class PluginExports
     public static void OnEnchantmentRemoved(uint enchantmentId) => Runtime.OnEnchantmentRemoved(enchantmentId);
 
     // API v78 server messages: only what RynthAiPlugin asked for (SetServerMessageInterest in
-    // Initialize: the transient-text game event, for "The door is locked!", and the four combat
-    // events, for the Monster Stats). `data` lives only during the call; the parsers copy out what
+    // Initialize: the transient-text game event, for "The door is locked!", the four combat
+    // events, for the Monster Stats, and the fellowship events, for Heal Others). `data` lives only during the call; the parsers copy out what
     // they keep (the text, the monster's name).
     [UnmanagedCallersOnly(EntryPoint = "RynthPluginOnServerMessage", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void OnServerMessage(uint opcode, byte* data, int length)
@@ -323,6 +323,7 @@ public static unsafe class PluginExports
         try
         {
             var msg = RynthCore.PluginSdk.Net.ServerMessage.FromCallback(opcode, data, length);
+            if (msg.Opcode == RynthAiPlugin.UpdateMotionOpcode) { Runtime.Plugin?.NoteMotion(msg.Body); return; }   // follow
             if (!msg.IsGameEvent) return;
             if (msg.EventType == RynthCore.PluginSdk.Net.GameEventType.TransientString
                 && RynthCore.PluginSdk.Net.SystemText.TryParse(msg.EventBody, true, out var text))
@@ -332,6 +333,8 @@ public static unsafe class PluginExports
             }
             else if (MonsterStats.CombatEvents.IsCombatEvent(msg.EventType))
                 Runtime.Plugin?.NoteCombatEvent(msg.EventType, msg.EventBody);
+            else if (RynthAiPlugin.IsFellowshipEvent(msg.EventType))
+                Runtime.Plugin?.NoteFellowshipEvent(msg.EventType, msg.EventBody);   // Follow's leader, Heal Others
         }
         catch { }
     }

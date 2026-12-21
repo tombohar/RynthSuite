@@ -15,6 +15,7 @@ namespace RynthCore.Plugin.RynthAi;
 //   /ra meleewalls [on|off]                        Melee through walls (no argument: toggle)
 //   /ra debuffall [on|off]                         Debuff every monster in range before attacking (no argument: toggle)
 //   /ra debuffwand [on|off|status|hit on|off]      Swap to a wand for debuffs (RynthAiPlugin.DebuffWand.cs)
+//   /ra healothers [on|off|status]                 Heal Others: heal / restam / remana fellowship members (RynthAiPlugin.HealOthers.cs)
 //   /ra buffwanddefense [on|off|status]            Buff with the best melee-defense wand (RynthAiPlugin.DebuffWand.cs)
 //   /ra meleelow|meleemid|meleehigh                melee attack height
 //   /ra navaddpt                 NavAddPt          waypoint at your position (same as /ra addnavpt)
@@ -67,6 +68,8 @@ public sealed partial class RynthAiPlugin
             case "debuffallfirst": HandleDebuffAllCommand(parts); return true;
             case "debuffwand":
             case "debuffwithwand": HandleDebuffWandCommand(parts); return true;      // RynthAiPlugin.DebuffWand.cs
+            case "healothers":
+            case "healother":     HandleHealOthersCommand(parts); return true;   // RynthAiPlugin.HealOthers.cs
             case "buffwanddefense":
             case "buffwanddef":   HandleBuffWandDefenseCommand(parts); return true; // RynthAiPlugin.DebuffWand.cs
             case "meleelow":      SetMeleeAttackHeight(0); return true;

@@ -202,6 +202,7 @@ internal sealed class LegacyWeaponsUi
 
     internal static string? PackConsumableType(WorldObject wo)
     {
+        if (BuffManager.IsDispelItemName(wo.Name)) return "Dispel";   // Rune of Dispel (BuffManager.Dispel.cs)
         switch (wo.ObjectClass)
         {
             case AcObjectClass.HealingKit:
@@ -242,6 +243,9 @@ internal sealed class LegacyWeaponsUi
     {
         string name = wo.Name;
         if (string.IsNullOrEmpty(name)) return "General";
+
+        // A Rune of Dispel: used on yourself when a debuff is on you (BuffManager.Dispel.cs).
+        if (BuffManager.IsDispelItemName(name)) return "Dispel";
 
         // Potions and elixirs are Food: typed by the vital they restore. A mana
         // potion used to become "ManaStone" from the word "Mana".

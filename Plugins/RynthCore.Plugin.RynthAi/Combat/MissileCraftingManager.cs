@@ -896,7 +896,14 @@ public class MissileCraftingManager
     /// </summary>
     private bool IsLooseAmmo(WorldObject item, WeaponCategory category)
     {
-        if (AmmoRecipes.IsLooseAmmoName(item.Name, category)) return true;
+        if (AmmoRecipes.IsLooseAmmoName(item.Name, category))
+        {
+            // Named like this launcher's ammo, but its own AmmoType says the launcher can't shoot it
+            // (R-20261217-214036-fac6): combat held its attacks for want of quarrels, the server never
+            // answered the wield, and crafting re-tried it every 2 minutes instead of crafting.
+            int own = item.Values((int)MissileAmmo.PropAmmoType, 0);
+            return own == 0 || _launcherType == 0 || MissileAmmo.CanShoot(_launcherType, own);
+        }
         int valid = item.Values(LongValueKey.Locations, 0);
         if ((valid & MissileAmmo.AmmoSlot) == 0) return false;
         int type = CombatManager.AmmoTypeOfItem(item);

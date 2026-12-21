@@ -648,6 +648,33 @@ internal sealed class MonsterDamageStore
         }
     }
 
+    /// <summary>How many hits of a weapon on a monster say how hard it hits it.</summary>
+    internal const int MeasuredHits = 10;
+
+    /// <summary>
+    /// What an attack with a melee or missile weapon does to a monster, as measured: the average hit (criticals at the rate they
+    /// came) times the share that lands. NaN before <see cref="MeasuredHits"/> hits with that element. Armor, armor cleaving and
+    /// whatever else the resistances don't say are in it.
+    /// </summary>
+    public double MeasuredDamage(uint wcid, uint weaponId, string element)
+    {
+        lock (_lock)
+        {
+            if (!_byWcid.TryGetValue(wcid, out var p)) return double.NaN;
+            string prefix = $"{weaponId}|{element}|";
+            double sum = 0; int n = 0;
+            foreach (var (key, s) in p.Casts)
+                if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    sum += s.NonCritAvg * s.NonCritSamples + s.CritAvg * s.CritSamples;
+                    n += s.NonCritSamples + s.CritSamples;
+                }
+            if (n < MeasuredHits) return double.NaN;
+            double lands = p.Weapons.TryGetValue(weaponId, out var u) && u.Hits + u.Misses > 0 ? (double)u.Hits / (u.Hits + u.Misses) : 1.0;
+            return sum / n * lands;
+        }
+    }
+
     /// <summary>
     /// Fold a confirmed kill into both the wcid's HP-to-kill estimate (from total
     /// damage) and the finishing cast's casts-to-kill estimate (from the fight's

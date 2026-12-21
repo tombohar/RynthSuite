@@ -1718,10 +1718,13 @@ Supported setting names:
               EnableMeta, EnableRaycasting, EnableAutostack, EnableAutocram,
               EnableCombineSalvage, PeaceModeWhenIdle, RebuffWhenIdle, UnboxAetheriaWhenIdle,
               SummonPets, MineOnly, UseDispelItems, CastDispelSelf,
-              AutoFellowMgmt, OpenFellowOnCreate, UseRecklessness, UseNativeAttack
+              AutoFellowMgmt, OpenFellowOnCreate, UseRecklessness, UseNativeAttack,
+              HealOthersOn
     Integers: MonsterRange, RingRange, ApproachRange, MinRingTargets,
               HealAt, RestamAt, GetManaAt, TopOffHP, TopOffStam, TopOffMana,
-              HealOthersAt, MeleeAttackPower, MissileAttackPower,
+              HealOthersAt, RestamOthersAt, InfuseOthersAt, HealOthersRange,
+              InfuseOthersMinOwnMana, HealOthersTo, RestamOthersTo, InfuseOthersTo,
+              MeleeAttackPower, MissileAttackPower,
               CustomPetRange, PetMinMonsters
     Floats:   MaxMonRange, NavRingThickness, NavLineThickness
     Strings:  CurrentNavPath, CurrentLootPath, CurrentMetaPath

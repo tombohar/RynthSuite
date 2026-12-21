@@ -32,10 +32,10 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         // ── Box pre-filter (2026-10-02 flood work) ─────────────────────────────────────────
         // Every ray used to call RayIntersect on every volume of the landblock (883 in the
         // Matron Hive, x5 rays per spell target in dungeons, for every monster in range 20
-        // times a second). A TriangleMesh or AxisAlignedBox volume can only be hit inside its
-        // Min/Max box (RayIntersect tests that box first), so a volume whose box doesn't touch
-        // the segment's box is skipped without the call. Same verdicts: LosProof's 4281 pairs
-        // give the same counts. Other volume types (sphere, cylinder, polygon) are always tested.
+        // times a second). A volume can only be hit inside its Min/Max box, so one whose box
+        // doesn't touch the segment's box is skipped without the call. Same verdicts: LosProof's
+        // 4281 pairs give the same counts. Spheres and cylinders too since 2026-12-21, when trees and
+        // rocks became the shapes AC has for them (their makers all set Min/Max); a polygon is always tested.
         private const float BoxSlack = 0.001f; // 1 mm, so float rounding can never skip a real hit
 
         // One spare candidate list, borrowed and given back (no allocation per check, safe if two
@@ -44,7 +44,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         private static List<BoundingVolume>? s_spareCandidates;
 
         private static bool BoxBounded(BoundingVolume v)
-            => v.Type == BoundingVolume.VolumeType.TriangleMesh || v.Type == BoundingVolume.VolumeType.AxisAlignedBox;
+            => v.Type != BoundingVolume.VolumeType.Polygon;
 
         /// <summary>True when <paramref name="v"/> cannot touch anything inside [lo, hi].</summary>
         private static bool OutsideBox(BoundingVolume v, Vector3 lo, Vector3 hi)
@@ -144,12 +144,15 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                     Candidates(geometry, lo - reach, hi + reach, near);
                     if (near.Count == 0) return false;
 
-                    // 5 rays: center, left shoulder, right shoulder, slightly up, slightly down
+                    // 5 rays: center, left shoulder, right shoulder, slightly up, slightly down. Only the centre
+                    // one tests a mesh it lies wholly inside the box of: a dungeon room's walls have a second layer
+                    // 0.15 m into the room (DungeonLOS), and a shoulder ray of a caster beside a wall runs into it.
+                    // It refused 0.8% of open shots across a room and found no wall the centre ray missed (2026-12-21).
                     if (IsSingleRayBlocked(origin,     target,     near, wantHit, out hit)) return true;
-                    if (IsSingleRayBlocked(origin - L, target - L, near, wantHit, out hit)) return true;
-                    if (IsSingleRayBlocked(origin + L, target + L, near, wantHit, out hit)) return true;
-                    if (IsSingleRayBlocked(origin + U, target + U, near, wantHit, out hit)) return true;
-                    if (IsSingleRayBlocked(origin - U, target - U, near, wantHit, out hit)) return true;
+                    if (IsSingleRayBlocked(origin - L, target - L, near, wantHit, out hit, inBox: false)) return true;
+                    if (IsSingleRayBlocked(origin + L, target + L, near, wantHit, out hit, inBox: false)) return true;
+                    if (IsSingleRayBlocked(origin + U, target + U, near, wantHit, out hit, inBox: false)) return true;
+                    if (IsSingleRayBlocked(origin - U, target - U, near, wantHit, out hit, inBox: false)) return true;
                     return false;
                 }
                 finally
@@ -168,7 +171,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// <paramref name="hit"/> is that point (the verdict is the same either way).
         /// </summary>
         private static bool IsSingleRayBlocked(Vector3 origin, Vector3 target, List<BoundingVolume> geometry,
-                                               bool wantHit, out Vector3 hit)
+                                               bool wantHit, out Vector3 hit, bool inBox = true)
         {
             hit = Vector3.Zero;
             Vector3 delta = target - origin;
@@ -184,7 +187,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                 if (volume.IsDoor || OutsideBox(volume, lo, hi)) continue;
 
                 float hitDist;
-                if (volume.RayIntersect(origin, direction, distanceToTarget, out hitDist))
+                if (volume.RayIntersect(origin, direction, distanceToTarget, out hitDist, inBox))
                 {
                     // Ignore self-intersection at origin and hits within 0.3m of target
                     // (reduced from 1.0m — the old 1m zone was hiding corner walls next to mobs).

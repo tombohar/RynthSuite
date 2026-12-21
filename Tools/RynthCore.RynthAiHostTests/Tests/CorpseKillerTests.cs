@@ -15,6 +15,7 @@ internal static class CorpseKillerTests
         r.Add("corpse killer: decay line after the killer is ignored", DecayLineIgnored);
         r.Add("corpse killer: CRLF and multi-word names", CrLfMultiWord);
         r.Add("corpse killer: no 'Killed by' line reads as unknown", Missing);
+        r.Add("corpse killer: a pet's kill names its owner ('Alice's Golem' -> Alice); a plain name has no owner", PetOwner);
         r.Add("corpse killer: radar column reads the same name", RadarMatches);
         r.Add("fellowship kills: a known killer outside the read member list is not looted; unknown killer, a fellow or no list yet still are", FellowModeLoots);
     }
@@ -37,6 +38,15 @@ internal static class CorpseKillerTests
     {
         Check.Eq(RynthAiPlugin.ExtractCorpseKillerName("Killed by Moreck II.\r\nCorpse will decay in 3m 10s"),
             "Moreck II", "CRLF and a roman-numeral suffix");
+    }
+
+    // 2026-12-18: a summoner's golem kills were skipped in My Kills Only ("Killed by Alice's Golem").
+    private static void PetOwner()
+    {
+        Check.Eq(RynthAiPlugin.PetOwnerName("Alice's Golem"), "Alice", "own pet");
+        Check.Eq(RynthAiPlugin.PetOwnerName("Alice Smith's Sandstone Golem"), "Alice Smith", "two-word owner");
+        Check.Eq(RynthAiPlugin.PetOwnerName("Alice"), "", "a player, no pet");
+        Check.Eq(RynthAiPlugin.PetOwnerName(""), "", "unknown killer");
     }
 
     private static void Missing()

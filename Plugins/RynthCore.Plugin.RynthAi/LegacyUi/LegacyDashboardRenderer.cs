@@ -1445,6 +1445,12 @@ internal sealed partial class LegacyDashboardRenderer
                 HealOthersAt               = s.HealOthersAt,
                 RestamOthersAt             = s.RestamOthersAt,
                 InfuseOthersAt             = s.InfuseOthersAt,
+                HealOthersOn               = s.HealOthersOn,
+                HealOthersRange            = s.HealOthersRange,
+                InfuseOthersMinOwnMana     = s.InfuseOthersMinOwnMana,
+                HealOthersTo               = s.HealOthersTo,
+                RestamOthersTo             = s.RestamOthersTo,
+                InfuseOthersTo             = s.InfuseOthersTo,
                 // Melee Combat
                 UseRecklessness            = s.UseRecklessness,
                 MeleeAttackPower           = s.MeleeAttackPower,
@@ -1767,6 +1773,13 @@ internal sealed partial class LegacyDashboardRenderer
             s.HealOthersAt               = p.HealOthersAt;
             s.RestamOthersAt             = p.RestamOthersAt;
             s.InfuseOthersAt             = p.InfuseOthersAt;
+            // Heal Others (2026-12-14): absent = an engine without the controls, unchanged.
+            if (p.HealOthersOn is bool hoOn)            s.HealOthersOn = hoOn;
+            if (p.HealOthersRange is int hoRange)       s.HealOthersRange = Math.Clamp(hoRange, 1, 200);
+            if (p.InfuseOthersMinOwnMana is int hoMana) s.InfuseOthersMinOwnMana = Math.Clamp(hoMana, 0, 100);
+            if (p.HealOthersTo is int hoTo)             s.HealOthersTo = Math.Clamp(hoTo, 0, 100);
+            if (p.RestamOthersTo is int roTo)           s.RestamOthersTo = Math.Clamp(roTo, 0, 100);
+            if (p.InfuseOthersTo is int ioTo)           s.InfuseOthersTo = Math.Clamp(ioTo, 0, 100);
             // Melee Combat
             s.UseRecklessness            = p.UseRecklessness;
             s.MeleeAttackPower           = p.MeleeAttackPower;
@@ -2408,6 +2421,12 @@ internal sealed partial class LegacyDashboardRenderer
         dst.HealOthersAt             = tmp.HealOthersAt;
         dst.RestamOthersAt           = tmp.RestamOthersAt;
         dst.InfuseOthersAt           = tmp.InfuseOthersAt;
+        dst.HealOthersOn             = tmp.HealOthersOn;
+        dst.HealOthersRange          = Math.Clamp(tmp.HealOthersRange, 1, 200);
+        dst.InfuseOthersMinOwnMana   = Math.Clamp(tmp.InfuseOthersMinOwnMana, 0, 100);
+        dst.HealOthersTo             = Math.Clamp(tmp.HealOthersTo, 0, 100);
+        dst.RestamOthersTo           = Math.Clamp(tmp.RestamOthersTo, 0, 100);
+        dst.InfuseOthersTo           = Math.Clamp(tmp.InfuseOthersTo, 0, 100);
         dst.MonsterRange             = tmp.MonsterRange;
         dst.MonsterDisengageRange    = tmp.MonsterDisengageRange;
         dst.TargetSelection          = Math.Clamp(tmp.TargetSelection, 0, 3);
@@ -3439,6 +3458,7 @@ internal sealed partial class LegacyDashboardRenderer
                 activeDist = Math.Sqrt(dNs * dNs + dEw * dEw) * 240.0;
             }
 
+            int editAt = EditSelectedIndex;   // first: it moves the version when the step's number changed
             int routeTypeInt = _settings.CurrentRoute.RouteType switch
             {
                 NavRouteType.Circular => 1,
@@ -3465,6 +3485,10 @@ internal sealed partial class LegacyDashboardRenderer
                 NavFiles          = new List<string>(_navFiles),
                 Points            = points,
                 MapEdit           = NavMapEdit.Version,
+                EditSelectedIndex = editAt,
+                EditAddMode       = _editAddMode,
+                EditSelectionVersion = _editSelectionVersion,
+                EditPick          = _editPick,
                 TrackBreadcrumbs  = _settings.NavOverlay.TrackBreadcrumbs,
                 ShowRouteOverlay  = _settings.NavOverlay.ShowRouteMarkers,
                 IsRecording       = _settings.IsRecordingNav,
@@ -3510,6 +3534,7 @@ internal sealed partial class LegacyDashboardRenderer
         {
             var cmd = JsonSerializer.Deserialize(json, RynthAiJsonContext.Default.NavCommand);
             if (cmd == null) return;
+            GoByEditSelection(cmd);
 
             switch (cmd.Cmd)
             {
@@ -3645,7 +3670,11 @@ internal sealed partial class LegacyDashboardRenderer
     {
         try
         {
-            switch (NavMapEdit.Apply(_settings, cmd, out string status))
+            GoByEditSelection(cmd);
+            bool follow = cmd.Cmd == "addPointAt" && AddsAfterSelection(cmd.AddMode, cmd.InsertAt);
+            var result = NavMapEdit.Apply(_settings, cmd, out string status);
+            if (follow && result == NavMapEdit.Result.RouteChanged) _editStep = _settings.CurrentRoute.Points[cmd.InsertAt + 1];
+            switch (result)
             {
                 case NavMapEdit.Result.RouteChanged: _navigationUi.TryAutoSaveNav(); break;
                 case NavMapEdit.Result.ActiveChanged: SaveSettings(); break;
@@ -3667,7 +3696,9 @@ internal sealed partial class LegacyDashboardRenderer
         // The Nav panel's adds and its row menu "Insert point above / below" (AddMode 1 / 2): one rule with the map's adds.
         var points = _settings.CurrentRoute.Points;
         int at = NavMapEdit.InsertIndex(points.Count, addMode, insertAt);
+        bool follow = AddsAfterSelection(addMode, insertAt);
         points.Insert(at, pt);
+        if (follow) _editStep = pt;
         // A point put in before the next waypoint shifts it down: keep heading for the same step. One put in right
         // at it ("Insert point above" the NEXT row) becomes the next waypoint itself.
         if (at < _settings.ActiveNavIndex) _settings.ActiveNavIndex++;

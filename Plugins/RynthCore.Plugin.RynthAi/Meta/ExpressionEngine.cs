@@ -3356,7 +3356,8 @@ internal sealed partial class ExpressionEngine
 
     private string EvalRefreshQuests()
     {
-        _questTracker?.Refresh();
+        // A meta's refresh reads the flags; its reply stays out of chat (R-20261219-233500-58b4).
+        _questTracker?.Refresh(quiet: true);
         return "1";
     }
 
@@ -3858,6 +3859,14 @@ internal sealed partial class ExpressionEngine
             ["AutoVendorShowMerchantInfo"] = (() => B(s.AutoVendorShowMerchantInfo), v => s.AutoVendorShowMerchantInfo = ToDouble(v) != 0),
             ["AutoVendorOnlyFromMainPack"] = (() => B(s.AutoVendorOnlyFromMainPack), v => s.AutoVendorOnlyFromMainPack = ToDouble(v) != 0),
             ["EmergencyHealOn"] = (() => B(s.EmergencyHealOn), v => s.EmergencyHealOn = ToDouble(v) != 0),
+            // Heal Others (2026-12-14, BuffManager.HealOthers.cs): the switch, the range and the own-mana floor for Infuse.
+            ["HealOthersOn"] = (() => B(s.HealOthersOn), v => s.HealOthersOn = ToDouble(v) != 0),
+            ["HealOthersRange"] = (() => I(s.HealOthersRange), v => { if (int.TryParse(v, out int i)) s.HealOthersRange = Math.Clamp(i, 1, 200); }),
+            ["InfuseOthersMinOwnMana"] = (() => I(s.InfuseOthersMinOwnMana), v => { if (int.TryParse(v, out int i)) s.InfuseOthersMinOwnMana = Math.Clamp(i, 0, 100); }),
+            // Top off others (2026-12-18): keep helping a member who dipped under the line until the vital reaches this %. 0 = off.
+            ["HealOthersTo"] = (() => I(s.HealOthersTo), v => { if (int.TryParse(v, out int i)) s.HealOthersTo = Math.Clamp(i, 0, 100); }),
+            ["RestamOthersTo"] = (() => I(s.RestamOthersTo), v => { if (int.TryParse(v, out int i)) s.RestamOthersTo = Math.Clamp(i, 0, 100); }),
+            ["InfuseOthersTo"] = (() => I(s.InfuseOthersTo), v => { if (int.TryParse(v, out int i)) s.InfuseOthersTo = Math.Clamp(i, 0, 100); }),
             ["StaminaToHealthOn"] = (() => B(s.StaminaToHealthOn), v => s.StaminaToHealthOn = ToDouble(v) != 0),
             ["AutoVendorTries"]            = (() => I(s.AutoVendorTries),            v => { if (int.TryParse(v, out int i)) s.AutoVendorTries = Math.Clamp(i, 1, 20); }),
             ["AutoVendorTriesTime"]        = (() => I(s.AutoVendorTriesTime),        v => { if (int.TryParse(v, out int i)) s.AutoVendorTriesTime = Math.Clamp(i, 500, 30000); }),

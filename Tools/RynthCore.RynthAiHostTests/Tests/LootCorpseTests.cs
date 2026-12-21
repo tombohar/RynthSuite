@@ -88,6 +88,7 @@ internal static class LootCorpseTests
 
     private static void BaseWorld(bool corpsePositioned)
     {
+        RynthAiPlugin._itemUseSentAt = 0;   // an item use of the test before holds the corpse use for 250 ms
         FakeHost.Reset();
         FakeHost.SalvageCalls = true; // UseObject + MoveItemExternal
         FakeHost.WeaponCalls = true;  // RequestId, HasAppraisalData
@@ -298,6 +299,8 @@ internal static class LootCorpseTests
         Check.Eq(bot.P.KillerForLootRights("Ember Wisp"), Me, "your pet's name reads as you");
         Check.Eq(bot.P.KillerForLootRights("Frost Wisp"), "Passing Stranger", "another player's pet reads as them");
         Check.Eq(bot.P.KillerForLootRights("Drudge Ravener"), "Drudge Ravener", "a monster keeps its name");
+        Check.Eq(bot.P.KillerForLootRights(Me + "'s Golem"), Me, "a pet named for you, never seen out: yours by its name");
+        Check.Eq(bot.P.KillerForLootRights("Passing Stranger's Golem"), "Passing Stranger's Golem", "a stranger's keeps its name");
 
         // The pet is gone when the corpse is looked at.
         bot.Cache.OnDeleteObject(Pet);
@@ -325,6 +328,7 @@ internal static class LootCorpseTests
         foreach (uint id in new[] { Corpse, OtherPet }) grouped.Cache.OnCreateObject(id);
         grouped.Cache.Tick();
         Check.Eq(grouped.P.KillerForLootRights("Frost Wisp"), "Far Fellow", "a fellow's pet reads as the fellow");
+        Check.Eq(grouped.P.KillerForLootRights("Far Fellow's Golem"), "Far Fellow", "and by its name alone");
         Check.True(grouped.HasLootWork(), "Fellowship Kills takes a fellow's pet's kill");
     }
 

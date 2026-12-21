@@ -23,6 +23,7 @@ internal static class WeaponTests
 
     public static void Register(Runner r)
     {
+        r.Add("weapon plan: what the weapons were seen to do decides between the weakest elements, then over them (armor, cleaving, nether)", MeasuredPicks);
         r.Add("weapon element: DamageType, then the icon, then a rending, then the name", ElementSources);
         r.Add("weapon element: read through the host (ints 45/18/179, float 152)", ElementFromHost);
         r.Add("weapon element: one identify at a time, paced, at most twice per weapon", IdentifyPacing);
@@ -248,6 +249,45 @@ internal static class WeaponTests
 
     private static WeaponCandidate Weapon(int id, int kind, string elem = "", bool inHand = false)
         => new(id, "Weapon " + id, kind, elem, "", inHand);
+
+    /// <summary>Six bombs against monsters of 2026-12-20, with the hits measured then.</summary>
+    private static void MeasuredPicks()
+    {
+        List<WeaponCandidate> Bombs(string inHand) => new[] { "Lightning", "Pierce", "Bludgeon", "Acid", "Fire", "Cold", "Nether" }
+            .Select((e, i) => Weapon(i + 1, CombatMode.Missile, e, inHand == e)).ToList();
+        string Pick(string inHand, CreatureWeakness.Ranking weak, double gain, params (string E, double D)[] seen) =>
+            WeaponPlanner.Choose(Bombs(inHand), "", weak, All, minSwapGain: gain, measured: c =>
+            {
+                foreach (var (e, d) in seen) if (e == c.Element) return d;
+                return double.NaN;
+            }).Element;
+
+        // Armored Tusker: pierce and fire both in full, its armor twice as thick against pierce.
+        var tusker = Rank(("Pierce", 1.0), ("Fire", 1.0), ("Cold", 0.75), ("Acid", 0.75), ("Bludgeon", 0.75), ("Lightning", 0.25));
+        Check.Eq(Pick("Pierce", tusker, 0.1), "Pierce", "nothing measured: the weakness in hand, as before");
+        Check.Eq(Pick("Pierce", tusker, 0.1, ("Pierce", 49)), "Fire", "pierce measured: the other one it takes in full is tried");
+        Check.Eq(Pick("Fire", tusker, 0.1, ("Pierce", 49)), "Fire", "and kept till it is measured");
+        Check.Eq(Pick("Pierce", tusker, 0.1, ("Pierce", 49), ("Fire", 92)), "Fire", "both measured: fire, 92 against 49");
+
+        // Untamed Siraluun: bludgeon in hand was within 20% by the resistances; acid with armor cleaving does twice that.
+        var bird = Rank(("Cold", 1.0), ("Acid", 1.0), ("Bludgeon", 0.9), ("Pierce", 0.5));
+        Check.Eq(Pick("Bludgeon", bird, 0.2, ("Bludgeon", 53), ("Cold", 57), ("Acid", 101)), "Acid", "acid, 101 against 57 and 53");
+        Check.Eq(Pick("Cold", bird, 0.2, ("Cold", 95), ("Acid", 101)), "Cold", "6% better isn't worth a swap");
+
+        // Brass Gromnie: no nether resistance in the data, so nether counted as full and stayed in hand at half the damage.
+        var gromnie = Rank(("Nether", 1.0), ("Acid", 1.0), ("Pierce", 0.5));
+        Check.Eq(Pick("Nether", gromnie, 0.1, ("Nether", 37), ("Acid", 71)), "Acid", "nether found out: acid, 71 against 37");
+
+        // The measure is hits with crits at their rate, less what misses; too few say nothing.
+        var store = new MonsterDamageStore();
+        for (int i = 0; i < 9; i++) store.RecordHit(5, 777, "Tusker", "Fire", 0, 90, crit: false);
+        Check.True(double.IsNaN(store.MeasuredDamage(777, 5, "Fire")), "nine hits: not measured yet");
+        store.RecordHit(5, 777, "Tusker", "Fire", 0, 190, crit: true);
+        Check.Near(store.MeasuredDamage(777, 5, "Fire"), 100, 0.01, "nine of 90 and a crit of 190: 100 a hit");
+        for (int i = 0; i < 10; i++) store.RecordMiss(5, 777, "Tusker");
+        Check.Near(store.MeasuredDamage(777, 5, "Fire"), 50, 0.01, "every other one misses: 50 an attack");
+        Check.True(double.IsNaN(store.MeasuredDamage(777, 5, "Acid")) && double.IsNaN(store.MeasuredDamage(778, 5, "Fire")), "another element or monster: not measured");
+    }
 
     private static void PreferredPicksPool()
     {

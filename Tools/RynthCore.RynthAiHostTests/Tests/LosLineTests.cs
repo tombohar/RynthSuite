@@ -28,6 +28,8 @@ internal static class LosLineTests
     {
         r.Add("los line: the setting is off by default, saved, copied, sent and set like the others", Setting);
         r.Add("los line: /ra losline [on|off] always answers with the state or the usage", Command);
+        r.Add("los terrain (R-20261217-190338-94af): ground just under the line, or a narrow crest, blocks; ground a metre under it doesn't", TerrainStricter);
+        r.Add("combat command (R-20261217-220448-3e6b): /ra combat on|off sets Combat; /ra combat alone still shows the state", CombatOnOff);
         r.Add("los line: the scan keeps each monster's verdict while the setting is on, none while off", ScanCache);
         r.Add("los line: the raycast's straight line and arc give the nearest point they hit", HitPoints);
         r.Add("los line: the overlay draws the scan's verdict: green clear, red blocked with a marker, dashed untested", Overlay);
@@ -98,6 +100,43 @@ internal static class LosLineTests
         }
 
         public string LastChat => FakeHost.Chat.Count > 0 ? FakeHost.Chat[^1] : "";
+    }
+
+    private static void TerrainStricter()
+    {
+        var a = new Vector3(0, 0, 1.0f);
+        var b = new Vector3(30, 0, 2.8f);
+        float PathZ(float x) => 1.0f + 1.8f * x / 30f;
+
+        Check.False(TargetingFSM.TerrainBetween((x, y) => PathZ(x) - 1.0f, a, b, 0f, out _, out _), "ground a metre under the line all the way: clear");
+        Check.True(TargetingFSM.TerrainBetween((x, y) => x is > 14f and < 17f ? PathZ(x) - 0.1f : PathZ(x) - 1.0f, a, b, 0f, out float along, out _),
+            "a slight hill 0.1 m under the line: blocked (it had to rise 0.25 m above it)");
+        Check.True(along > 14 && along < 17, "where: " + along);
+        // A crest 0.6 m wide at 11.6-12.2 m: the old 1.5 m steps (2, 3.5, ... 11, 12.5) stepped over it.
+        Check.True(TargetingFSM.TerrainBetween((x, y) => x is > 11.6f and < 12.2f ? PathZ(x) + 0.5f : PathZ(x) - 1.0f, a, b, 0f, out _, out _),
+            "a narrow crest between the old samples: blocked");
+        Check.False(TargetingFSM.TerrainBetween((x, y) => float.NaN, a, b, 0f, out _, out _), "no ground known: clear, as before");
+    }
+
+    private static void CombatOnOff()
+    {
+        FakeHost.Reset();
+        FakeHost.Create(Player);
+        var bot = new Bot();
+        bot.S.EnableCombat = true;
+        bot.Ra("/ra combat off");
+        Check.False(bot.S.EnableCombat, "/ra combat off: Combat off");
+        Check.True(bot.LastChat.Contains("Combat: off"), bot.LastChat);
+        bot.Ra("/ra combat on");
+        Check.True(bot.S.EnableCombat, "/ra combat on: Combat on");
+        Check.True(bot.LastChat.Contains("Combat: on"), bot.LastChat);
+        bot.Ra("/ra combat banana");
+        Check.True(bot.S.EnableCombat, "an unknown word changes nothing");
+        Check.True(bot.LastChat.Contains("Usage: /ra combat on|off") && bot.LastChat.Contains("now on"), bot.LastChat);
+        int before = FakeHost.Chat.Count;
+        bot.Ra("/ra combat");
+        Check.True(bot.S.EnableCombat, "/ra combat alone changes nothing");
+        Check.False(FakeHost.Chat.Skip(before).Any(l => l.Contains("Combat: on") || l.Contains("Combat: off")), "and shows the state, not a switch");
     }
 
     private static void Command()

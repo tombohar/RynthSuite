@@ -53,7 +53,8 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// Test if a ray intersects this volume
         /// Returns true if collision detected
         /// </summary>
-        public bool RayIntersect(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist)
+        /// <param name="inBox">Whether a ray that starts and ends inside a mesh's box is tested against its triangles.</param>
+        public bool RayIntersect(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist, bool inBox = true)
         {
             hitDist = float.MaxValue;
 
@@ -71,7 +72,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                         return RayIntersectPolygon(rayStart, rayDir, maxDist, out hitDist);
                     case VolumeType.TriangleMesh:
                         if (MeshTriangles != null && MeshTriangles.Length >= 3)
-                            return RayIntersectTriangleMesh(rayStart, rayDir, maxDist, out hitDist);
+                            return RayIntersectTriangleMesh(rayStart, rayDir, maxDist, out hitDist, inBox);
                         return RayIntersectAABB(rayStart, rayDir, maxDist, out hitDist);
                     default:
                         return false;
@@ -320,12 +321,16 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// Uses AABB as a pre-filter, then tests each triangle (Möller-Trumbore).
         /// MeshTriangles stores groups of 3 consecutive vertices per triangle.
         /// </summary>
-        private bool RayIntersectTriangleMesh(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist)
+        private bool RayIntersectTriangleMesh(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist, bool inBox)
         {
             hitDist = float.MaxValue;
 
-            // AABB test — the AABB covers the full building extent (all vertices, not just physics)
-            if (!RayIntersectAABB(rayStart, rayDir, maxDist, out float aabbDist))
+            // AABB test — the AABB covers the full building extent (all vertices, not just physics).
+            // A ray that starts and ends inside the box never crosses it, and RayIntersectAABB calls that
+            // a miss: with the character and the monster both inside one building's (or one dungeon room's)
+            // box, none of its walls were tested (an outside patch, 2026-12-20). Such a ray gets the triangles.
+            bool crossesBox = RayIntersectAABB(rayStart, rayDir, maxDist, out float aabbDist);
+            if (!crossesBox && !(inBox && InsideBox(rayStart)))
                 return false;
 
             // Test physics triangles for precise hit
@@ -344,12 +349,15 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             // No triangle hit but AABB hit — for buildings with incomplete physics mesh,
             // fall back to AABB. For dungeon physics polygons (NoAabbFallback=true),
             // no triangle hit means the ray passed through an opening (doorway/corridor).
-            if (NoAabbFallback)
+            if (NoAabbFallback || !crossesBox)
                 return false;
 
             hitDist = aabbDist;
             return true;
         }
+
+        private bool InsideBox(Vector3 p)
+            => p.X >= Min.X && p.X <= Max.X && p.Y >= Min.Y && p.Y <= Max.Y && p.Z >= Min.Z && p.Z <= Max.Z;
 
         /// <summary>
         /// Ray-Triangle intersection (Möller-Trumbore algorithm)

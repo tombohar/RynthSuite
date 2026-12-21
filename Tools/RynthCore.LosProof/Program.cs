@@ -357,19 +357,34 @@ internal static class Program
             if (_fsm.IsPathBlocked(cell, a, b, TargetingFSM.AttackType.Linear, out _)) blocked++;
         }
         rnd = new Random(3);
-        int m = 0, shortBlocked = 0;
+        // Spots inside a spire (34 m wide, over this cell) aren't open ground: a line from or to one, or through
+        // a spire's own polygons, is left out. Those lines read as clear until 2026-12-21.
+        var rocks = geometry.Where(v => v.MeshTriangles != null).Select(v => new { v.Min, v.Max, Tris = v.MeshTriangles }).ToList();
+        bool Meets(Vector3 o, Vector3 dir, float len) => rocks.Any(r =>
+        {
+            var e = o + dir * len;
+            if (Math.Max(o.X, e.X) < r.Min.X || Math.Min(o.X, e.X) > r.Max.X || Math.Max(o.Y, e.Y) < r.Min.Y || Math.Min(o.Y, e.Y) > r.Max.Y) return false;
+            for (int k = 0; k + 2 < r.Tris.Length; k += 3)
+                if (Tri(o, dir, r.Tris[k], r.Tris[k + 1], r.Tris[k + 2], out float t) && t >= 0 && t <= len) return true;
+            return false;
+        });
+        int m = 0, shortBlocked = 0, inRock = 0;
         for (int i = 0; i < 1000; i++)
         {
             float x = 146 + (float)rnd.NextDouble() * 20, y = 74 + (float)rnd.NextDouble() * 20;
             double a2 = rnd.NextDouble() * Math.PI * 2;
+            Vector3 from = At(x, y), to = At(x + (float)(3 * Math.Cos(a2)), y + (float)(3 * Math.Sin(a2)));
+            Vector3 up = new Vector3(0, 0, 1), line = to - from;
+            float len = line.Length();
+            if (Meets(from + Chest, up, 200f) || Meets(to + Chest, up, 200f) || Meets(from + Chest, line / len, len)) { inRock++; continue; }
             m++;
-            if (_fsm.IsPathBlocked(cell, At(x, y), At(x + (float)(3 * Math.Cos(a2)), y + (float)(3 * Math.Sin(a2))), TargetingFSM.AttackType.Linear, out _))
+            if (_fsm.IsPathBlocked(cell, from, to, TargetingFSM.AttackType.Linear, out _))
                 shortBlocked++;
         }
-        Console.WriteLine($"  spheres over 8 m: {bigSpheres}; 44-56 m lines from the player's cell to the monsters' (0x88640005): blocked {blocked} of {n}; 3 m lines in the player's cell: blocked {shortBlocked} of {m}");
+        Console.WriteLine($"  spheres over 8 m: {bigSpheres}; 44-56 m lines from the player's cell to the monsters' (0x88640005): blocked {blocked} of {n}; 3 m lines on open ground in the player's cell: blocked {shortBlocked} of {m} ({inRock} more in or through a spire)");
         Expect(bigSpheres == 0, "no render sphere stands in for a rock");
         Expect(n > 100 && blocked * 100 >= n * 80, "the spires between the two cells block the lines through them (at least 80%; it was 10%)");
-        Expect(shortBlocked * 100 <= m * 5, "short lines on the open ground around the player stay clear (at most 5%; it was 8.2%)");
+        Expect(m > 300 && shortBlocked * 100 <= m * 5, "short lines on the open ground around the player stay clear (at most 5%; it was 8.2%)");
     }
 
     private static bool TerrainBetween(Vector3 a, Vector3 b)

@@ -68,6 +68,21 @@ public sealed partial class RynthAiPlugin
             || _fellowshipTracker?.IsMember(key) == true)
             return killerName;
         if (!_petOwnerByName.ContainsKey(key)) NotePetsOnLandscape();   // it may have come out since the last scan
-        return _petOwnerByName.TryGetValue(key, out var pet) ? pet.Owner : killerName;
+        if (_petOwnerByName.TryGetValue(key, out var pet)) return pet.Owner;
+        // A pet never seen out, or whose owner the client can't say: its name says it when the owner is you or a fellow
+        // ("Alice's Golem", 2026-12-18). Anyone else's, or a monster named that way, stays as it is.
+        string owner = PetOwnerName(killerName);
+        return owner.Length > 0
+            && (NormalizeCharName(owner).Equals(NormalizeCharName(GetPlayerNameForLootOwnership()), StringComparison.OrdinalIgnoreCase)
+                || _fellowshipTracker?.IsMember(owner) == true)
+            ? owner : killerName;
+    }
+
+    /// <summary>The owner's name in a pet's name ("Alice's Golem" -> "Alice"); empty when it isn't "name's pet".</summary>
+    internal static string PetOwnerName(string killerName)
+    {
+        if (string.IsNullOrWhiteSpace(killerName)) return string.Empty;
+        int k = killerName.IndexOf("'s ", StringComparison.Ordinal);
+        return k > 0 ? killerName.Substring(0, k) : string.Empty;
     }
 }

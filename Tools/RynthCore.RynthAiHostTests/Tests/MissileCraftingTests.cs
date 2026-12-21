@@ -31,6 +31,7 @@ internal static class MissileCraftingTests
         r.Add("missile crafting: an ammo wield the server ignores backs off after 2 tries", IgnoredWieldBacksOff);
         r.Add("missile crafting: a bow in hand with its arrows in the pack still gets them wielded", BowInHandArrowsInPack);
         r.Add("missile crafting: in a fight the carried arrows go on at once, better ones are not crafted (no Peace, no combine)", FightWieldsCarried);
+        r.Add("missile crafting (R-20261217-214036-fac6): carried ammo named for the launcher whose AmmoType it can't shoot is not wielded in a fight; the better ammo is crafted", FightSkipsUnshootable);
         r.Add("missile crafting: a craft of better arrows stops when a fight starts, and the carried arrows go on", FightStopsUpgrade);
         r.Add("missile crafting: out of arrows in a fight, one combine still goes (nothing else to shoot), then the arrows made go on", FightOutOfAmmoCraftsOnce);
         // The engine's real container walk (2026-10-21): the player's own contents list the gear in hand.
@@ -163,6 +164,17 @@ internal static class MissileCraftingTests
         Check.Eq(FakeHost.CombatModeRequests.Count, 0, "no Peace mode");
         Check.Eq(cm.State, MissileCraftingManager.CraftState.Idle, "and crafting let go");
         Check.True(FakeHost.Chat.Any(l => l.Contains("In a fight: wielding Infinite Deadly Prismatic Arrow now instead of crafting Greater Arrow")), "chat says why");
+    }
+
+    private static void FightSkipsUnshootable()
+    {
+        var cm = UpgradeRig(() => true);
+        FakeHost.Ints[(Arrows, MissileAmmo.PropAmmoType)] = MissileAmmo.Bolt;   // named arrows, typed for a crossbow
+        Idle(cm);
+        Step(cm);
+        Check.Eq(FakeHost.Uses.Count(u => u == Arrows), 0, "the arrows the bow can't shoot are not wielded");
+        Check.Eq(cm.State, MissileCraftingManager.CraftState.Combining, "the Greater Arrows are crafted");
+        Check.False(FakeHost.Chat.Any(l => l.Contains("In a fight: wielding")), "no 'In a fight: wielding' line");
     }
 
     private static void FightStopsUpgrade()

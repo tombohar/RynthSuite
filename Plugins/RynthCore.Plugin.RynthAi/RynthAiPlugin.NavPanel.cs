@@ -41,7 +41,7 @@ public sealed partial class RynthAiPlugin
         // Follow: who, and who is around.
         p.FollowOn = s.FollowMode;
         p.FollowWho = s.FollowNamedTargetId != 0 ? 2 : 1;
-        int leader = _fellowshipTracker?.IsInFellowship == true ? _fellowshipTracker.LeaderId : 0;
+        int leader = unchecked((int)FellowshipLeaderId());
         if (leader != 0 && leader != me)
         {
             p.LeaderName = ObjectName(unchecked((uint)leader));
@@ -55,7 +55,7 @@ public sealed partial class RynthAiPlugin
         }
 
         if (Host.HasGetSelectedItemId && Host.GetSelectedItemId() is uint sel && sel != 0 && sel != _playerId
-            && _objectCache?[unchecked((int)sel)] is { ObjectClass: RynthCore.Loot.AcObjectClass.Player } selWo)
+            && CreatureData.PlayerWeenies.IsPlayerGuid(sel) && _objectCache?[unchecked((int)sel)] is { } selWo)
         {
             p.SelectedName = selWo.Name ?? string.Empty;
             p.SelectedDist = YardsTo(me, selWo.Id);
@@ -66,7 +66,8 @@ public sealed partial class RynthAiPlugin
             var near = new List<NavBridgeNearby>();
             foreach (var wo in _objectCache.GetLandscapeObjects())
             {
-                if (wo.ObjectClass != RynthCore.Loot.AcObjectClass.Player || wo.Id == me || string.IsNullOrEmpty(wo.Name)) continue;
+                // by the id: the cache files another player as a creature (Monster), as the game sends one
+                if (!CreatureData.PlayerWeenies.IsPlayerGuid(unchecked((uint)wo.Id)) || wo.Id == me || string.IsNullOrEmpty(wo.Name)) continue;
                 double d = YardsTo(me, wo.Id);
                 if (d < 0 || d > NavPanelNearbyYd) continue;
                 string tag = wo.Id == leader ? "Leader" : _fellowshipTracker?.IsMember(wo.Id) == true ? "Fellow" : "";

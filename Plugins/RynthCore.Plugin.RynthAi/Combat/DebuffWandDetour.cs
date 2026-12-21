@@ -18,8 +18,11 @@ namespace RynthCore.Plugin.RynthAi;
 ///   * While the detour runs (<see cref="Active"/>) its two swaps are exempt from the swap tracker's dwell
 ///     and window cap (WeaponSwapTracker, <c>exempt</c>); flapping is bounded here instead:
 ///       - one detour per monster per fight (a fight ends after <see cref="FightOverSeconds"/> with no target);
-///       - <see cref="MinGapSeconds"/> between the end of one detour and the start of the next;
-///       - at most <see cref="MaxPerWindow"/> detours in <see cref="WindowSeconds"/>;
+///       - after a detour that cast nothing (a wasted swap), <see cref="MinGapSeconds"/> before the next,
+///         and at most <see cref="MaxPerWindow"/> wasted ones in <see cref="WindowSeconds"/>. A detour that
+///         cast its debuffs doesn't hold the next one back: every fight gets its debuffs before the swings
+///         (R-20261219-193627-a70b, R-20261219-194056-5987; the owner 12-20: more swaps are fine as long
+///         as they are intended);
 ///       - a detour that doesn't finish (the wand not out in <see cref="ToWandSeconds"/>, the whole thing
 ///         over <see cref="MaxSeconds"/>, the weapons not back in <see cref="ToWeaponsSeconds"/>) is a
 ///         give-up: no detour for <see cref="BackoffSeconds"/>.
@@ -65,12 +68,17 @@ internal sealed class DebuffWandDetour
     public Action<string>? Log { get; set; }
 
     private readonly HashSet<int> _done = new();
-    private readonly List<DateTime> _starts = new();
+    private readonly List<DateTime> _wasted = new();   // when detours that cast nothing ended
+    private bool _castThisDetour;
+    private bool _lastWasted;
     private DateTime _lastEndAt = DateTime.MinValue;
     private DateTime _backoffUntil = DateTime.MinValue;
     private DateTime _noTargetSince = DateTime.MinValue;
     private bool _gaveUp;
     private string _toWeaponsWhy = "";
+
+    /// <summary>A debuff went out while the detour ran: its swap was worth it.</summary>
+    public void NoteCast() { if (Phase != Stage.Idle) _castThisDetour = true; }
 
     /// <summary>The weapon choice returns the wand.</summary>
     public bool WantsWand => Phase is Stage.ToWand or Stage.Casting;
@@ -92,10 +100,10 @@ internal sealed class DebuffWandDetour
         if (skipWhenHit && monsterOnYou) return "a monster is hitting you";
         if (_done.Contains(key)) return "this monster had its detour this fight";
         if (now < _backoffUntil) return $"a detour didn't finish: none for {(_backoffUntil - now).TotalSeconds:0} s more";
-        if (_lastEndAt != DateTime.MinValue && (now - _lastEndAt).TotalSeconds < MinGapSeconds)
-            return $"the last detour ended {(now - _lastEndAt).TotalSeconds:0.0} s ago (at least {MinGapSeconds:0} s between two)";
-        _starts.RemoveAll(t => (now - t).TotalSeconds > WindowSeconds);
-        if (_starts.Count >= MaxPerWindow) return $"{_starts.Count} detours in {WindowSeconds:0} s";
+        if (_lastWasted && _lastEndAt != DateTime.MinValue && (now - _lastEndAt).TotalSeconds < MinGapSeconds)
+            return $"the last detour cast nothing and ended {(now - _lastEndAt).TotalSeconds:0.0} s ago (at least {MinGapSeconds:0} s after one)";
+        _wasted.RemoveAll(t => (now - t).TotalSeconds > WindowSeconds);
+        if (_wasted.Count >= MaxPerWindow) return $"{_wasted.Count} detours cast nothing in {WindowSeconds:0} s";
         return null;
     }
 
@@ -108,7 +116,7 @@ internal sealed class DebuffWandDetour
         if (_done.Count >= MaxMonsters) _done.Clear();
         _done.Add(key);
         if (fightTarget != 0) _done.Add(fightTarget);
-        _starts.Add(now);
+        _castThisDetour = false;
         Phase = Stage.ToWand;
         WandId = wandId;
         TargetId = fightTarget != 0 ? fightTarget : key;
@@ -205,7 +213,8 @@ internal sealed class DebuffWandDetour
         WandId = TargetId = 0;
         StartedAt = StageAt = DateTime.MinValue;
         _done.Clear();
-        _starts.Clear();
+        _wasted.Clear();
+        _castThisDetour = _lastWasted = false;
         _lastEndAt = _backoffUntil = _noTargetSince = DateTime.MinValue;
         _gaveUp = false;
         _toWeaponsWhy = "";
@@ -247,6 +256,8 @@ internal sealed class DebuffWandDetour
         LastEndReason = why;
         Phase = Stage.Idle;
         _lastEndAt = now;
+        _lastWasted = !_castThisDetour || _gaveUp;
+        if (_lastWasted) _wasted.Add(now);
         if (_gaveUp && !quiet)
         {
             GiveUps++;

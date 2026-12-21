@@ -44,6 +44,12 @@ internal sealed class NavNearby
 
 internal sealed class NavPayload
 {
+    // The step new points go by, shared by the Nav panel and the World Map (RynthAi keeps it: it follows the step
+    // when others are added, moved or deleted). Version 0: an older RynthAi, or nothing selected yet.
+    public int EditSelectedIndex { get; set; } = -1;
+    public int EditAddMode { get; set; }               // 0 = the end, 1 = before it, 2 = after it
+    public long EditSelectionVersion { get; set; }
+    public long EditPick { get; set; }                 // the last selectEditPoint's Pick
     public string ActiveNavName { get; set; } = string.Empty;
     public string NavStatusLine { get; set; } = string.Empty;
     public bool NavIsStuck { get; set; }
@@ -120,6 +126,8 @@ internal sealed class NavCmd
     public int RouteType { get; set; }
     public int AddMode { get; set; }
     public int InsertAt { get; set; } = -1;
+    public bool UseEditSelection { get; set; }         // an add: go by the shared selection, AddMode / InsertAt only without one
+    public long Pick { get; set; }                     // selectEditPoint from the Nav panel: its number (0: from the map)
     public string NavName { get; set; } = string.Empty;
     public string Text { get; set; } = string.Empty;   // addChat
     public bool On { get; set; }                       // setBreadcrumbs / setRouteOverlay / setRecording

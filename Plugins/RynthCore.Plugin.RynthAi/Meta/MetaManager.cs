@@ -1796,10 +1796,13 @@ internal sealed partial class MetaManager
         ["blacklistmonsterattemptcount"] = "BlacklistAttempts",     // misses (no damage) before a monster is blacklisted
         ["manachargeswhenoff"]        = "ManaTapMacroOff",          // stones keep worn gear filled with the macro off too
         ["manatankminimummana"]       = "ManaTapMinMana",           // an item must hold this much mana to be drained into a stone
-        // Fellow vitals (Recharge-Helper-*): RynthAi keeps these percents but doesn't heal others yet.
+        // Fellow vitals (Recharge-Helper-*): the Heal Others lines (BuffManager.HealOthers.cs); they act on
+        // fellowship members once Heal Others is on (HealOthersOn, /ra healothers on).
         ["recharge-helper-hitp"]      = "HealOthersAt",
         ["recharge-helper-stam"]      = "RestamOthersAt",
         ["recharge-helper-mana"]      = "InfuseOthersAt",
+        // VTank's "help others" switch: /vt opt set dohelp true|false turns Heal Others on and off (2026-12-14).
+        ["dohelp"]                    = "HealOthersOn",
     };
 
     /// <summary>VTank options given in landblock units (x240 = yards) whose RynthAi setting is yards.

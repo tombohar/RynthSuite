@@ -702,6 +702,25 @@ public partial class CombatManager : IDisposable
     // -1 = no scan has run yet this session.
     public int LastScanTotalMonsters { get; private set; } = -1;  // real monsters the client renders
     public int LastScanInRing { get; private set; } = -1;         // of those, within MonsterRange
+
+    /// <summary>
+    /// Monsters within Pet Range at the last scan, out past Monster Range too (2026-12-18: with Monster Range 8 and
+    /// Pet Range 20 the pet waited for a monster at 8, and then for a gap between attacks). Counted as the scan would fight them: not a player or pet, not on the never-attack
+    /// list or blacklisted, no ghost, attackable, alive, Priority above 0. Line of sight isn't checked.
+    /// </summary>
+    public int MonstersInPetRange { get; private set; }
+    /// <summary>The Pet Range <see cref="MonstersInPetRange"/> was counted with (-1: not counted). After the setting changes, the count is an answer to the old one until the next scan.</summary>
+    public double PetRangeCounted { get; private set; } = -1;
+
+    private bool CountsForPets(WorldObject wo)
+    {
+        if (IsPlayerOrPet != null && IsPlayerOrPet(wo.Id)) return false;
+        if (IsUserBlacklistedName(wo.Name) || _blacklistManager.IsBlacklisted(wo.Id) || Ghosts.IsGhost(wo.Id)) return false;
+        if (_recentlyKilled.ContainsKey(wo.Id)) return false;
+        if (_host.HasObjectIsAttackable && !_host.ObjectIsAttackable((uint)wo.Id)) return false;
+        if (_worldFilter.GetHealthRatio(wo.Id) == 0f) return false;
+        return PriorityOf(wo.Id) > 0;
+    }
     public int LastScanPossible { get; private set; } = -1;       // survive all combat filters (= candidates)
     public int LastScanLosBlocked { get; private set; } = -1;     // in range + attackable but wall-blocked
 
@@ -1346,6 +1365,9 @@ public partial class CombatManager : IDisposable
         _nearbyNoLos = 0;
         BeginDoorScan();   // closed doors on the line (CombatManager.Doors.cs), read when first needed
         int scanTotal = 0, scanRing = 0;   // D2 telemetry, published after the loop
+        // Pet Range is its own ring (PetManager): a monster inside it brings the pet out though it is past Monster Range.
+        int petRing = 0;
+        double petRange = _settings.SummonPets ? Math.Max(1, _settings.CustomPetRange) : -1;
         int playerId = (int)_playerId;
         if (playerId == 0) return;
 
@@ -1402,6 +1424,7 @@ public partial class CombatManager : IDisposable
                 ? _worldFilter.DistanceFrom(meCell, meX, meY, meZ, wo.Id, out hasMobPos, out tx, out ty, out tz)
                 : double.MaxValue;
             if (dist <= maxDist) scanRing++;
+            if (dist <= petRange && CountsForPets(wo)) petRing++;
 
             // Cache name->wcid (once per type) for AOE kill attribution (tier 5): a mob wiped
             // by an area cast we never directly fought is credited by matching its death message.
@@ -1620,6 +1643,8 @@ public partial class CombatManager : IDisposable
         // same pump thread before pushing them to the status feed).
         LastScanTotalMonsters = scanTotal;
         LastScanInRing = scanRing;
+        MonstersInPetRange = petRing;
+        PetRangeCounted = petRange;
         LastScanPossible = _scannedTargets.Count;
         LastScanLosBlocked = _nearbyNoLos;
 
@@ -6218,7 +6243,8 @@ public partial class CombatManager : IDisposable
             ? _settings.WeaponSwapMinGainPct / 100.0 : 0;
         var plan = WeaponPlanner.Choose(listed, ruleElement, weak, e => CanCastElement(e, rule),
             fixedId, fixedSource, learnedId, ctype, fixedIsDefault, minGain, PreferredDamageFor(rule),
-            ruleIsOwn: ownRule, slayerMatchesElement: _settings.SlayerMatchesElement);
+            ruleIsOwn: ownRule, slayerMatchesElement: _settings.SlayerMatchesElement,
+            measured: c => _damageStore?.MeasuredDamage(wcid, unchecked((uint)c.Id), c.Element) ?? double.NaN);
         // A damage type on the Default row is every monster's, not a choice for this one. A slayer
         // picked under Slayer Must Match Element is this monster's whatever rule it has.
         if (plan.ForThisMonster && !plan.Slayer && !ownRule && (fixedId == 0 || fixedIsDefault))
@@ -8347,6 +8373,7 @@ public partial class CombatManager : IDisposable
     private void MarkCombatCastIssued()
     {
         _attackedThisTick = true;   // [CombatLatency]: a debuff or attack cast went out
+        _detourState?.NoteCast();   // a wand detour that casts was worth its swap (DebuffWandDetour)
         _awaitingCastResolution = true;
         _castResolutionDeadline = RynthClock.Now.AddMilliseconds(CAST_RESOLUTION_TIMEOUT_MS);
         _useDoneSeqAtCast = _host.HasUseDoneSeq ? _host.GetUseDoneSeq() : 0;

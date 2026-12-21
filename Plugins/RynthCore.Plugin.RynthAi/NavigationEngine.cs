@@ -2639,19 +2639,8 @@ internal sealed partial class NavigationEngine
         return true;
     }
 
-    // ── Fellowship-follow ────────────────────────────────────────────────────
-    // Follow stops within the nav point reach (FollowNavMin, VTank's "Follow/Nav Min Distance",
-    // which sets both in VTank too) and moves again once the leader is this much farther away.
-    private const double FollowResumeExtraYd = 3.0;
-    private double FollowArrivalYd => ArrivalYards;
-    private double FollowResumeYd  => ArrivalYards + FollowResumeExtraYd;
-    private bool _followMoving;
+    // ── Fellowship-follow: NavigationEngine.Follow.cs ──
 
-    /// <summary>
-    /// Steer toward the LIVE position of _settings.FollowTargetId (the fellowship
-    /// leader). Self-contained — does NOT touch the route steering. Faces the
-    /// target and autoruns when beyond FollowResumeYd; stops within FollowArrivalYd.
-    /// </summary>
     /// <summary>
     /// The follow nav's character: its saved id while that object is around, else
     /// found by name (ids from another session can differ).
@@ -2680,63 +2669,6 @@ internal sealed partial class NavigationEngine
         _host.Log($"Nav: jump at [{idx}] heading={heading:F0} hold={ms}ms shift={pt.JumpShift}");
         if (Jump != null) Jump(heading, pt.JumpShift, ms);
         else _host.JumpNonAutonomous(ms / 1000f);
-    }
-
-    private void FollowTarget(uint targetId)
-    {
-
-        if (!_host.HasGetObjectPosition ||
-            !_host.TryGetObjectPosition(targetId, out uint tcell, out float tx, out float ty, out _) ||
-            !NavCoordinateHelper.TryConvertPoseToCoords(tcell, tx, ty, out double tNS, out double tEW))
-        {
-            // Leader not loaded (different landblock / out of range) — hold.
-            StopMovement();
-            _followMoving = false;
-            _settings.NavStatusLine = "Follow: leader out of range";
-            return;
-        }
-
-        if (!TryGetPos(out double ns, out double ew)) return;
-
-        double dNS = tNS - ns, dEW = tEW - ew;
-        double distYd = Math.Sqrt(dNS * dNS + dEW * dEW) * 240.0;
-        _settings.NavStatusLine = $"Follow: {distYd:F0}yd";
-
-        // Hysteresis so we don't jitter at the boundary: start moving past
-        // FollowResumeYd, stop once inside FollowArrivalYd.
-        if (_followMoving) { if (distYd <= FollowArrivalYd) _followMoving = false; }
-        else               { if (distYd >  FollowResumeYd)  _followMoving = true;  }
-
-        if (!_followMoving)
-        {
-            StopMovement();
-            return;
-        }
-
-        double desiredDeg = Math.Atan2(tEW - ew, tNS - ns) * (180.0 / Math.PI);
-        if (desiredDeg < 0) desiredDeg += 360.0;
-
-        if (!_host.HasTurnToHeading)
-        {
-            StartForward();   // best-effort on a stale host
-            return;
-        }
-
-        if (TryGetQuaternionHeading(out float curDeg))
-        {
-            double err  = NormalizeAngle(desiredDeg - curDeg);
-            double step = Math.Clamp(err, -MaxStepDeg, MaxStepDeg);
-            double newHeading = curDeg + step;
-            if (newHeading >= 360.0) newHeading -= 360.0; else if (newHeading < 0.0) newHeading += 360.0;
-            _host.TurnToHeadingBy("Nav", (float)newHeading);
-            // Run only once roughly aligned, so we don't arc wide on a big turn.
-            if (Math.Abs(err) <= BigTurnEnter) StartForward(); else StopForward();
-        }
-        else
-        {
-            _host.TurnToHeadingBy("Nav", (float)desiredDeg);
-            StartForward();
-        }
     }
 
     /// <summary>

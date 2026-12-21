@@ -75,6 +75,9 @@ internal sealed class NavFace : IImGuiPanel
     private int _countBeforeAdd;
     private int _lastActive = -1;
     private bool _scrollToActive;
+    private long _editVersion;           // the shared selection last taken (NavPayload.EditSelectionVersion)
+    private long _pickSent = Environment.TickCount64 << 8, _pickUntil;   // our last selectEditPoint, and how long to wait for it
+    private bool _scrollToSelected;
 
     // Rows, rebuilt with each snapshot or local edit (no per-frame strings).
     private sealed class Row
@@ -734,6 +737,11 @@ internal sealed class NavFace : IImGuiPanel
                 Gui.SetScrollHereY(0.35f);
                 _scrollToActive = false;
             }
+            if (i == _selected && _scrollToSelected)
+            {
+                if (p.Y < clipMin.Y || p.Y + h > clipMax.Y) Gui.SetScrollHereY(0.35f);
+                _scrollToSelected = false;
+            }
             if (p.Y + h < clipMin.Y || p.Y > clipMax.Y) { Gui.Dummy(new Vector2(w, h)); continue; }
             bool selected = _multi.Contains(i);
             Row r = _rows[i];
@@ -756,7 +764,7 @@ internal sealed class NavFace : IImGuiPanel
             if (Gui.IsItemHovered() && Gui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) SetActive(i);
             if (Gui.IsItemClicked(ImGuiMouseButton.Right))
             {
-                if (!selected) SelectOnly(i);
+                if (!selected) { SelectOnly(i); Pick(); }
                 _picker.Open(Gui.GetIO().MousePos, RowMenu, -1, RowMenuPick, width: 150);
             }
             float ty = p.Y + (h - _fh) * 0.5f;
@@ -1149,6 +1157,7 @@ internal sealed class NavFace : IImGuiPanel
         var (mode, at) = Where();
         cmd.AddMode = mode;
         cmd.InsertAt = at;
+        cmd.UseEditSelection = true;   // the map may have added a step since the last snapshot
         NavCommands.Send(cmd);
         if (mode != 0)
         {
@@ -1167,6 +1176,7 @@ internal sealed class NavFace : IImGuiPanel
     {
         if (row < 0 || row >= _data.Points.Count) return;
         SelectOnly(row);
+        Pick();
         NavCommands.Send(new NavCmd { Cmd = "addWaypoint", AddMode = above ? 1 : 2, InsertAt = row });
         _pendingBump = true;
         _countBeforeAdd = _data.Points.Count;
@@ -1781,7 +1791,10 @@ internal sealed class NavFace : IImGuiPanel
             Place pl = sel ? (Place)i : Place.End;
             bool on = sel ? _place == pl : true;
             if (Button("##place" + i, labels[i], new Vector2(p.X + i * (cw + 3), p.Y), new Vector2(cw, _btnH), on ? Text : Mute, on ? PickBg : BtnFill, border: on ? Teal : 0))
+            {
                 _place = pl;
+                if (sel) Pick();
+            }
         }
         Next(p, _btnH + 2);
     }
@@ -1982,9 +1995,10 @@ internal sealed class NavFace : IImGuiPanel
             else if (_selected == i) _selected = _multi.Count > 0 ? _multi.Min() : -1;
             _anchor = i;
         }
-        else if (_multi.Count == 1 && _selected == i) ClearSelection();   // a second click lets go
+        else if (_multi.Count == 1 && _selected == i) DropSelection();   // a second click lets go
         else SelectOnly(i);
         _place = Place.After;
+        Pick();
     }
 
     private void SelectOnly(int i)
@@ -1995,6 +2009,40 @@ internal sealed class NavFace : IImGuiPanel
     }
 
     private void ClearSelection()
+    {
+        bool had = _selected >= 0;
+        DropSelection();
+        if (had) Pick();
+    }
+
+    /// <summary>
+    /// Tells RynthAi which step is selected here and where new ones go by it: the World Map marks it, and its new
+    /// points go there too. Not needed when steps are moved or reversed: RynthAi's selection stays with the step.
+    /// </summary>
+    private void Pick()
+    {
+        NavCommands.Send(new NavCmd { Cmd = "selectEditPoint", Index = _selected, AddMode = Where().Mode, Pick = ++_pickSent });
+        _pickUntil = Environment.TickCount64 + 1500;
+    }
+
+    /// <summary>
+    /// Takes the shared selection when the map changed it, or a step landed in front of it. Several selected steps
+    /// stay selected while it is still the same one.
+    /// </summary>
+    private void TakeSharedSelection(int count)
+    {
+        if (_data.EditSelectionVersion == 0 || _data.EditSelectionVersion == _editVersion) return;
+        if (_data.EditPick != _pickSent && Environment.TickCount64 < _pickUntil) return;   // ours is still on its way
+        _editVersion = _data.EditSelectionVersion;
+        int at = _data.EditSelectedIndex;
+        if (at == _selected && (at < 0 || _data.EditAddMode == Where().Mode)) return;
+        if (at < 0 || at >= count) { DropSelection(); return; }
+        SelectOnly(at);
+        _place = _data.EditAddMode switch { 1 => Place.Before, 2 => Place.After, _ => Place.End };
+        _scrollToSelected = true;
+    }
+
+    private void DropSelection()
     {
         _multi.Clear();
         _selected = _anchor = -1;
@@ -2093,6 +2141,7 @@ internal sealed class NavFace : IImGuiPanel
         _multi.UnionWith(copies);
         _selected = _anchor = _multi.Count > 0 ? _multi.Min() : -1;
         _chatLoadedFor = _jumpLoadedFor = -1;
+        Pick();
         RebuildRows();
     }
 
@@ -2113,7 +2162,7 @@ internal sealed class NavFace : IImGuiPanel
         _anchor = _anchor >= 0 && !removed.Contains(_anchor) ? Shift(_anchor) : _selected;
         _multi.Clear();
         _multi.UnionWith(keep);
-        if (_selected < 0 && _multi.Count > 0) _selected = _multi.Min();
+        if (_selected < 0 && _multi.Count > 0) { _selected = _multi.Min(); Pick(); }
         for (int i = _data.Points.Count - 1; i >= 0; i--) if (removed.Contains(i)) _data.Points.RemoveAt(i);
         _chatLoadedFor = _jumpLoadedFor = -1;
         RebuildRows();
@@ -2153,6 +2202,7 @@ internal sealed class NavFace : IImGuiPanel
             _pendingBump = false;
             if (count > _countBeforeAdd && _selected >= 0 && _selected + 1 < count) SelectOnly(_selected + 1);
         }
+        TakeSharedSelection(count);
         _multi.RemoveWhere(i => i >= count);
         if (_selected >= count) _selected = -1;
         if (_selected < 0 && _multi.Count > 0) _selected = _multi.Min();

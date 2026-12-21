@@ -455,6 +455,12 @@ internal static class LootAddItemTests
         Check.Eq(State(b).ItemDraft?.BuiltInReason, "", "3,001 mana under a 5,000 threshold: no reason");
         bot.S.ManaTapMinMana = 2500;
 
+        // Enable Tapping off: not taken either (nothing would drain it).
+        bot.S.EnableManaTapping = false;
+        Send(b, new LootEditCommand { Op = "item_preview", Item = new LootEditItemRequest { ItemId = Ring, Seq = 41 } });
+        Check.Eq(State(b).ItemDraft?.BuiltInReason, "", "tapping off: not picked up for it");
+        bot.S.EnableManaTapping = true;
+
         // Already in the pack after a Mana Tap pickup, quota full now: still says why it was taken.
         bot.Get<System.Collections.Generic.HashSet<int>>("_pendingManaTapIds")!.Clear();   // (the LootEval call above approved it)
         bot.Get<ManaStoneManager>("_manaStoneManager")!.MarkLootedForTap(unchecked((int)Ring));

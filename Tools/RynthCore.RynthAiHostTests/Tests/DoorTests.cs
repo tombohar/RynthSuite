@@ -30,6 +30,7 @@ internal static class DoorTests
 
     public static void Register(Runner r)
     {
+        r.Add("door: while following someone: only one shut right in front for a second, also when opened lately; none beside the way", WhileFollowing);
         r.Add("door: no use while the client is busy or another use is unanswered; it goes when they clear", WaitsForBusyAndAnswer);
         r.Add("door: a slow server walk (3.7 s to the answer) is waited out - one use, no retry, opened", SlowWalkOneUse);
         r.Add("door: no second use while the first is unanswered; a lost use is re-sent only after the answer limit", NoDoubleUse);
@@ -426,6 +427,47 @@ internal static class DoorTests
         b.Now += 50;
         Check.False(b.Tick(), "released the tick it reads open");
         Check.Eq(b.State, "None", "done without waiting for anything else");
+    });
+
+    // ── Following someone (2026-12-20) ──────────────────────────────────────────
+
+    private static void WhileFollowing() => With(() =>
+    {
+        Bot Follower(float east, float north)
+        {
+            FakeHost.HeadingDeg = 0; var b = new Bot();
+            b.S.FollowMode = true; b.S.FollowTargetId = 0x50000077;
+            MoveDoor(Door, east, north);
+            return b;
+        }
+
+        // The leader is at the door too: theirs opens it, ours on top would shut it again.
+        var a = Follower(0f, 2f);
+        a.Run(700);
+        Check.Eq(Uses(Door), 0, "a shut door in front: left to the leader at first");
+        FakeHost.ObjectStates[Door] = Closed | Ethereal;
+        a.Run(3000);
+        Check.Eq(Uses(Door), 0, "they opened it: never touched");
+
+        // It shuts itself in the follower's face.
+        FakeHost.ObjectStates[Door] = Closed;
+        a.Run(800);
+        Check.Eq(Uses(Door), 0, "shut again: a second's patience");
+        a.Run(700);
+        Check.Eq(Uses(Door), 1, "then opened");
+        a.Answer(open: true);   // the server answers the use
+        FakeHost.ObjectStates[Door] = Closed | Ethereal;
+        a.Run(500);
+        FakeHost.ObjectStates[Door] = Closed;
+        a.Run(2500);
+        Check.Eq(Uses(Door), 2, "shut once more within the minute: opened again, not skipped as opened lately");
+
+        var side = Follower(2f, 0f);
+        side.Run(4000);
+        Check.Eq(Uses(Door), 0, "a door beside the way: none of the follower's business");
+        var ahead = Follower(0f, 4.5f);
+        ahead.Run(4000);
+        Check.Eq(Uses(Door), 0, "nor one 4.5 yd ahead, not reached yet");
     });
 
     // ── Only Doors On My Path (OpenDoorsOnPathOnly) ──────────────────────────────

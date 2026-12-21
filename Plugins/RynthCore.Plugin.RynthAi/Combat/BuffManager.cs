@@ -1398,7 +1398,8 @@ public partial class BuffManager : IDisposable
     /// CheckVitals repopulates these flags every cycle it reaches.
     /// </summary>
     public bool WantsVitalRecharge => (!HealHoldReleased && (_isHealingSelf || WantsHealNow()))   // the heal hold (BuffManager.HealHold.cs)
-                                      || _isRechargingMana || _isRechargingStamina || WantsManaNow();
+                                      || _isRechargingMana || _isRechargingStamina || WantsManaNow()
+                                      || WantsHealOthersNow();   // a fellowship member under a Heal Others line (BuffManager.HealOthers.cs)
 
     // Health below a heal line wins the arbiter's tick by itself. The flags above are only set on
     // a tick where CheckVitals actually ran and acted, and it doesn't run while the client is busy
@@ -1520,6 +1521,7 @@ public partial class BuffManager : IDisposable
             if (_pendingSpellId != 0) return LabelBuffing;
             if (_isRechargingMana || WantsManaNow()) return LabelMana;
             if (_isRechargingStamina) return LabelStamina;
+            if (WantsHealOthersNow()) return LabelHealOthers;
             return LabelBuffing;
         }
     }
@@ -2089,6 +2091,14 @@ public partial class BuffManager : IDisposable
             return;
         }
 
+        // Heal Others (BuffManager.HealOthers.cs): our own vitals had nothing to do; a fellowship
+        // member under a Heal Others line goes before the buffs.
+        if (CheckOthersVitals())
+        {
+            Hold("healing a fellowship member", HealOthersLast);
+            return;
+        }
+
         // The login refresh above held buffs only: the heal had its turn, the buffs wait.
         if (buffsHeldForRefresh)
         {
@@ -2399,6 +2409,9 @@ public partial class BuffManager : IDisposable
             _isHealingSelf = true;
             return true;
         }
+
+        // A listed dispel item (Rune of Dispel) when a debuff is on you (BuffManager.Dispel.cs).
+        if (TryDispelItem()) return true;
 
         // Pick the threshold set based on hunting state. A target within
         // MonsterRange = active combat → react at the LOW (HealAt / RestamAt /

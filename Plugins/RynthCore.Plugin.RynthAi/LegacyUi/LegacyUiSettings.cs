@@ -425,6 +425,20 @@ public sealed class LegacyUiSettings
     public int HealOthersAt = 50;
     public int RestamOthersAt = 10;
     public int InfuseOthersAt = 10;
+    // Heal Others (2026-12-14, BuffManager.HealOthers.cs): the three lines above act on fellowship
+    // members only with this on. Off by default: the lines (VTank's Recharge Helper) were in profiles
+    // and metas long before anything used them.
+    public bool HealOthersOn = false;
+    // A member further than this (meters), or out of sight, is left alone.
+    public int HealOthersRange = 30;
+    // Infuse Mana Other gives away a quarter of your mana: only while yours is over this %.
+    public int InfuseOthersMinOwnMana = 50;
+    // Top off others (2026-12-18, BuffManager.HealOthers.cs; idea from a contributor's Heal Others): once a
+    // member dipped under Heal / Re-stam / Infuse Others At and was helped, keep helping that member
+    // until the vital reaches this %, then stop. 0 (or not above the line) = off: one cast per dip, as before.
+    public int HealOthersTo = 0;
+    public int RestamOthersTo = 0;
+    public int InfuseOthersTo = 0;
 
     public int MonsterRange = 50;
     // Disengage distance for an already-locked target (hysteresis deadband).
@@ -1573,6 +1587,11 @@ public sealed class NavBridgeNearby
 
 public sealed class NavBridgePayload
 {
+    // The step new points go by (LegacyDashboardRenderer.NavEdit.cs, "Shared selection").
+    public int               EditSelectedIndex    { get; set; } = -1;
+    public int               EditAddMode          { get; set; }
+    public long              EditSelectionVersion { get; set; }
+    public long              EditPick             { get; set; }
     public string            ActiveNavName    { get; set; } = string.Empty;
     public string            NavStatusLine    { get; set; } = string.Empty;
     public bool              NavIsStuck       { get; set; }
@@ -1645,6 +1664,8 @@ public sealed class NavBridgePayload
 /// <summary>One-shot command sent from the Avalonia NavPanel to the plugin.</summary>
 public sealed class NavCommand
 {
+    public bool   UseEditSelection { get; set; }              // an add goes by the shared selection
+    public long   Pick      { get; set; }                     // selectEditPoint from the Nav panel (0: from the map)
     public string Cmd       { get; set; } = string.Empty;
     public int    SpellId   { get; set; }
     public int    Index     { get; set; }
@@ -1779,6 +1800,12 @@ public sealed class SettingsBridgePayload
     public int HealOthersAt { get; set; }
     public int RestamOthersAt { get; set; }
     public int InfuseOthersAt { get; set; }
+    public bool? HealOthersOn { get; set; }            // absent = unchanged (an engine that doesn't know it)
+    public int? HealOthersRange { get; set; }
+    public int? InfuseOthersMinOwnMana { get; set; }
+    public int? HealOthersTo { get; set; }             // Top off others (2026-12-18); absent = unchanged
+    public int? RestamOthersTo { get; set; }
+    public int? InfuseOthersTo { get; set; }
 
     // Melee Combat
     public bool UseRecklessness { get; set; }

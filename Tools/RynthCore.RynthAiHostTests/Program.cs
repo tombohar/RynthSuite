@@ -84,6 +84,7 @@ internal static class Program
         NoKillTests.Register(runner);
         MetaSchedulerTests.Register(runner);
         NavEngineTests.Register(runner);
+        FollowLeaderTests.Register(runner);
         NavReachTests.Register(runner);
         NavResumeTests.Register(runner);
         RynthNavWalkTests.Register(runner);
@@ -154,6 +155,8 @@ internal static class Program
         StanceHoldTests.Register(runner);
         CorpseKillerTests.Register(runner);
         VitalsTests.Register(runner);
+        HealOthersTests.Register(runner);   // Heal Others (2026-12-14)
+        DispelItemTests.Register(runner);
         HandCastTests.Register(runner);
         MultiTargetTests.Register(runner);
         CastSafetyTests.Register(runner);
@@ -219,6 +222,7 @@ internal static class Program
         ManaReserveTests.Register(runner);
         DamageRowsTests.Register(runner);
         ShieldFacingTests.Register(runner);
+        SharedNavSelectionTests.Register(runner);
         NavMapEditTests.Register(runner);
         NavPanelTests.Register(runner);
         LootSpeedTests.Register(runner);
@@ -298,6 +302,7 @@ AmmoAutoPluginTests.Register(runner);
         LootProfilePickerTests.Register(runner);
         RechargeHoldTests.Register(runner);
         LosLineTests.Register(runner);
+        SceneryPrecisionTests.Register(runner);
         EditorWindowsTests.Register(runner);
         FloorPatrolTests.Register(runner);
         return runner.Run("RynthAi host tests", args.Length > 0 ? args[0] : null);

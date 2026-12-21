@@ -175,7 +175,8 @@ public sealed partial class RynthAiPlugin
                 }
             }
             if (doorId == 0 && settings.OpenDoors)
-                doorId = settings.OpenDoorsOnPathOnly
+                doorId = IsFollowActive(settings) ? FindDoorShutBeforeFollower(settings.OpenDoorRange, now)
+                    : settings.OpenDoorsOnPathOnly
                     ? FindClosedDoorOnPath(settings.OpenDoorRange, now)
                     : FindNearestClosedDoor(settings.OpenDoorRange, now);
             if (doorId == 0) return false;
@@ -628,7 +629,26 @@ public sealed partial class RynthAiPlugin
     /// stands within range. Same door rules as the proximity scan (static BF_DOOR objects, none opened or
     /// found locked a moment ago, none already open, about the character's height).
     /// </summary>
-    private int FindClosedDoorOnPath(float rangeYards, long now)
+    private int FindClosedDoorOnPath(float rangeYards, long now) => FindClosedDoorOnPath(rangeYards, now, alsoOpenedLately: false);
+
+    /// <summary>
+    /// Following someone: they open the doors. A use of ours that crosses theirs shuts the door again, and doors he only runs
+    /// past are none of his business. So only a door right in front, shut for a second with the character at it; also one
+    /// opened a moment ago (it shut itself, or someone shut it).
+    /// </summary>
+    private int FindDoorShutBeforeFollower(float rangeYards, long now)
+    {
+        int id = FindClosedDoorOnPath(Math.Min(rangeYards, FollowDoorYd), now, alsoOpenedLately: true);
+        if (id != _followDoorId) { _followDoorId = id; _followDoorSince = now; }
+        return id != 0 && now - _followDoorSince >= FollowDoorWaitMs ? id : 0;
+    }
+
+    private const float FollowDoorYd = 2.5f;
+    private const long FollowDoorWaitMs = 1000;
+    private int _followDoorId;
+    private long _followDoorSince;
+
+    private int FindClosedDoorOnPath(float rangeYards, long now, bool alsoOpenedLately)
     {
         var s = _dashboard?.Settings;
         if (s == null || _objectCache == null || !Host.HasGetObjectPosition) return 0;
@@ -650,7 +670,7 @@ public sealed partial class RynthAiPlugin
                 double nd = Math.Sqrt(ndx * ndx + ndy * ndy);
                 if (nd < seenDist) { seenDist = nd; seenId = uid; }
             }
-            if (_doorOpenedRecently.TryGetValue(wo.Id, out long openedAt) && (now - openedAt) < DoorOpenedSkipMs) continue;
+            if (!alsoOpenedLately && _doorOpenedRecently.TryGetValue(wo.Id, out long openedAt) && (now - openedAt) < DoorOpenedSkipMs) continue;
             if (_doorLockedRecently.ContainsKey(wo.Id)) continue;
             if (IsDoorOpen(wo.Id)) continue;
             if (!Host.TryGetObjectPosition(uid, out uint dcell, out float x, out float y, out float oz)) continue;

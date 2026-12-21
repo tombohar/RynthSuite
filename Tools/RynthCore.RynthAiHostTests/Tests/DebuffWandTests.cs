@@ -22,7 +22,8 @@ internal static class DebuffWandTests
     public static void Register(Runner r)
     {
         r.Add("debuff wand detour: weapon -> wand -> casting -> weapons back -> idle, the wand wanted only until the casting is done", DetourStages);
-        r.Add("debuff wand detour: once per monster a fight, a gap between two, three in a minute, not while being hit", DetourCaps);
+        r.Add("debuff wand detour: once per monster a fight; after detours that cast nothing a gap and three a minute; not while being hit", DetourCaps);
+        r.Add("debuff wand detour (R-20261219-193627-a70b): detours that cast their debuffs hold no gap or cap: every fight gets its swap", DetourCastNoGap);
         r.Add("debuff wand detour: the wand not out in 8 s, or the whole thing over 25 s, gives up and rests a minute", DetourGiveUps);
         r.Add("debuff wand detour: casting is capped at 15 s; the weapons not back in 10 s ends it", DetourCastAndBackCaps);
         r.Add("debuff wand detour: a new target that needs debuffs keeps the wand out; one that doesn't sends the weapons back", DetourRetarget);
@@ -96,7 +97,7 @@ internal static class DebuffWandTests
         Check.Eq(d.Phase, DebuffWandDetour.Stage.Idle, "done");
         Check.Eq(d.WhyNot(Mob, Wand, false, true, T0.AddSeconds(30)), "this monster had its detour this fight", "the same monster: never twice a fight");
         string? gap = d.WhyNot(Mob2, Wand, false, true, T0.AddSeconds(8));
-        Check.True(gap != null && gap.Contains("at least 10 s between two"), "another monster 4 s after the end: the gap holds it: " + gap);
+        Check.True(gap != null && gap.Contains("at least 10 s after one"), "a detour that cast nothing, another monster 4 s after the end: the gap holds it: " + gap);
         Check.True(d.WhyNot(Mob2, Wand, false, true, T0.AddSeconds(14.1)) == null, "10 s after the end: it may start");
 
         d.Start(Mob2, Mob2, Wand, T0.AddSeconds(15));
@@ -104,13 +105,35 @@ internal static class DebuffWandTests
         d.Start(Mob3, Mob3, Wand, T0.AddSeconds(30));
         RunThrough(d, Mob3, T0.AddSeconds(30));
         string? cap = d.WhyNot(0x7004, Wand, false, true, T0.AddSeconds(45));
-        Check.Eq(cap, "3 detours in 60 s", "three detours in a minute: the fourth waits");
-        Check.True(d.WhyNot(0x7004, Wand, false, true, T0.AddSeconds(60.5)) == null, "a minute after the first: it may go");
+        Check.Eq(cap, "3 detours cast nothing in 60 s", "three wasted detours in a minute: the fourth waits");
+        Check.True(d.WhyNot(0x7004, Wand, false, true, T0.AddSeconds(64.5)) == null, "a minute after the first one ended: it may go");
 
         // The pass's monster: the detour counts for it and for the fight target.
         var p = new DebuffWandDetour();
         p.Start(Mob2, Mob, Wand, T0);
         Check.True(p.HadDetour(Mob) && p.HadDetour(Mob2), "a detour for the pass's monster counts for the fight target too");
+    }
+
+    private static void DetourCastNoGap()
+    {
+        var d = new DebuffWandDetour();
+        for (int i = 0; i < 5; i++)
+        {
+            int mob = 0x7100 + i;
+            var at = T0.AddSeconds(i * 5);
+            Check.True(d.WhyNot(mob, Wand, false, true, at) == null, $"fight {i + 1}, {i * 5} s in: the detour may start ({d.WhyNot(mob, Wand, false, true, at)})");
+            d.Start(mob, mob, Wand, at);
+            d.Observe(mob, true, false, true, at.AddSeconds(1));
+            d.NoteCast();   // its debuff went out
+            d.Observe(mob, true, false, false, at.AddSeconds(3));
+            d.Observe(mob, false, true, false, at.AddSeconds(4));
+            Check.Eq(d.Phase, DebuffWandDetour.Stage.Idle, $"fight {i + 1}: done");
+        }
+        // One that cast nothing brings the gap back.
+        d.Start(0x7200, 0x7200, Wand, T0.AddSeconds(30));
+        RunThrough(d, 0x7200, T0.AddSeconds(30));
+        string? gap = d.WhyNot(0x7201, Wand, false, true, T0.AddSeconds(36));
+        Check.True(gap != null && gap.Contains("cast nothing"), "after a detour that cast nothing: the gap: " + gap);
     }
 
     private static void DetourGiveUps()

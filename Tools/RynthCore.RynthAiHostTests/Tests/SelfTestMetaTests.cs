@@ -225,6 +225,7 @@ internal static class SelfTestMetaTests
     {
         var (host, cache) = Archer();
         var run = new Run(host, cache, "T4 Craft");
+        run.M.Expressions.Evaluate("setpvar[rt_craft,`PENDING`]");   // the Default state's, as in FightTargets: not an earlier test's file
         Check.True(run.TickUntil("T4 Craft run"), "bundles carried, no melee weapon or wand in hand: the craft runs");
         run.Tick();
         run.Chat("[RynthAi Craft] No wielded Arrows. Evaluating...");

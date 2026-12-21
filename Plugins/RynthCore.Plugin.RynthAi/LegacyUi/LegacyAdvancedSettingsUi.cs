@@ -629,13 +629,33 @@ internal sealed class LegacyAdvancedSettingsUi
                 ImGui.SliderInt("Top Mana", ref _settings.TopOffMana, 0, 100);
 
                 ImGui.Spacing();
-                SafeImGui.Text("Helper Settings (%)");
+                SafeImGui.Text("Heal Others (fellowship members)");
+                ImGui.Checkbox("Heal Others On", ref _settings.HealOthersOn);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("Heal, re-stam and infuse fellowship members with Heal Other, Revitalize Other and\nInfuse Mana Other when they drop under the lines below. Your own vitals come first.\nAlso /ra healothers [on|off|status].");
                 ImGui.SetNextItemWidth(120);
-                ImGui.SliderInt("Heal Others", ref _settings.HealOthersAt, 0, 100);
+                ImGui.SliderInt("Heal Others At", ref _settings.HealOthersAt, 0, 100);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("A member's health under this %: Heal Other. 0 = never.");
                 ImGui.SetNextItemWidth(120);
-                ImGui.SliderInt("Re-stam Others", ref _settings.RestamOthersAt, 0, 100);
+                ImGui.SliderInt("Re-stam Others At", ref _settings.RestamOthersAt, 0, 100);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("A member's stamina under this %: Revitalize Other. 0 = never.");
                 ImGui.SetNextItemWidth(120);
-                ImGui.SliderInt("Infuse Others", ref _settings.InfuseOthersAt, 0, 100);
+                ImGui.SliderInt("Infuse Others At", ref _settings.InfuseOthersAt, 0, 100);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("A member's mana under this %: Infuse Mana Other. 0 = never.");
+                ImGui.SetNextItemWidth(120);
+                ImGui.SliderInt("Infuse Only Over Own Mana", ref _settings.InfuseOthersMinOwnMana, 0, 100);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("Infuse Mana Other gives away a quarter of your mana: only while yours is over this %.");
+                ImGui.SetNextItemWidth(120);
+                ImGui.SliderInt("Heal Others Range (m)", ref _settings.HealOthersRange, 1, 200);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("A member further than this, or out of sight, is left alone.");
+                ImGui.SetNextItemWidth(120);
+                ImGui.SliderInt("Heal Others Top Off To", ref _settings.HealOthersTo, 0, 100);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("Top off: once a member's health dipped under Heal Others At and was healed, keep healing\nthat member until health reaches this %. 0, or not above Heal Others At = off (one heal per dip).");
+                ImGui.SetNextItemWidth(120);
+                ImGui.SliderInt("Re-stam Others Top Off To", ref _settings.RestamOthersTo, 0, 100);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("Top off: keep Revitalize Other going on a member who dipped under Re-stam Others At\nuntil stamina reaches this %. 0, or not above the line = off.");
+                ImGui.SetNextItemWidth(120);
+                ImGui.SliderInt("Infuse Others Top Off To", ref _settings.InfuseOthersTo, 0, 100);
+                if (ImGui.IsItemHovered()) SafeImGui.SetTooltip("Top off: keep Infuse Mana Other going on a member who dipped under Infuse Others At\nuntil mana reaches this %. 0, or not above the line = off.");
                 break;
 
             case "Melee Combat":

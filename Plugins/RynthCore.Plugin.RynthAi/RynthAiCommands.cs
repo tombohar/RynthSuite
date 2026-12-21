@@ -86,6 +86,7 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra meleewalls [on|off] — Melee through walls: melee reaches a monster within 4 m behind a wall (not a building's)");
         ChatLine("[RynthAi] /ra debuffall [on|off] — Debuff every monster in range before attacking (toggle)");
         ChatLine("[RynthAi] /ra debuffwand [on|off|status|hit on|off] — Swap to a wand for debuffs with a melee weapon or launcher in hand (toggle)");
+        ChatLine("[RynthAi] /ra healothers [on|off|status] — Heal Others: Heal Other / Revitalize Other / Infuse Mana Other on fellowship members under the Recharge Helper lines (toggle)");
         ChatLine("[RynthAi] /ra buffwanddefense [on|off|status] — Buff with the best melee-defense wand (toggle)");
         ChatLine("[RynthAi] /ra cast <spellId> — cast spell on current target");
         ChatLine("[RynthAi] /ra buffs         — show active buff timers");
@@ -164,6 +165,7 @@ public sealed partial class RynthAiPlugin
         ChatLine("[RynthAi] /ra loot add [keep|keep N|salvage|sell|read] [name|like] [preview] — add a loot rule for the selected item");
         ChatLine("[RynthAi] /ra dumpinv       — dump all inventory items (cache + direct)");
         ChatLine("[RynthAi] /ra combat        — dump combat state machine snapshot");
+        ChatLine("[RynthAi] /ra combat on|off — turn Combat on or off (the dashboard's Combat switch)");
         ChatLine("[RynthAi] /ra mstats [monster] — its evades, resists, hits, spells and kills this session (list | reset | show | hide)");
         ChatLine("[RynthAi] /ra timed [server|all] list | add <seconds> <command> | remove|on|off|run <n> | show — commands sent every N seconds (window: the RynthAi options menu > Timed commands)");
         ChatLine("[RynthAi] /ra buttons [server|all] list | add <label> = <command> | remove|press <n> | show|edit — buttons that each send one chat line (window: the RynthAi options menu > Command buttons)");
@@ -2483,6 +2485,29 @@ public sealed partial class RynthAiPlugin
         }
         ChatLine(canRemove ? "[RynthAi] /ra ghosts clear removes them from the client; /ra ghosts forget makes them targetable again."
                            : "[RynthAi] /ra ghosts forget makes them targetable again (removing them needs engine API v83).");
+    }
+
+    /// <summary>
+    /// /ra combat on|off: the dashboard's Combat switch from chat (R-20261217-220448-3e6b; /vt opt set
+    /// EnableCombat did it already). /ra combat alone still shows the combat state.
+    /// </summary>
+    private void HandleCombatOnOffCommand(string arg)
+    {
+        var dash = _dashboard;
+        if (dash?.Settings == null) { ReplyFail("[RynthAi] Settings not ready."); return; }
+        bool? set = arg.ToLowerInvariant() switch
+        {
+            "on" or "1" or "true" => true,
+            "off" or "0" or "false" => false,
+            _ => null,
+        };
+        if (set is not bool on)
+        {
+            ReplyFail($"[RynthAi] Combat: unknown '{arg}'. Usage: /ra combat on|off (now {(dash.Settings.EnableCombat ? "on" : "off")}); /ra combat alone shows the combat state.");
+            return;
+        }
+        dash.SetSubsystemEnabled(0, on);
+        ReplyOk($"[RynthAi] Combat: {(on ? "on" : "off")}.");
     }
 
     private void HandleCombatStateCommand()

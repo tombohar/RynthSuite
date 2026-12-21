@@ -149,10 +149,11 @@ internal static class WeaponPlanner
         double minSwapGain = 0,
         string? preferredDamage = null,
         bool ruleIsOwn = false,
-        bool slayerMatchesElement = false)
+        bool slayerMatchesElement = false,
+        Func<WeaponCandidate, double>? measured = null)
     {
         var plan = ChooseCore(listed, ruleElement, weak, canCast, fixedWeaponId, fixedSource, learnedBestId, creatureType,
-            fixedIsDefault, minSwapGain, DamageStyles.Parse(preferredDamage), ruleIsOwn, slayerMatchesElement, out var applied);
+            fixedIsDefault, minSwapGain, DamageStyles.Parse(preferredDamage), ruleIsOwn, slayerMatchesElement, measured, out var applied);
         return applied == DamageStyle.Auto ? plan : plan with { Source = plan.Source + ", prefers " + DamageStyles.Name(applied) };
     }
 
@@ -170,6 +171,7 @@ internal static class WeaponPlanner
         DamageStyle style,
         bool ruleIsOwn,
         bool slayerMatchesElement,
+        Func<WeaponCandidate, double>? measured,
         out DamageStyle applied)
     {
         applied = DamageStyle.Auto;
@@ -282,6 +284,7 @@ internal static class WeaponPlanner
                 }
                 if (best != null)
                 {
+                    if (measured != null && ByMeasure(pool, group, best, weak, measured, minSwapGain) is { } m) return m;
                     var held = KeepInHand(pool, best, weak, canCast, minSwapGain);
                     if (held != null)
                         return new WeaponPlan(held.Id, held.Element,
@@ -310,6 +313,38 @@ internal static class WeaponPlanner
         if (learned != null)
             return new WeaponPlan(learned.Id, ElementOrFallback(learned, canCast), "Damage tab learned");
         return new WeaponPlan(pool[0].Id, ElementOrFallback(pool[0], canCast), "ItemRules");
+    }
+
+    /// <summary>
+    /// Step 5 with what the weapons were seen to do to this monster (MonsterDamageStore.MeasuredDamage; NaN = not enough hits
+    /// yet). The resistances leave its armor out, by damage type too, and armor cleaving: two elements it takes in full can
+    /// differ by half (2026-12-20: 49 a hit against 92). So each weapon of the weakest elements is used until it is measured,
+    /// and from then on the one that did most, of any element; the one in hand within <paramref name="minSwapGain"/> of it.
+    /// A monster with no nether resistance in the data counts as taking it in full: that is found out the same way. Null: as
+    /// before (a wand, whose damage is its spells').
+    /// </summary>
+    private static WeaponPlan? ByMeasure(List<WeaponCandidate> pool, List<string> weakest, WeaponCandidate best,
+        CreatureWeakness.Ranking weak, Func<WeaponCandidate, double> measured, double minSwapGain)
+    {
+        if (best.Kind == CombatMode.Magic) return null;
+        var same = pool.FindAll(c => c.Kind == best.Kind && c.Element.Length > 0);
+        var unknown = same.FindAll(c => weakest.Contains(c.Element) && double.IsNaN(measured(c)));
+        if (unknown.Count > 0)
+        {
+            var next = unknown.Find(c => c.InHand) ?? (unknown.Contains(best) ? best : unknown[0]);
+            return new WeaponPlan(next.Id, next.Element, $"weak to {next.Element} ({weak.Source})" + (next == best ? "" : ", seeing how hard it hits"));
+        }
+        WeaponCandidate? top = null, hand = null;
+        foreach (var c in same)
+        {
+            double d = measured(c);
+            if (double.IsNaN(d)) continue;
+            if (top == null || d > measured(top)) top = c;
+            if (c.InHand) hand = c;
+        }
+        if (top == null) return null;
+        if (hand != null && measured(top) < measured(hand) * (1 + minSwapGain)) top = hand;
+        return new WeaponPlan(top.Id, top.Element, $"{top.Element} hits it for {measured(top):0}, measured");
     }
 
     /// <summary>

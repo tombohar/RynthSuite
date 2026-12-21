@@ -80,6 +80,11 @@ public partial class BuffManager
                     return NoteWandGateRefusal(label, what, "Stamina to Mana never swaps in a fight");
                 }
             }
+            else if (label == LabelHealOthers)
+            {
+                // Heal Others (2026-12-14): no kit or potion of ours can heal someone else.
+                allowed = "a spell at a fellowship member (no kit or potion can do it)";
+            }
             else if (label != LabelStamina && _vitals.HealthPct <= _settings.EmergencyHealLine)
             {
                 // At Emergency Heal At the surest heal goes: a kit's success chance falls with health and vitae

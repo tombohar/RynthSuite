@@ -2161,6 +2161,13 @@ public class WorldObjectCache
         "cesspool", "hot spring", "magma",
     };
 
+    /// <summary>
+    /// Pools whose whole name is only this. Matched whole: "acid" inside a name is mostly gear.
+    /// The acid pools of 0x6347 are plain "Acid": none was marked, the patrol walked three in a
+    /// row and the escape ran back to a spot still in one (2026-12-19).
+    /// </summary>
+    private static readonly string[] HazardWholeNames = { "Acid", "Mag-Ma!" };
+
     private readonly HashSet<uint> _hazardCells = new();
 
     // Bumped every time a NEW hazard cell is registered. The patrol controller
@@ -2343,6 +2350,10 @@ public class WorldObjectCache
         if (string.IsNullOrEmpty(name)) return false;
         foreach (string pat in HazardNamePatterns)
             if (name.IndexOf(pat, StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+        string whole = name.Trim().Trim('"');   // the game's own name for one is "Mag-Ma!", quotes and all
+        foreach (string pool in HazardWholeNames)
+            if (string.Equals(whole, pool, StringComparison.OrdinalIgnoreCase))
                 return true;
         return false;
     }

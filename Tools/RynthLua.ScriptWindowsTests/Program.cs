@@ -124,6 +124,7 @@ namespace RynthLua.ScriptWindowsTests
             Run("hud_visibility.json: load, save, cap, bad files", VisibilityMemoryFile);
             Run("resume.json: shutdown, reload, login", ResumeAfterReload);
             Run("resume.json: pid, age and bad files", ResumeFileChecks);
+            Run("resume files: one per client, old ones tidied away", ResumeFilePerClient);
             Run("op level 2: icons and number inputs round-trip", LevelTwoOps);
             Run("op level 2: hostile icon and number ops", LevelTwoHostile);
             Run("Lua: icons (views textures, Image, ImageButton) and number inputs, with events", LuaIconsAndNumbers);
@@ -2146,6 +2147,75 @@ end)", "hud-workers");
             logged = log.Count;
             Check(!RynthLuaPlugin.WriteResumeFile(System.IO.Path.Combine(blocker, "resume.json"), new[] { "a" }, pid, now, log.Add) && log.Count == logged + 1,
                 "a failing write returns false with one log line");
+        }
+
+        /// <summary>
+        /// 2026-12-20: clients share the DataFolder, and one shared resume.json lost the scripts of all but the
+        /// last client to shut down when several reloaded together (threads on one client, three times).
+        /// </summary>
+        private static void ResumeFilePerClient()
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var log = new List<string>();
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "rl-resume-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                Check(RynthLuaPlugin.ResumeFileName(1234) == "resume.1234.json" && RynthLuaPlugin.ResumeFileName(1234) != RynthLuaPlugin.ResumeFileName(1235),
+                    "the file name carries the process id");
+
+                // Three clients shut down within a moment of each other: each keeps its own list.
+                string a = System.IO.Path.Combine(dir, RynthLuaPlugin.ResumeFileName(1001));
+                string b = System.IO.Path.Combine(dir, RynthLuaPlugin.ResumeFileName(1002));
+                string c = System.IO.Path.Combine(dir, RynthLuaPlugin.ResumeFileName(1003));
+                Check(RynthLuaPlugin.WriteResumeFile(a, new[] { "threads", "dungeon-hunt" }, 1001, now, log.Add)
+                      && RynthLuaPlugin.WriteResumeFile(b, Array.Empty<string>(), 1002, now + 50, log.Add)
+                      && RynthLuaPlugin.WriteResumeFile(c, new[] { "item-counter" }, 1003, now + 100, log.Add), "three clients write");
+                Check(System.IO.File.Exists(a) && System.IO.File.Exists(b) && System.IO.File.Exists(c), "no client's file overwrote another's");
+                List<string>? ra = RynthLua_Read(a, 1001, now + 3_000, log);
+                Check(ra != null && ra.SequenceEqual(new[] { "threads", "dungeon-hunt" }), "the first client gets its own scripts back: " + string.Join(",", ra ?? new()));
+                List<string>? rc = RynthLua_Read(c, 1003, now + 3_000, log);
+                Check(rc != null && rc.SequenceEqual(new[] { "item-counter" }), "the third client gets its own script back");
+                List<string>? rb = RynthLua_Read(b, 1002, now + 3_000, log);
+                Check(rb != null && rb.Count == 0, "the second client had none and gets none");
+
+                // A client never reads another client's file: its pid is in the name and in the file.
+                RynthLuaPlugin.WriteResumeFile(a, new[] { "threads" }, 1001, now, log.Add);
+                Check(RynthLua_Read(a, 1002, now, log) == null, "another client's file is ignored");
+
+                // The old shared resume.json (written by the generation that reloads into this build): taken when it is
+                // ours, left in place when it is another client's, so that client can still read it.
+                string shared = System.IO.Path.Combine(dir, RynthLuaPlugin.LegacyResumeFileName);
+                RynthLuaPlugin.WriteResumeFile(shared, new[] { "threads" }, 1001, now, log.Add);
+                Check(RynthLuaPlugin.ReadResumeFile(shared, 1002, now, log.Add, leaveOthers: true) == null && System.IO.File.Exists(shared),
+                    "the shared file of another client is left for its owner");
+                List<string>? rs = RynthLuaPlugin.ReadResumeFile(shared, 1001, now, log.Add, leaveOthers: true);
+                Check(rs != null && rs.SequenceEqual(new[] { "threads" }) && !System.IO.File.Exists(shared), "the shared file of this client is taken and deleted");
+                RynthLuaPlugin.WriteResumeFile(shared, new[] { "threads" }, 1001, now, log.Add);
+                Check(RynthLua_Read(shared, 1002, now, log) == null && !System.IO.File.Exists(shared), "without leaveOthers the old behaviour: another client's file is deleted");
+
+                // Tidy-up: the old shared file and the files of clients that closed, once they are old.
+                string legacy = System.IO.Path.Combine(dir, "resume.json");
+                string oldOther = System.IO.Path.Combine(dir, RynthLuaPlugin.ResumeFileName(2001));
+                string recentOther = System.IO.Path.Combine(dir, RynthLuaPlugin.ResumeFileName(2002));
+                string own = System.IO.Path.Combine(dir, RynthLuaPlugin.ResumeFileName(2003));
+                string oldTmp = System.IO.Path.Combine(dir, RynthLuaPlugin.ResumeFileName(2004) + ".tmp");
+                string unrelated = System.IO.Path.Combine(dir, "settings.json");
+                foreach (string f in new[] { legacy, oldOther, recentOther, own, oldTmp, unrelated }) System.IO.File.WriteAllText(f, "{}");
+                DateTime nowUtc = DateTime.UtcNow;
+                foreach (string f in new[] { legacy, oldOther, own, oldTmp, unrelated }) System.IO.File.SetLastWriteTimeUtc(f, nowUtc - TimeSpan.FromHours(2));
+                System.IO.File.SetLastWriteTimeUtc(recentOther, nowUtc - TimeSpan.FromMinutes(10));
+                int removed = RynthLuaPlugin.PruneResumeFiles(dir, own, nowUtc, log.Add);
+                Check(removed == 3 && !System.IO.File.Exists(legacy) && !System.IO.File.Exists(oldOther) && !System.IO.File.Exists(oldTmp),
+                    "the old shared file, an old closed client's file and an old .tmp are removed: " + removed);
+                Check(System.IO.File.Exists(recentOther) && System.IO.File.Exists(own) && System.IO.File.Exists(unrelated),
+                    "a recent file of another client, this client's own file and other files stay");
+                Check(RynthLuaPlugin.PruneResumeFiles(System.IO.Path.Combine(dir, "nope"), own, nowUtc, log.Add) == 0, "a missing folder is nothing");
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
         }
 
         private static List<string>? RynthLua_Read(string path, int pid, long now, List<string> log)

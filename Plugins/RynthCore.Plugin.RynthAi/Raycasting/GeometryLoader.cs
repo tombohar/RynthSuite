@@ -313,10 +313,11 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                     landblockData = null;
                 }
 
+                var buildingCells = new HashSet<int>();
                 if (landblockData != null)
                 {
                     DumpBytes(landblockData, $"Landblock 0x{foundId:X8}");
-                    int objectCount = ParseLandblockObjects(landblockData, landblockKey, volumes);
+                    int objectCount = ParseLandblockObjects(landblockData, landblockKey, volumes, buildingCells);
                     Log($"Parsed: {objectCount} static objects -> {volumes.Count} collision volumes");
                 }
                 else
@@ -344,7 +345,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                 // Load scatter objects (trees, rocks) — always load for outdoor terrain
                 if (_scatterSystem != null && _scatterSystem.IsInitialized)
                 {
-                    var scatterVolumes = _scatterSystem.GetScatterVolumes(landblockKey, this);
+                    var scatterVolumes = _scatterSystem.GetScatterVolumes(landblockKey, this, buildingCells);
                     volumes.AddRange(scatterVolumes);
                 }
 
@@ -449,7 +450,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// 
         /// Each Stab = 32 bytes (4 + 28). NO InstanceId field.
         /// </summary>
-        private int ParseLandblockObjects(byte[] data, uint landblockKey, List<BoundingVolume> volumes)
+        private int ParseLandblockObjects(byte[] data, uint landblockKey, List<BoundingVolume> volumes, HashSet<int> buildingCells)
         {
             if (data == null || data.Length < 12)
             {
@@ -467,11 +468,10 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
 
             Log($"LandblockInfo 0x{fileId:X8}: NumCells={numCells}, NumObjects={numObjects}");
 
+            // No loose objects: go on to the buildings, which follow them. This returned, and a landblock with
+            // buildings but no loose object lost its buildings' walls.
             if (numObjects == 0)
-            {
                 Log("No static objects in this landblock");
-                return 0;
-            }
 
             if (numObjects > 5000)
             {
@@ -536,13 +536,9 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                     RotW = rw, RotX = rx, RotY = ry, RotZ = rz
                 };
 
-                var setupVolumes = GetSetupBoundingVolumes(stabId);
-                foreach (var vol in setupVolumes)
-                {
-                    var transformed = TransformVolume(vol, frame, globalOffsetX, globalOffsetY);
-                    if (transformed != null)
-                        volumes.Add(transformed);
-                }
+                // What AC collides with, as for a dungeon's placed objects. The drawing bounds that stood in for
+                // an object without collision shapes held metres of open air (2026-12-21).
+                AddPlacedCollision(stabId, frame, 1f, globalOffsetX, globalOffsetY, volumes);
 
                 parsedCount++;
             }
@@ -558,6 +554,9 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                 int bOff = buildingOffset + 4;
                 for (int b = 0; b < numBuildings && bOff + 36 <= data.Length; b++)
                 {
+                    // The 24 m land cell it stands in: AC puts no scenery there.
+                    buildingCells.Add(Math.Clamp((int)(BitConverter.ToSingle(data, bOff + 4) / 24f), 0, 7) * 8
+                                    + Math.Clamp((int)(BitConverter.ToSingle(data, bOff + 8) / 24f), 0, 7));
                     // BuildInfo: uint32 ModelId + Frame(28) + uint32 NumLeaves + List<CBldPortal>
                     uint modelId = BitConverter.ToUInt32(data, bOff);
                     float bpx = BitConverter.ToSingle(data, bOff + 4);
@@ -653,11 +652,93 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         private int _setupLogCount = 0;
 
         /// <summary>
-        /// Public accessor for use by ScatterSystem.
+        /// Adds what AC collides with for an object standing on a landblock (a placed object, or a tree or rock
+        /// of the scenery), in world metres: its physics polygons, else its cylinders, else its spheres
+        /// (<see cref="GetSetupCollision"/>). Nothing for an object without any: AC lets shots and characters
+        /// through it. Cylinders stay upright, as AC keeps them. <paramref name="scale"/> is the scenery's size.
         /// </summary>
-        public List<BoundingVolume> GetSetupBoundingVolumesPublic(uint modelId)
+        internal void AddPlacedCollision(uint modelId, Frame placement, float scale, float gx, float gy, List<BoundingVolume> into)
         {
-            return GetSetupBoundingVolumes(modelId);
+            var c = GetSetupCollision(modelId);
+            Vector3 W(Vector3 local)
+            {
+                var w = placement.TransformPoint(local * scale);
+                return new Vector3(w.X + gx, w.Y + gy, w.Z);
+            }
+            switch (c.Kind)
+            {
+                case StaticCollisionKind.Polygons:
+                {
+                    var tris = new Vector3[c.Triangles.Length];
+                    for (int i = 0; i < tris.Length; i++) tris[i] = W(c.Triangles[i]);
+                    into.Add(MeshOf(tris));
+                    break;
+                }
+                case StaticCollisionKind.Cylinders:
+                    foreach (var cyl in c.Cylinders)
+                    {
+                        var low = W(cyl.BottomCenter);
+                        float r = cyl.Radius * scale, h = cyl.Height * scale;
+                        into.Add(new BoundingVolume
+                        {
+                            Type = BoundingVolume.VolumeType.Cylinder,
+                            Center = new Vector3(low.X, low.Y, low.Z + h * 0.5f),
+                            Dimensions = new Vector3(r, r, h),
+                            Min = new Vector3(low.X - r, low.Y - r, low.Z),
+                            Max = new Vector3(low.X + r, low.Y + r, low.Z + h),
+                            IsDoor = false
+                        });
+                    }
+                    break;
+                case StaticCollisionKind.Spheres:
+                    foreach (var sph in c.Spheres)
+                    {
+                        var at = W(sph.Center);
+                        float r = sph.Radius * scale;
+                        into.Add(new BoundingVolume
+                        {
+                            Type = BoundingVolume.VolumeType.Sphere,
+                            Center = at,
+                            Dimensions = new Vector3(r, r, r),
+                            Min = at - new Vector3(r, r, r),
+                            Max = at + new Vector3(r, r, r),
+                            IsDoor = false
+                        });
+                    }
+                    break;
+            }
+        }
+
+        /// <summary>AC drops scenery that pokes out of its landblock: whether this piece, unscaled, stays inside
+        /// (as RynthNav.Baker's Scenery checks it).</summary>
+        internal bool SceneryWithinBlock(uint modelId, Frame frame)
+        {
+            bool Fits(Vector3 local, float r)
+            {
+                var p = frame.TransformPoint(local);
+                return p.X >= r && p.Y >= r && p.X < LandblockData.BlockLength - r && p.Y < LandblockData.BlockLength - r;
+            }
+            var c = GetSetupCollision(modelId);
+            if (c.Kind == StaticCollisionKind.Cylinders)
+            {
+                foreach (var cyl in c.Cylinders)
+                    if (!Fits(cyl.BottomCenter, cyl.Radius)) return false;
+                return true;
+            }
+            if (c.Kind == StaticCollisionKind.Polygons || c.Kind == StaticCollisionKind.Spheres)
+            {
+                if ((modelId & 0xFF000000) == 0x02000000)
+                {
+                    var setup = GetSetupInfo(modelId);
+                    if (setup != null) return Fits(setup.BoundingSphereCenter, setup.BoundingSphereRadius);
+                }
+                else
+                {
+                    var box = MeshOf(c.Triangles);
+                    return Fits(box.Center, box.Dimensions.Length() * 0.5f);
+                }
+            }
+            return Fits(new Vector3(0, 0, 0), 0f);
         }
 
         // ===================================================================
@@ -854,7 +935,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                         if (gfxTris.Count / 3 >= MAX_BUILDING_TRIANGLES) break;
                     }
 
-                    if (gfxTris.Count >= 9)
+                    if (gfxTris.Count >= 3)   // one triangle is a wall too
                     {
                         // Use full-vertex AABB (includes drawing vertices: walls, roof)
                         // Physics polygons may only cover the floor
@@ -939,7 +1020,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
 
             Log($"[BLDG] 0x{modelId:X8}: mesh result: {meshParts} parts OK, {meshFails} failed, {triangles.Count / 3} triangles");
 
-            if (triangles.Count >= 9) // At least 3 triangles
+            if (triangles.Count >= 3)   // one triangle is a wall too
             {
                 // Compute AABB from all triangle vertices
                 float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;

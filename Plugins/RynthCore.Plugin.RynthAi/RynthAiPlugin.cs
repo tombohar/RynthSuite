@@ -289,9 +289,12 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         {
             if (Host.HasServerMessages)
             {
-                var events = new uint[1 + MonsterStats.CombatEvents.GameEvents.Length];
+                var events = new uint[1 + MonsterStats.CombatEvents.GameEvents.Length + FellowshipEvents.Length];
                 events[0] = RynthCore.PluginSdk.Net.GameEventType.TransientString;
                 MonsterStats.CombatEvents.GameEvents.CopyTo(events, 1);
+                // The fellowship: its leader for Follow, the members' vitals for Heal Others (RynthAiPlugin.Fellowship.cs).
+                FellowshipEvents.CopyTo(events, 1 + MonsterStats.CombatEvents.GameEvents.Length);
+                _gameEventsWanted = events;
                 int sm = Host.SetServerMessageInterest(ReadOnlySpan<uint>.Empty, events);
                 _combatEventsStreaming = sm == 1;
                 if (sm != 1) Host.Log($"[RynthAi] Server messages: not streaming ({sm}); locked doors are read from chat only, and the Monster Stats count no melee or missile attacks.");
@@ -400,6 +403,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         try { OnLogoutCommandButtons(); } catch (Exception ex) { RynthLog.Exception(LogCat.Commands, ex, "command buttons logout"); }
         Loot.T11ItemSupport.Reset();
         _boostNavNoticeSaid = false;   // the Boost Nav Priority notice: once per session
+        ForgetFellowshipEvents();      // the next login's fellowship comes from its own events
         // A real logout: the next OnLoginComplete is a fresh login, not a hot reload.
         ClearInGameMarker();
         ForgetMetaResume();   // and its meta starts in Default
@@ -680,6 +684,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _navigationEngine.SetRecoveryPlanner(_navPlanner);
         _navigationEngine.EscapeRoom = _navPlanner.EscapeRoom;   // in a dungeon, a burst turns to where the map has room
         if (_objectCache != null) _navigationEngine.SetWorldObjectCache(_objectCache);
+        _navigationEngine.PlaceOf = PlaceOf;   // RynthAiPlugin.Places.cs
         _navMarkerRenderer = new NavMarkerRenderer(Host, _dashboard.Settings)
         {
             GeometrySource = () => _raycast is { IsInitialized: true } rc ? rc.GeometryLoader : null,
@@ -887,7 +892,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
 
         _questTracker = new QuestTracker(Host);
         WireMetaSchedule();       // before the refresh: the Meta Manager shows (doesn't eat) that reply
-        _questTracker.Refresh(); // auto-populate quest flags on login
+        _questTracker.Refresh(quiet: true); // auto-populate quest flags on login, its reply kept out of chat (R-20261219-233500-58b4)
 
         _metaManager = new MetaManager(_dashboard.Settings, Host, _vitals);
         RoutineChat.MetaFeed = _metaManager.HandleChat;   // the routine lines that are off in chat (RoutineChat.cs)
@@ -1012,6 +1017,20 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// as nav work in its own right: without this, turning Follow on with no route loaded would
     /// leave the arbiter's wantNav false and NavigationEngine.Tick would never do the following.
     /// </summary>
+    internal const uint UpdateMotionOpcode = 0xF74C;
+    private uint[]? _gameEventsWanted;   // what Initialize asked for, kept for asking again
+    private bool _motionsWanted;
+
+    /// <summary>Each tick: the creatures' motions too while following (what the leader clicked), not otherwise: there are many.</summary>
+    private void TickFollowMotions(bool following)
+    {
+        if (following == _motionsWanted || _gameEventsWanted == null) return;
+        _motionsWanted = following;
+        Host.SetServerMessageInterest(following ? new[] { UpdateMotionOpcode } : ReadOnlySpan<uint>.Empty, _gameEventsWanted);
+    }
+
+    internal void NoteMotion(ReadOnlySpan<byte> body) => _navigationEngine?.NoteMotion(body);
+
     internal static bool IsFollowActive(LegacyUiSettings settings)
         => (settings.FollowMode && settings.FollowTargetId != 0)
            || (settings.CurrentRoute != null && settings.CurrentRoute.RouteType == NavRouteType.Follow
@@ -1231,6 +1250,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         ["StaminaToHealthAt"] = (0, 100), ["StaminaToHealthMinStamina"] = (0, 100), ["RestamAt"] = (0, 100), ["RestamTo"] = (0, 100), ["GetManaAt"] = (0, 100),
         ["TopOffHP"] = (0, 100), ["TopOffStam"] = (0, 100), ["TopOffMana"] = (0, 100),
         ["HealOthersAt"] = (0, 100), ["RestamOthersAt"] = (0, 100), ["InfuseOthersAt"] = (0, 100),
+        ["HealOthersRange"] = (1, 200), ["InfuseOthersMinOwnMana"] = (0, 100),
+        ["HealOthersTo"] = (0, 100), ["RestamOthersTo"] = (0, 100), ["InfuseOthersTo"] = (0, 100),
         ["MeleeAttackPower"] = (-1, 100), ["MissileAttackPower"] = (-1, 100),
         ["MeleeAttackHeight"] = (0, 2), ["MissileAttackHeight"] = (0, 2), ["DfDefaultHeight"] = (-1, 2),
         ["VariablePowerMin"] = (0, 100), ["VariablePowerMax"] = (0, 100),
@@ -2041,6 +2062,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                     if (engaged && wantLoot && BoostLootFirst(settings)) engaged = false;
                     bool wantSalvage = _salvageManager != null && _salvageManager.IsBusy;
                     bool followActive = IsFollowActive(settings);
+                    TickFollowMotions(followActive);
                     bool wantNav = NavWantsTick(settings);
                     // Loot starvation: a lootable corpse in range has waited LootStarveMs behind
                     // combat and no monster is within LootStarveCloseYards. A busy spawn always
@@ -2286,7 +2308,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
 
                 // Mana stone tapping — runs after salvage, independent of looting state.
                 Guard(TickStep.ManaStones, () => _manaStoneManager?.OnHeartbeat(PacedBusy));
-                Guard(TickStep.Pets, () => _petManager?.OnHeartbeat(PacedBusy));
+                Guard(TickStep.Pets, () => { int busy = PacedBusy; _petManager?.OnHeartbeat(busy, busy > 0 && BusyOnlyByAnimation); });
                 if (diag) Host.Log("[RynthAi] OnTick: before combatManager");
 
                 // Missile crafting runs before combat — blocks everything while active.
@@ -2463,11 +2485,10 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         {
             pushSettings.FollowTargetId = pushSettings.FollowNamedTargetId;
         }
-        else if (pushSettings.FollowMode && _fellowshipTracker != null)
+        else if (pushSettings.FollowMode)
         {
-            int leader = _fellowshipTracker.LeaderId;
-            pushSettings.FollowTargetId =
-                (leader != 0 && !_fellowshipTracker.IsLeader) ? unchecked((uint)leader) : 0u;
+            uint leader = FellowshipLeaderId();
+            pushSettings.FollowTargetId = leader != 0 && leader != Host.GetPlayerId() ? leader : 0u;
         }
         else
         {
@@ -2680,10 +2701,14 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         try { NearbyChestsChat(text); } catch { }   // the lockpick's and key's answers (Loot Nearby Chests)
         try { _sessionStats?.OnChatWindowText(text); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "session stats chat"); }
         try { NoteMonsterStatsChat(text, chatType); } catch (Exception ex) { RynthLog.Exception(LogCat.Huds, ex, "monster stats chat"); }
-        // The Meta Manager eats the reply to its own /myquests poll (only that).
+        // The Meta Manager eats the reply to its own /myquests poll (only that); the quest tracker eats
+        // the reply to a quiet refresh (login, a meta's refreshquests[], the Mini Remote). It used to
+        // read the lines and drop its answer, so the whole list showed in chat (R-20261219-233500-58b4).
         bool mmEat = false;
         try { mmEat = MetaScheduleChat(text); } catch { }
-        if (mmEat) eat = 1;
+        bool questEat = false;
+        try { questEat = _questTracker?.OnChatLine(text) == true; } catch { }
+        if (mmEat || questEat) eat = 1;
         else _dashboard?.PushChatLine(text, chatType);
         OnChatLocalFeatures(text, chatType, ref eat);
         try { NoteHotspotChat(text, chatType); } catch (Exception ex) { Host.Log($"[RynthAi] Hazard chat check failed: {ex.Message}"); }
@@ -2700,7 +2725,6 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _scrollLearner?.OnChat(text);
         _aetheriaUnboxer?.OnChat(text);
         _metaManager?.HandleChat(text, chatType);
-        _questTracker?.OnChatLine(text);
         TradeShopChat(text, chatType);   // incoming tells to the Trade Shop (RynthAiPlugin.TradeShop.cs)
         BuffBotChat(text, chatType);     // incoming tells to the buff bot (RynthAiPlugin.BuffBot.cs)
         CheckChatForSafetyStops(text);
@@ -4359,7 +4383,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             case "fellowship":   HandleFellowshipCommand(parts); break;
             case "fellowinfo":   HandleFellowshipInfoCommand(); break;
             case "dumpinv":      HandleDumpInventoryCommand(); break;
-            case "combat":       HandleCombatStateCommand(); break;
+            case "combat":       if (parts.Length >= 3) HandleCombatOnOffCommand(parts[2]); else HandleCombatStateCommand(); break;
             case "mstats":       HandleMonsterStatsCommand(parts); break;   // RynthAiPlugin.MonsterStats.cs
             case "gear":         HandleGearCommand(parts); break;           // RynthAiPlugin.ActiveGear.cs
             case "timed":        HandleTimedCommand(parts); break;          // RynthAiPlugin.TimedCommands.cs

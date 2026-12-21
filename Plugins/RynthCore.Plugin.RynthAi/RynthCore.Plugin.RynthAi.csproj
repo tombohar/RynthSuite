@@ -46,6 +46,7 @@
     <Compile Include="..\Shared\RynthAiCombatApi.cs" Link="Shared\RynthAiCombatApi.cs" />
     <!-- RynthNav's navmesh path queries (stuck-recovery detours outdoors). -->
     <Compile Include="..\Shared\RynthNavPathApi.cs" Link="Shared\RynthNavPathApi.cs" />
+    <Compile Include="..\Shared\RynthNavRoutesApi.cs" Link="Shared\RynthNavRoutesApi.cs" />
     <!-- Reading our hits out of the combat log (victim + amount); RynthTracker reads the same lines. -->
     <Compile Include="..\Shared\CombatText.cs" Link="Shared\CombatText.cs" />
     <!-- Where the client's .dat files are (2026-12-14; API v102, rynth-host's is the link client's folder). -->

@@ -14,7 +14,8 @@ namespace RynthCore.RynthAiHostTests.Tests;
 // The character ran in place; navigation took it for terrain (jumps, escape bursts), the hunt left monsters out.
 //   - Stuck animation and no movement: no jump, no escape, no stuck count, no snag, one line saying why.
 //   - The same without the stuck animation: the jump and escapes as before.
-//   - Peace and back once after 5 s stuck with nothing near; not mid-fight, not with a monster near or a hit lately.
+//   - Once stuck, the reading holds until the queue clears, whatever of ours is sent meanwhile; nothing is sent
+//     to clear it (no Peace-and-back flip: R-20261217-232733-5ad9 and R-20261218-011508-8d24 jumped in its gap).
 internal static class AnimStuckNavTests
 {
     private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
@@ -27,9 +28,9 @@ internal static class AnimStuckNavTests
         r.Add("anim stuck nav (R-20261211-215549-ea15): standing still without the stuck animation, the jump and escapes run as before", NavStuckAsBefore);
         r.Add("anim stuck nav (R-20261211-215549-ea15): the hunt records no snag and leaves nothing out while the animation reads stuck", HuntNoSnag);
         r.Add("anim stuck: reads stuck after 3 s busy with nothing of ours in flight, not before, not with a use or cast open", ReadsStuck);
-        r.Add("anim stuck flip (R-20261211-215549-ea15): 5 s stuck with nothing to fight flips Peace then back once; the next flip waits 15 s", FlipOnceThenCooldown);
-        r.Add("anim stuck flip (R-20261211-215549-ea15): no flip with a monster near, a recent hit, a target, or already in Peace", NoFlipInDanger);
-        r.Add("anim stuck flip (R-20261211-215549-ea15): the check after the way back says cleared or still busy; with idle peace the stance stays Peace", FlipChecks);
+        r.Add("anim stuck (R-20261217-232733-5ad9): once stuck, the reading holds with ours in flight and drops only when the queue clears", ReadingHolds);
+        r.Add("anim stuck (R-20261217-232733-5ad9): 15 s stuck with nothing to fight sends no stance change and keeps reading stuck", NoFlipSent);
+        r.Add("anim stuck nav (R-20261217-232733-5ad9): stuck, then a stance change of ours in flight at the watchdog's 5 s: still no jump", NavNoJumpWithOursInFlight);
     }
 
     private static void At(double north, double east, float z = 0f) => FakeHost.SetNavPosition(NS0 + north / 240.0, EW0 + east / 240.0, z);
@@ -110,68 +111,80 @@ internal static class AnimStuckNavTests
         Check.True(!hunt.Note.Contains("left out"), "nothing left out: " + hunt.Note);
     }
 
-    // ── The predicate and the flip ────────────────────────────────────────────────────────────
+    // ── The reading ───────────────────────────────────────────────────────────────────────────
 
     private static void ReadsStuck()
     {
-        Check.False(AnimStuckFlip.ReadsStuck(true, 2_900, false), "2.9 s busy: not yet");
-        Check.True(AnimStuckFlip.ReadsStuck(true, 3_000, false), "3 s busy, nothing of ours: stuck");
-        Check.False(AnimStuckFlip.ReadsStuck(true, 60_000, true), "a use, cast or attack of ours in flight: not stuck");
-        Check.False(AnimStuckFlip.ReadsStuck(false, 60_000, false), "a clear queue: not stuck");
+        Check.False(AnimStuckRead.ReadsStuck(true, 2_900, false), "2.9 s busy: not yet");
+        Check.True(AnimStuckRead.ReadsStuck(true, 3_000, false), "3 s busy, nothing of ours: stuck");
+        Check.False(AnimStuckRead.ReadsStuck(true, 60_000, true), "a use, cast or attack of ours in flight: not stuck");
+        Check.False(AnimStuckRead.ReadsStuck(false, 60_000, false), "a clear queue: not stuck");
     }
 
-    private static AnimStuckFlip.Act S(AnimStuckFlip f, long now, long since, string blocked = "", bool target = false, int mode = CombatMode.Melee, bool back = true, bool busy = true)
-        => f.Step(now, busy, busy ? now - since : 0, AnimStuckFlip.ReadsStuck(busy, now - since, false), target, blocked, mode, back);
-
-    private static void FlipOnceThenCooldown()
+    private static void ReadingHolds()
     {
-        var f = new AnimStuckFlip();
-        long t0 = 100_000;
-        Check.Eq(S(f, t0 + 4_900, t0), AnimStuckFlip.Act.None, "4.9 s: not yet");
-        Check.Eq(S(f, t0 + 5_000, t0), AnimStuckFlip.Act.SendPeace, "5 s stuck, nothing near: Peace");
-        f.PeaceSent(t0 + 5_000);
-        Check.Eq(f.PriorMode, CombatMode.Melee, "the stance it was in is remembered");
-        Check.Eq(S(f, t0 + 5_100, t0, mode: CombatMode.Melee), AnimStuckFlip.Act.None, "waits for Peace to read");
-        Check.Eq(S(f, t0 + 5_300, t0, mode: CombatMode.NonCombat), AnimStuckFlip.Act.SendBack, "Peace read: back to the stance");
-        f.BackSent(t0 + 5_300);
-        Check.Eq(S(f, t0 + 7_400, t0, mode: CombatMode.Melee), AnimStuckFlip.Act.StillBusy, "still busy 2 s on");
-        // Same episode: never again.
-        Check.Eq(S(f, t0 + 30_000, t0), AnimStuckFlip.Act.None, "once per episode");
-        // Inside the cooldown: a fresh episode 6 s old, 10 s after the flip at t0+5 s.
-        var g = new AnimStuckFlip();
-        g.PeaceSent(1_000); g.BackSent(1_300);
-        S(g, 3_400, 0);   // StillBusy -> Idle
-        S(g, 4_000, 0, busy: false);
-        Check.Eq(S(g, 12_000, 6_000), AnimStuckFlip.Act.None, "a flip 11 s ago: waits out the 15 s");
-        Check.Eq(S(g, 16_000, 6_000), AnimStuckFlip.Act.SendPeace, "16 s on: allowed");
-        // A clear ends the episode; the next one flips once its own 5 s and the cooldown are past.
-        S(f, t0 + 31_000, t0, busy: false);
-        Check.Eq(S(f, t0 + 40_000, t0 + 34_000), AnimStuckFlip.Act.SendPeace, "a new episode past the cooldown flips again");
+        Check.False(AnimStuckRead.Next(false, true, 8_000, true), "ours in flight before it read stuck: not stuck (the busy may be ours)");
+        bool s = AnimStuckRead.Next(false, true, 3_000, false);
+        Check.True(s, "3 s with nothing of ours: stuck");
+        s = AnimStuckRead.Next(s, true, 3_500, true);
+        Check.True(s, "a stance change of ours sent while stuck: still stuck");
+        s = AnimStuckRead.Next(s, true, 20_000, true);
+        Check.True(s, "and still while it waits on the server");
+        s = AnimStuckRead.Next(s, false, 0, true);
+        Check.False(s, "the queue reads clear: not stuck");
+        Check.False(AnimStuckRead.Next(s, true, 100, false), "a fresh busy starts over (3 s again)");
     }
 
-    private static void NoFlipInDanger()
+    private static void NoFlipSent()
     {
-        long t0 = 100_000, now = t0 + 8_000;
-        Check.Eq(S(new AnimStuckFlip(), now, t0, blocked: "a monster in range"), AnimStuckFlip.Act.None, "a monster in range");
-        Check.Eq(S(new AnimStuckFlip(), now, t0, blocked: "a monster attacked us 1.0 s ago"), AnimStuckFlip.Act.None, "a recent hit");
-        Check.Eq(S(new AnimStuckFlip(), now, t0, target: true), AnimStuckFlip.Act.None, "mid-fight (a target)");
-        Check.Eq(S(new AnimStuckFlip(), now, t0, mode: CombatMode.NonCombat), AnimStuckFlip.Act.None, "already in Peace");
-        Check.Eq(S(new AnimStuckFlip(), now, t0), AnimStuckFlip.Act.SendPeace, "the same moment with nothing near flips");
+        FakeHost.Reset();
+        FakeHost.ServerGates = true;
+        FakeHost.CombatModeCalls = true;
+        FakeHost.CombatModeValue = CombatMode.Melee;
+        FakeHost.Create();
+        var p = new RynthAiPlugin();
+        typeof(RynthCore.PluginCore.RynthPluginBase).GetMethod("Attach", Any)!.Invoke(p, new object[] { FakeHost.LastApi });
+        long now = 1_000_000;
+        p.AnimClock = () => now;
+        var tick = typeof(RynthAiPlugin).GetMethod("TickAnimStuck", Any)!;
+        FakeHost.CastBusy = 1;
+        bool readStuckAt4s = false;
+        for (int i = 0; i < 150; i++)
+        {
+            now += 100;
+            tick.Invoke(p, null);
+            if (i == 40) readStuckAt4s = p.AnimationReadsStuck;
+        }
+        Check.True(readStuckAt4s, "reads stuck 4 s in");
+        Check.True(p.AnimationReadsStuck, "still reads stuck 15 s in");
+        Check.Eq(FakeHost.CombatModeRequests.Count, 0, "no stance change sent: " + string.Join(",", FakeHost.CombatModeRequests));
+        Check.Eq(FakeHost.Logs.Count(l => l.Contains("Peace, then back")), 0, "no flip line");
+        FakeHost.CastBusy = 0;
+        now += 100;
+        tick.Invoke(p, null);
+        Check.False(p.AnimationReadsStuck, "clear: not stuck");
     }
 
-    private static void FlipChecks()
+    // The 12-17 sequence: the queue wedged after a kill, then a stance change of ours went out and held
+    // the reading off for 2 s right as navigation's 5 s watchdog came round. With the reading held, the
+    // watchdog sees the animation, not terrain.
+    private static void NavNoJumpWithOursInFlight()
     {
-        var f = new AnimStuckFlip();
-        S(f, 10_000, 0);
-        f.PeaceSent(10_000);
-        S(f, 10_400, 0, mode: CombatMode.NonCombat);
-        f.BackSent(10_400);
-        Check.Eq(S(f, 11_000, 0, busy: false), AnimStuckFlip.Act.Cleared, "the queue cleared after the flip");
-
-        // Idle peace wanted: nothing asked back, the check still runs.
-        var g = new AnimStuckFlip();
-        g.PeaceSent(10_000);
-        Check.Eq(S(g, 10_400, 0, mode: CombatMode.NonCombat, back: false), AnimStuckFlip.Act.None, "no way back asked when idle peace keeps Peace");
-        Check.Eq(S(g, 12_500, 0, mode: CombatMode.NonCombat, back: false), AnimStuckFlip.Act.StillBusy, "and the check says still busy");
+        FakeHost.Reset();
+        At(0, 0);
+        bool stuck = false;
+        long busyFor = 0;
+        var e = Engine(false, Walk(false, 30), out _);
+        e.AnimationStuck = () => stuck;
+        for (int i = 0; i < 160; i++)
+        {
+            _now += 100;
+            busyFor += 100;
+            bool oursInFlight = busyFor >= 4_000 && busyFor < 6_500;   // a stance change of ours waiting on the server
+            stuck = AnimStuckRead.Next(stuck, true, busyFor, oursInFlight);
+            e.Tick();
+        }
+        Check.Eq(FakeHost.Logs.Count(l => l.StartsWith("Nav: stuck x", StringComparison.Ordinal)), 0, "no stuck jump: " + string.Join(" || ", FakeHost.Logs.TakeLast(6)));
+        Check.Eq(e.GetStateSnapshot().StuckCount, 0, "the stuck count did not grow");
     }
 }

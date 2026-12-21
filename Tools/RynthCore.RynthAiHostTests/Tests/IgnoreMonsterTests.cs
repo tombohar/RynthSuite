@@ -163,6 +163,12 @@ internal static class IgnoreMonsterTests
         c.HandleCombatTrigger();
         Check.Eq((uint)c.activeTargetId, soldier, "the soldier is locked, not the nearer pet");
 
+        // The hunt's list (Patrol Follows Monsters) as well: it walked after its own pet (2026-12-19).
+        var hunted = new System.Collections.Generic.List<OutdoorHunt.Candidate>();
+        c.HuntCandidates(500, hunted);
+        Check.False(hunted.Exists(h => (uint)h.Id == avatar), "a pet or summon is not hunted");
+        Check.True(hunted.Exists(h => (uint)h.Id == soldier), "the soldier beside it is");
+
         // Alone, and even already engaged, it is never a target.
         var lone = World(null, out var ids2, ("Allegiance Avatar", 3f));
         lone.IsPlayerOrPet = id => (uint)id == ids2[0];

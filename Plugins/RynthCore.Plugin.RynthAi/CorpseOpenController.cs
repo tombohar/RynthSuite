@@ -4613,6 +4613,7 @@ public sealed partial class RynthAiPlugin
         ruleLabel   = string.Empty;
         builtIn     = string.Empty;
 
+        if (!settings.EnableManaTapping) return false;   // off: nothing would drain it (it was picked up all the same)
         if (_manaStoneManager == null) return false;
         if (!Host.HasGetObjectIntProperty) return false;
 

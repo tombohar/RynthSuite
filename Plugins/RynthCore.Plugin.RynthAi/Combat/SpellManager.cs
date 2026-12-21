@@ -62,6 +62,10 @@ public class SpellManager
         { "Rejuvenation", new[] { "Unflinching Persistence", "Unfinching Persistance" } },
         { "Heal", new[] { "Adja's Intervention" } },
         { "Revitalize", new[] { "Robustification" } },
+        // Heal Others (BuffManager.HealOthers.cs): level 7 of the Other vitals.
+        { "Heal Other", new[] { "Adja's Gift" } },
+        { "Revitalize Other", new[] { "Replenish" } },
+        { "Infuse Mana Other", new[] { "Gift of Essence" } },
         { "Stamina to Mana", new[] { "Meditative Trance" } },
         { "Stamina to Health", new[] { "Rushed Recovery" } },
         { "Monster Attunement", new[] { "Topheron's Blessing" } },

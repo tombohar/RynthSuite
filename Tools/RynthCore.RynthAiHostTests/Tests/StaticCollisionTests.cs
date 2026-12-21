@@ -137,7 +137,7 @@ internal static class StaticCollisionTests
         Check.Near(geo.Clearance(7, 5, 0), 1.25, 0.1, $"2 m from the pillar's axis: 1.25 m to its side ({geo.Clearance(7, 5, 0):F2})");
     }
 
-    private static GeometryLoader? Loader()
+    internal static GeometryLoader? Loader()
     {
         string acDir = DunRouteTests.AcDir;
         if (!Directory.Exists(acDir)) { Console.WriteLine("    (no dats on this PC: skipped)"); return null; }

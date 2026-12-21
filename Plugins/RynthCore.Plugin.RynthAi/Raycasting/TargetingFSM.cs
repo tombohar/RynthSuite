@@ -92,7 +92,11 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         // monster, round the whole group. Outdoors the path is now sampled every TerrainStepMeters
         // against the landscape: the ground above it by TerrainClearance anywhere past the first and
         // before the last TerrainEndSkipMeters (the slopes the two stand on) blocks the shot.
-        private const float TerrainStepMeters = 1.5f, TerrainEndSkipMeters = 2.0f, TerrainClearance = 0.25f;
+        // Stricter since 2026-12-20 (R-20261217-190338-94af: war bolts cast through a slight hill at
+        // targets 25-36 m off and 1.6-1.8 m higher, three no-damage casts and a blacklist each): ground
+        // within 0.2 m BELOW the path now blocks (it had to rise 0.25 m above it), sampled every 0.5 m
+        // instead of 1.5 m so a narrow crest isn't stepped over - the rule Tools/RynthCore.LosProof uses.
+        internal const float TerrainStepMeters = 0.5f, TerrainEndSkipMeters = 2.0f, TerrainClearance = -0.2f;
 
         /// <summary>
         /// Outdoors, whether the ground rises above the path from <paramref name="a"/> to <paramref name="b"/>
@@ -104,6 +108,10 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
 
         /// <summary>As above; <paramref name="hit"/> is the ground point that rises above the path.</summary>
         public bool TerrainBetween(Vector3 a, Vector3 b, float sag, out float along, out Vector3 hit)
+            => TerrainBetween(_geoLoader.GetTerrainZWorld, a, b, sag, out along, out hit);
+
+        /// <summary>The same against any ground (<paramref name="groundAt"/>: x, y to z; NaN = unknown).</summary>
+        internal static bool TerrainBetween(Func<float, float, float> groundAt, Vector3 a, Vector3 b, float sag, out float along, out Vector3 hit)
         {
             along = 0f;
             hit = Vector3.Zero;
@@ -114,7 +122,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             {
                 float f = s / flat;
                 float x = a.X + dx * f, y = a.Y + dy * f;
-                float ground = _geoLoader.GetTerrainZWorld(x, y);
+                float ground = groundAt(x, y);
                 if (float.IsNaN(ground)) continue;
                 float pathZ = a.Z + (b.Z - a.Z) * f + (sag > 0 ? 4f * sag * f * (1f - f) : 0f);
                 if (ground > pathZ + TerrainClearance) { along = s; hit = new Vector3(x, y, ground); return true; }

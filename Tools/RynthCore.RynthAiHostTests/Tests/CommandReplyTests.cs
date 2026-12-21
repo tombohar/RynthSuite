@@ -32,6 +32,7 @@ internal static class CommandReplyTests
         r.Add("command replies: a typed command's wrong form answers with a failure line (the failure colour)", TypedWrongFormsFail);
         r.Add("command replies: a meta's command is quiet when it works; its error shows, a repeat not within a minute", MetaQuietOnSuccess);
         r.Add("command replies: /ub opt set AutoVendor.Enabled true answers 'AutoVendor.Enabled = True' (a meta's: log only)", UbOptSetSaysValue);
+        r.Add("command replies: /vt opt set dohelp true|false turns Heal Others on and off", VtDoHelp);
         r.Add("command replies: deferred answers (LootThisCont, Meta Manager) keep who sent the line", DeferredAnswers);
     }
 
@@ -839,6 +840,22 @@ internal static class CommandReplyTests
         lines = r.Typed("/ub opt set NoSuchOption 5");
         Check.True(lines.Count == 1 && lines[0].Text.Contains("NoSuchOption = 5") && lines[0].Text.Contains("kept only for metas"),
             "an unmapped option: its value, and that it is only kept for metas: " + Show(lines));
+    }
+
+    // VTank's "help others" switch is RynthAi's Heal Others switch (2026-12-14).
+    private static void VtDoHelp()
+    {
+        using var r = new Rig();
+        Check.False(r.S.HealOthersOn, "Heal Others starts off");
+        var lines = Rig.Lines(() => r.M.TryHandleVtCommand("/vt opt set dohelp true"));
+        Check.True(r.S.HealOthersOn, "dohelp true: on");
+        Check.Eq(Show(lines), "[1] [RynthAi] dohelp = True", "says the value now");
+        Rig.Lines(() => r.M.TryHandleVtCommand("/vt opt set DoHelp false"));
+        Check.False(r.S.HealOthersOn, "DoHelp false (any case): off");
+        r.Meta("/vt opt set dohelp on");
+        Check.True(r.S.HealOthersOn, "a meta's set: on");
+        lines = Rig.Lines(() => r.M.TryHandleVtCommand("/vt opt get dohelp"));
+        Check.True(lines.Count == 1 && (lines[0].Text.Contains("True", StringComparison.OrdinalIgnoreCase) || lines[0].Text.Contains("1")), "get reads it back: " + Show(lines));
     }
 
     private static void DeferredAnswers()
