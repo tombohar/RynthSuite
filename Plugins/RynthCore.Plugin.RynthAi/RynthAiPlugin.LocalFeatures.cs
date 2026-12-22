@@ -136,6 +136,11 @@ public sealed partial class RynthAiPlugin
         {
             SessionStats = _sessionStats,
             ToggleMonsterStats = MonsterStatsWindowWanted ? ToggleMonsterStatsWindow : null,
+            // The dashboard's Patrol and Hunt, as switches in the Mini Remote (JJ 2026-12-22).
+            StartPatrol = HandleDungeonNavPatrol,
+            PatrolActive = () => _dunPatrolActive && (_dashboard?.Settings?.EnableNavigation ?? false),
+            ToggleHunt = ToggleHunt,
+            HuntActive = () => HuntActive,
         };
         if (_translateUi != null) _huds.Translate = _translateUi;
 

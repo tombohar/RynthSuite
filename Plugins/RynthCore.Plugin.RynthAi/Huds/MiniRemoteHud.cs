@@ -27,7 +27,7 @@
 //            pack item), right-click assigns / clears, and items dragged from the game's
 //            inventory or the RynthCore Inventory window drop straight into a slot. Ctrl+wheel
 //            over the grid (or Options > Slot size) grows / shrinks the boxes.
-//   Toggles  macro and subsystem switches (same as the dashboard buttons; not in the drawer)
+//   Toggles  macro and subsystem switches, Patrol and Hunt (same as the dashboard buttons; not in the drawer)
 //   Rebuff   force rebuff / cancel rebuff
 //   Translate chat translator on/off and the receive <-> send language swap
 //   + the server plugin's Remote sections around them (RynthILT: Bank, Guardian answer; their
@@ -863,6 +863,18 @@ internal sealed class MiniRemoteHud
         Toggle("Loot", settings.EnableLooting, on => dash.SetSubsystemEnabled(3, on));
         Toggle("Meta", settings.EnableMeta, on => dash.SetSubsystemEnabled(4, on));
         Toggle("Pet", settings.SummonPets, on => { settings.SummonPets = on; dash.SaveSettings(); });
+        // The dashboard's Patrol and Hunt. Patrol on builds this dungeon's patrol and starts it; off stops navigation,
+        // as the Nav switch does. Each is lit while it runs.
+        if (_hud.StartPatrol is Action startPatrol)
+        {
+            Toggle("Patrol", _hud.PatrolActive?.Invoke() ?? false, on => { if (on) startPatrol(); else dash.SetSubsystemEnabled(2, false); });
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Patrol this dungeon (the dashboard's Patrol). Off stops navigation.");
+        }
+        if (_hud.ToggleHunt is Action toggleHunt)
+        {
+            Toggle("Hunt", _hud.HuntActive?.Invoke() ?? false, _ => toggleHunt());
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Hunt outdoors around where you stand (the dashboard's Hunt). Off stops the hunt.");
+        }
         ImGui.EndTable();
     }
 

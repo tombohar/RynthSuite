@@ -110,6 +110,18 @@ internal sealed class HudController
     /// <summary>Opens or closes the Monster Stats window (the Session Stats view's "Monster stats" button); null without one.</summary>
     public Action? ToggleMonsterStats { get; init; }
 
+    /// <summary>The dashboard's Patrol (patrol this dungeon), for the Mini Remote's Patrol switch; null without one.</summary>
+    public Action? StartPatrol { get; init; }
+
+    /// <summary>A dungeon patrol is running (its route, with navigation on).</summary>
+    public Func<bool>? PatrolActive { get; init; }
+
+    /// <summary>The dashboard's Hunt (start or stop hunting outdoors), for the Mini Remote's Hunt switch; null without one.</summary>
+    public Action? ToggleHunt { get; init; }
+
+    /// <summary>An outdoor hunt is running.</summary>
+    public Func<bool>? HuntActive { get; init; }
+
     /// <summary>Latest pack view (render thread safe).</summary>
     public HudPackSnapshot Pack => _pack;
 
