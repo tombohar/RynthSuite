@@ -47,6 +47,8 @@ public partial class BuffManager : IDisposable
     // off buffs under RebuffTopOffSecondsRemaining; Force Rebuff recasts everything.
     private bool _isAutoBatchRebuff = false;
     private int _lastLivePlayerEnchantCount = -1;   // previous live registry read; -1 = none yet
+    private DateTime _firstEmptyReadAt = DateTime.MinValue;   // an empty first read, not yet believed
+    private const double LoginEmptyConfirmSec = 20;
     private int _pendingSpellId = 0;
     private Action<string>? _onCastResolved;
 
@@ -1185,6 +1187,7 @@ public partial class BuffManager : IDisposable
         {
             _ramBuffTimers.Clear();
             _itemSpellTimers.Clear();
+            ForgetItemTargets();
             _shieldSpellTimers.Clear();
             _pendingAgeLines.Clear();
             foreach (string line in System.IO.File.ReadAllLines(_buffTimerPath))
@@ -1356,6 +1359,7 @@ public partial class BuffManager : IDisposable
         _upgradeParkedUntil.Clear();
         _ramBuffTimers.Clear();
         _itemSpellTimers.Clear();
+        ForgetItemTargets();
         ResetShieldBuffs();             // the shield's timers, rests and park too
         EndPendingUpgrade(_pendingSpellId, "a new Force Rebuff");
         _pendingSpellId = 0;
@@ -3880,20 +3884,23 @@ public partial class BuffManager : IDisposable
 
     /// <summary>
     /// Called immediately when CheckAndCastSelfBuffs decides to cast an item spell.
-    /// Records the timer optimistically — removed on fizzle.
+    /// Records the timer for a confirmed "You cast X on Y" line (BuffManager.ItemTimers.cs). A later
+    /// cast that fails leaves it: what an earlier cast put on is still on.
     /// </summary>
-    private void RecordItemSpellCast(SpellInfo spellInfo)
+    private void RecordItemSpellCast(SpellInfo spellInfo, string target, bool own)
     {
         int level = GetSpellLevel(spellInfo);
         double duration = GetCustomSpellDuration(level);
         var now = RynthClock.Now;
-        _itemSpellTimers[spellInfo.Family] = new ItemSpellRecord
+        var record = new ItemSpellRecord
         {
             CastAt    = now,
             ExpiresAt = now.AddSeconds(duration),
             SpellName = spellInfo.Name,
             SpellLevel = level,
         };
+        if (!RecordItemTarget(spellInfo, target, record, own, out ItemSpellRecord familyRecord)) return;
+        _itemSpellTimers[spellInfo.Family] = familyRecord;
         // Pair with [BuffDiag] armor-recast logs so we can match record vs lookup.
         _lastArmorRecastReason.Remove(spellInfo.Family); // allow next recast to re-log
         _host.Log($"[BuffDiag] RECORD '{spellInfo.Name}' (id={spellInfo.Id}, fam={spellInfo.Family}, lvl={level}, durSec={duration:F0}, expiresAt={now.AddSeconds(duration):HH:mm:ss})");
@@ -4464,12 +4471,20 @@ public partial class BuffManager : IDisposable
         // left them "active" for up to an hour and the bot fought unbuffed (reported as
         // "buffing skips missile weapons"). The player's registry dropping to zero (a death,
         // or logging in after one) is the signal: forget them so they get recast.
+        // The first read of a session can come before the registry is filled: an empty one there only
+        // counts when it is still empty LoginEmptyConfirmSec later.
+        if (count == 0 && _lastLivePlayerEnchantCount < 0)
+        {
+            if (_firstEmptyReadAt == DateTime.MinValue) _firstEmptyReadAt = RynthClock.Now;
+            if ((RynthClock.Now - _firstEmptyReadAt).TotalSeconds < LoginEmptyConfirmSec) return 0;
+        }
         if (count == 0 && _lastLivePlayerEnchantCount != 0 && (_itemSpellTimers.Count > 0 || _shieldSpellTimers.Count > 0))
         {
             _host.Log($"[BuffDiag] player enchantments dropped to 0 (was {_lastLivePlayerEnchantCount}) - clearing {_itemSpellTimers.Count} item-spell timer(s)" +
                       $"{(_shieldSpellTimers.Count > 0 ? $" and {_shieldSpellTimers.Count} on the shield" : "")} so weapon/armor buffs recast");
             _itemSpellTimers.Clear();
             _shieldSpellTimers.Clear();
+            ForgetItemTargets();
         }
         _lastLivePlayerEnchantCount = count;
 
@@ -5206,6 +5221,15 @@ public partial class BuffManager : IDisposable
             SaveBuffTimers();
     }
 
+    /// <summary>The timer a "You cast X [on Y][, ...]" line records.</summary>
+    private void RecordCastLine(SpellInfo spell, string afterCast, bool own)
+    {
+        if (!IsItemEnchantment(spell.Name)) { RecordSpellTimer(spell); return; }
+        string target = CastTarget(afterCast);
+        if (afterCast.Contains("surpassed by", StringComparison.OrdinalIgnoreCase)) NoteItemSurpassed(spell, target, own);
+        else RecordItemSpellCast(spell, target, own);
+    }
+
     /// <summary>
     /// Call from RynthAiPlugin.OnChatWindowText when chat arrives.
     /// Handles fizzle/fail → resets pending cast state.
@@ -5313,11 +5337,6 @@ public partial class BuffManager : IDisposable
             else if (_pendingSpellId != 0)
             {
                 var pendingSpell = SpellTableStub.GetById(_pendingSpellId);
-                if (pendingSpell != null && IsItemEnchantment(pendingSpell.Name) && !PendingIsShield)   // the shield's refusal leaves the armor's timer
-                {
-                    _itemSpellTimers.Remove(pendingSpell.Family);
-                    SaveBuffTimers();
-                }
                 _host.Log($"[BuffChat] PARKED pending={_pendingSpellId}{(PendingIsShield ? " (on the shield)" : "")} — AC too busy (cast gesture in progress); throttle kept, backing off before re-issue.");
                 if (_pendingSpellId != _pendingVitalSpellId)
                     _chain.TooBusyLine(_pendingSpellId, s => _host.Log(s));
@@ -5399,11 +5418,6 @@ public partial class BuffManager : IDisposable
                     // next lower level of this buff goes next; with none left the buff is left out.
                     // Parking the whole family here skipped the buff for the cooldown, then tried
                     // the same top level again, although a lower level was castable.
-                    if (IsItemEnchantment(pendingSpell.Name))
-                    {
-                        _itemSpellTimers.Remove(pendingSpell.Family);
-                        SaveBuffTimers();
-                    }
                     _host.WriteToChat($"[RynthAi] No components for {pendingSpell.Name}: buffing with a lower level for {SpellManager.NoComponentsSec / 60:0} min.", 2);
                 }
                 else if (pendingSpell != null && PendingIsShield)
@@ -5415,11 +5429,6 @@ public partial class BuffManager : IDisposable
                 }
                 else if (pendingSpell != null)
                 {
-                    if (IsItemEnchantment(pendingSpell.Name))
-                    {
-                        _itemSpellTimers.Remove(pendingSpell.Family);
-                        SaveBuffTimers();
-                    }
                     _buffFailCooldownUntil[pendingSpell.Family] =
                         RynthClock.Now.AddSeconds(BuffFailCooldownSec);
                     // AC's refusal doesn't name the spell and vital casts print no
@@ -5464,11 +5473,6 @@ public partial class BuffManager : IDisposable
                 ShieldCastRefused(pendingSpell, "not enough mana", restSec);   // rests on the shield; the armor's timer stays
             else if (pendingSpell != null)
             {
-                if (IsItemEnchantment(pendingSpell.Name))
-                {
-                    _itemSpellTimers.Remove(pendingSpell.Family);
-                    SaveBuffTimers();
-                }
                 // A vital rests only LowManaHealRestSec. A heal (2026-10-05): long enough for the
                 // mana step after it to cast Stamina to Mana or drink, not 15 s with no Heal Self
                 // after the mana was back. Stamina to Mana and Revitalize (2026-10-11): 15 s parked
@@ -5496,11 +5500,6 @@ public partial class BuffManager : IDisposable
             if (_pendingSpellId != 0)
             {
                 var pendingSpell = SpellTableStub.GetById(_pendingSpellId);
-                if (pendingSpell != null && IsItemEnchantment(pendingSpell.Name) && !PendingIsShield)   // a fizzle at the shield leaves the armor's timer
-                {
-                    _itemSpellTimers.Remove(pendingSpell.Family);
-                    SaveBuffTimers();
-                }
                 _host.Log($"[BuffChat] CLEARED pending={_pendingSpellId}{(PendingIsShield ? " (on the shield)" : "")} via soft-fail in '{text}'");
             }
             _lastCastAttempt = DateTime.MinValue;
@@ -5612,8 +5611,7 @@ public partial class BuffManager : IDisposable
             _buffFailCooldownUntil.Remove(spellInfo.Family);
             _silentNoShowCounts.Remove(spellInfo.Family);
             NoteCastAccepted();
-            if (IsItemEnchantment(spellInfo.Name)) RecordItemSpellCast(spellInfo);
-            else RecordSpellTimer(spellInfo);
+            RecordCastLine(spellInfo, afterCast, own: false);
             _host.Log($"[BuffChat] result for '{spellInfo.Name}' is not pending={_pendingSpellId} ('{pendingInfo.Name}') — recorded, pending kept.");
             return;
         }
@@ -5627,8 +5625,7 @@ public partial class BuffManager : IDisposable
             && (GetSpellLevel(spellInfo) < GetSpellLevel(pendingInfo)
                 || (tracked != null && tracked.SpellId != _pendingSpellId)))
         {
-            if (IsItemEnchantment(spellInfo.Name)) RecordItemSpellCast(spellInfo);
-            else RecordSpellTimer(spellInfo);
+            RecordCastLine(spellInfo, afterCast, own: false);
             _host.Log($"[BuffChat] result for '{spellInfo.Name}' is a lower level than pending={_pendingSpellId} ('{pendingInfo.Name}') - a late line, recorded; pending kept.");
             return;
         }
@@ -5645,10 +5642,8 @@ public partial class BuffManager : IDisposable
             // Chat-authoritative record: only NOW (AC confirmed "you cast X").
             // Item/armor enchants live in _itemSpellTimers (what IsBuffActive
             // checks for them); player buffs in _ramBuffTimers.
-            if (IsItemEnchantment(spellInfo.Name))
-                RecordItemSpellCast(spellInfo);
-            else
-                RecordSpellTimer(spellInfo);
+            RecordCastLine(spellInfo, afterCast,
+                own: pendingInfo != null && !PendingIsShield && pendingInfo.Family == spellInfo.Family);
         }
 
         if (_pendingSpellId != 0)

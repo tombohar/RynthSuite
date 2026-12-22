@@ -37,7 +37,7 @@ namespace RynthCore.Plugin.RynthDefective.Appraisal;
 
 /// <summary>What the window draws (built on the plugin tick).</summary>
 internal sealed record AppraisalView(bool Ready, AppraisalDoc? Doc, string Source, bool Pinned, bool Gone,
-    AppraisalTrigger Trigger = AppraisalTrigger.MiddleClick)
+    AppraisalTrigger Trigger = AppraisalTrigger.MiddleClick, ItemCard? Card = null, int Folded = 0)
 {
     /// <summary>The middle-click appraises (the trigger setting); otherwise only the Appraise key.</summary>
     public bool Middle => Trigger == AppraisalTrigger.MiddleClick;
@@ -45,13 +45,13 @@ internal sealed record AppraisalView(bool Ready, AppraisalDoc? Doc, string Sourc
     public static readonly AppraisalView NotReady = new(false, null, string.Empty, false, false);
 }
 
-internal sealed class AppraisalWindow
+internal sealed partial class AppraisalWindow
 {
     public const string Title = "Appraisal";
 
     private readonly RynthCoreHost _host;
     private float _k = 1f, _r = 1f;
-    private bool _rawOpen, _popped;
+    private bool _rawOpen, _popped, _bodyScrolls;
     private float _bodyContentH;
 
     /// <summary>The menu's and chips' actions (the plugin runs them on its tick).</summary>
@@ -95,6 +95,9 @@ internal sealed class AppraisalWindow
         _good = Color(RynthUiColor.Green);
         _bad = Color(RynthUiColor.Red);
         _gold = Color(RynthUiColor.Highlight);
+        ItemCard? card = v.Ready && v.Doc != null ? v.Card : null;
+        _folded = v.Folded;
+        if (card != null) { _bg = CardBg; _line = CardBorder; _text = CardText; _dim = CardMuted; }
 
         Vector2 origin = ImGui.GetCursorScreenPos();
         origin = new Vector2(MathF.Round(origin.X), MathF.Round(origin.Y));
@@ -113,11 +116,23 @@ internal sealed class AppraisalWindow
         float topH = headH + barsH + attrH;
         float footH = Fs(sf) + Px(6);
 
+        // The body's room (2026-11-29, Tom: "Should be able to scroll in the window"). Popped out, the OS
+        // window is the player's to size (the engine fits only a docked window to its content): the body
+        // takes what is left of it and scrolls the rest. Docked, it is at most MaxBodyH and never runs
+        // past the bottom of the screen; past that it scrolls too.
         float bodyWant = doc == null ? 0 : _bodyContentH;
-        float bodyH = MathF.Min(bodyWant, Px(MaxBodyH));
+        float fixedH = topH + footH + Px(2);
+        float availH = MathF.Floor(ImGui.GetContentRegionAvail().Y);
+        float room = popped
+            ? Math.Max(Px(40), availH - fixedH)
+            : Math.Min(Px(MaxBodyH), Math.Max(Px(80), ImGui.GetIO().DisplaySize.Y - Px(8) - origin.Y - fixedH));
+        float bodyH = MathF.Min(bodyWant, room);
+        _bodyScrolls = bodyWant > bodyH + 0.5f;
         float total = topH + (bodyH > 0 ? bodyH + Px(2) : 0) + footH;
+        // Popped out, the frame fills the OS window, however tall the player made it.
+        float frameH = popped ? Math.Max(total, availH) : total;
 
-        Vector2 max = origin + new Vector2(width, total);
+        Vector2 max = origin + new Vector2(width, frameH);
         dl.AddRectFilled(origin, max, A(_bg, 0.95f), Px(Radius));
         dl.AddRect(origin, max, _line, Px(Radius));
 
@@ -170,10 +185,11 @@ internal sealed class AppraisalWindow
             return total;
         }
 
-        Clip(dl, nf, Fs(nf), new Vector2(tx, ip.Y), v.Gone ? _faint : _text, doc.Name, textRight - tx);
+        Clip(dl, nf, Fs(nf), new Vector2(tx, ip.Y), v.Gone ? _faint : card != null ? CardGold : _text, doc.Name, textRight - tx);
         float y2 = ip.Y + Fs(nf) + Px(2);
-        if (doc.Kind.Length > 0) Clip(dl, kf, Fs(kf), new Vector2(tx, y2), _accent, doc.Kind, right - tx);
-        string facts = Facts(doc);
+        string kindLine = card != null ? card.Kind : doc.Kind;
+        if (kindLine.Length > 0) Clip(dl, kf, Fs(kf), new Vector2(tx, y2), card != null ? CardMuted : _accent, kindLine, right - tx);
+        string facts = card != null ? "" : Facts(doc);
         if (facts.Length > 0) Clip(dl, sf, Fs(sf), new Vector2(tx, ip.Y + icon - Fs(sf)), _dim, facts, right - tx);
 
         // ── The bars ──
@@ -218,12 +234,16 @@ internal sealed class AppraisalWindow
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.ScrollbarBg, 0u);
         bool child = ImGui.BeginChild("##appr_body", new Vector2(width - Px(2), Math.Max(Px(1), bodyH)), ImGuiChildFlags.None,
-            ImGuiWindowFlags.NoBackground | (bodyWant > Px(MaxBodyH) ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse));
+            ImGuiWindowFlags.NoBackground | (_bodyScrolls ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse));
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();
         if (child)
         {
-            try { _bodyContentH = Body(doc, width - Px(2) - (bodyWant > Px(MaxBodyH) ? ImGui.GetStyle().ScrollbarSize : 0)); }
+            try
+            {
+                float bw = width - Px(2) - (_bodyScrolls ? ImGui.GetStyle().ScrollbarSize : 0);
+                _bodyContentH = card != null ? CardBody(card, bw) : Body(doc, bw);
+            }
             finally { ImGui.EndChild(); }
         }
         else ImGui.EndChild();
@@ -231,7 +251,22 @@ internal sealed class AppraisalWindow
 
         // ── The footer: how it was picked, and whether it is appraised ──
         string foot = v.Source + (v.Gone ? " · no longer in view" : doc.Identified ? "" : " · not appraised yet");
-        Clip(dl, sf, Fs(sf), new Vector2(origin.X + pad, origin.Y + total - footH + Px(2)), _faint, foot, width - 2 * pad);
+        if (card != null)
+        {
+            // The credit stays in view (gvbz's ACUI look): at the right of the footer.
+            float cw = sf.CalcTextSizeA(Fs(sf), float.MaxValue, 0f, LookCredit).X;
+            float fy = origin.Y + frameH - footH + Px(2);
+            if (cw + Px(40) < width - 2 * pad)
+            {
+                dl.AddText(sf, Fs(sf), new Vector2(MathF.Round(origin.X + width - pad - cw), MathF.Round(fy)), _faint, LookCredit);
+                Clip(dl, sf, Fs(sf), new Vector2(origin.X + pad, fy), _faint, foot, width - 2 * pad - cw - Px(8));
+            }
+            else Clip(dl, sf, Fs(sf), new Vector2(origin.X + pad, fy), _faint, foot, width - 2 * pad);
+            ImGui.SetCursorScreenPos(new Vector2(origin.X + width - pad - cw, fy));
+            ImGui.InvisibleButton("##appr_credit", new Vector2(cw, Fs(sf) + Px(2)));
+            SafeImGui.SetItemTooltip(LookCreditLong);
+        }
+        else Clip(dl, sf, Fs(sf), new Vector2(origin.X + pad, origin.Y + frameH - footH + Px(2)), _faint, foot, width - 2 * pad);
 
         ImGui.SetCursorScreenPos(origin);
         ImGui.Dummy(new Vector2(width, total));
@@ -351,6 +386,13 @@ internal sealed class AppraisalWindow
             SafeImGui.SetItemTooltip("Make it the game's selection (as a click on it does).");
             if (ImGui.MenuItem(v.Middle ? "Pinned (only a middle-click or your key changes it)" : "Pinned (only your Appraise key changes it)", null, v.Pinned)) TogglePin?.Invoke();
             if (ImGui.MenuItem("Show every property", null, _rawOpen, doc != null)) _rawOpen = !_rawOpen;
+            if (v.Card != null)
+            {
+                if (ImGui.MenuItem("Fold all sections", null, false, true)) { _folded = 31; SetFolded?.Invoke(_folded); }
+                if (ImGui.MenuItem("Open all sections", null, false, true)) { _folded = 0; SetFolded?.Invoke(_folded); }
+                SafeImGui.TextDisabled(LookCredit);
+                SafeImGui.SetItemTooltip(LookCreditLong);
+            }
             if (ImGui.MenuItem(_popped ? "Dock back into the game window" : "Pop out of the game window"))
                 _host.SetPanelPopOut(Title, RynthPanelPopOut.Toggle);
             SafeImGui.SetItemTooltip(_popped ? "Back inside the game window, where it was." : "Its own window, which you can put on another screen (/rdef appraisal popout).");

@@ -1534,6 +1534,8 @@ internal sealed partial class LegacyDashboardRenderer
                 NavResumeNearest           = s.NavResumeNearest,
                 TrackBreadcrumbs           = s.NavOverlay.TrackBreadcrumbs,
                 ShowRouteOverlay           = s.NavOverlay.ShowRouteMarkers,
+                ShowNavHud                 = s.NavOverlay.ShowHud,
+                NavRecoveryEnabled         = s.NavRecoveryEnabled,
                 OpenDoors                  = s.OpenDoors,
                 OpenDoorRange              = s.OpenDoorRange,
                 OpenDoorsOnPathOnly        = s.OpenDoorsOnPathOnly,
@@ -1576,6 +1578,7 @@ internal sealed partial class LegacyDashboardRenderer
                 SkipUnusableBuffs          = s.SkipUnusableBuffs,
                 RecastDispelledInFight     = s.RecastDispelledInFight,
                 UseFellowshipBuffs         = s.UseFellowshipBuffs,
+                FastBuffChain              = s.FastBuffChain,
                 DisabledBuffs              = new List<string>(s.DisabledBuffs),
                 BlockedBuffItems           = new List<string>(s.BlockedBuffItems),
                 CustomBuffItems            = s.CustomBuffItems.ConvertAll(c => c.Copy()),
@@ -1868,6 +1871,8 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.NavResumeNearest is bool resumeNearest) s.NavResumeNearest = resumeNearest;   // absent = unchanged
             if (p.TrackBreadcrumbs is bool crumbs) s.NavOverlay.TrackBreadcrumbs = crumbs;        // absent = unchanged
             if (p.ShowRouteOverlay is bool routeOverlay) s.NavOverlay.ShowRouteMarkers = routeOverlay;
+            if (p.ShowNavHud is bool navHud) s.NavOverlay.ShowHud = navHud;                        // absent = unchanged
+            if (p.NavRecoveryEnabled is bool navRecovery) s.NavRecoveryEnabled = navRecovery;      // absent = unchanged
             s.OpenDoors                  = p.OpenDoors;
             s.OpenDoorRange              = p.OpenDoorRange;
             if (p.OpenDoorsOnPathOnly is bool doorsOnPath) s.OpenDoorsOnPathOnly = doorsOnPath;   // absent = unchanged
@@ -1916,6 +1921,7 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.SkipUnusableBuffs is bool skipUnusable) s.SkipUnusableBuffs = skipUnusable;   // absent = unchanged
             if (p.RecastDispelledInFight is bool recastDispelled) s.RecastDispelledInFight = recastDispelled;   // absent = unchanged
             if (p.UseFellowshipBuffs is bool fellowBuffs) s.UseFellowshipBuffs = fellowBuffs;   // absent = unchanged
+            if (p.FastBuffChain is bool fastChain) s.FastBuffChain = fastChain;   // absent = unchanged
             if (p.DisabledBuffs is { } disabledBuffs) s.DisabledBuffs = new List<string>(disabledBuffs);  // absent = unchanged
             if (p.BlockedBuffItems is { } blockedItems) s.BlockedBuffItems = new List<string>(blockedItems);   // absent = unchanged
             if (p.CustomBuffItems is { } customItems) s.CustomBuffItems = customItems.FindAll(c => c != null);   // absent = unchanged

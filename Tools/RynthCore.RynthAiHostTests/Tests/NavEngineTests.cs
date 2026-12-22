@@ -104,6 +104,8 @@ internal static class NavEngineTests
         r.Add("nav engine: a chat point that loads another route hands over to it", ChatLoadsRoute);   // was a known failure; fixed by a8e5de0
         r.Add("nav engine: a recall that never fires, next waypoint far: stops instead of walking off", RecallTimeoutFar);   // was a known failure; fixed by 5cfbcea
         r.Add("nav engine: a portal/NPC use the engine did not send is not logged as sent and is asked again", PortalNpcUseNotSent);
+        r.Add("nav engine (12-21): a portal use that gets nothing: steps back up the route and uses it again, twice at most", PortalUnansweredRetried);
+        r.Add("nav engine (12-21): a use of something that isn't a portal is never retried", PortalRetryNotForNpc);
         r.Add("nav engine: an NPC point (VTank type 7) uses its NPC on arrival, once, waits for the answer, then goes on", NpcPointUsesTheNpc);
         r.Add("nav engine: an NPC point waits while the client is busy with the use, 20 s at most", NpcPointWaitsWhileBusy);
         r.Add("nav engine: an NPC point whose NPC can't be found says so once and goes on after 15 s", NpcPointNotFound);
@@ -462,6 +464,56 @@ internal static class NavEngineTests
         FakeHost.UseObjectAccepts = true;
         Check.True((bool)fire.Invoke(nav.E, new object[] { point, "portal" })!, "once the engine sends it the portal counts as fired");
         Check.Eq(LogCount("UseObject portal 'Gateway' (dist="), 1, "and the 'used' line is logged");
+    }
+
+    private static Nav PortalRig(bool isPortal)
+    {
+        FakeHost.Reset(); At(16, 0); Face(20, 0);
+        FakeHost.WeaponCalls = true;   // UseObject
+        var me = FakeHost.PlayerPose;
+        FakeHost.Names[NpcMe] = "Tester";
+        FakeHost.Positions[NpcMe] = me;
+        var cache = FakeHost.MakeCache(FakeHost.Create(NpcMe), NpcMe, new List<uint>());
+        uint cell = FakeHost.NavCell(NS0 + 20 / 240.0, EW0, out float x, out float y);
+        FakeHost.Names[FlPortal] = "Portal to Holtburg";
+        FakeHost.ItemTypes[FlPortal] = isPortal ? 0x10000u : 0x10u;
+        FakeHost.Positions[FlPortal] = (cell, x, y, 0f);
+        cache.OnCreateObject(FlPortal);
+        for (int i = 0; i < 5; i++) cache.Tick();
+        var portal = Pt(16, 0, T.PortalNPC); portal.TargetName = "Portal to Holtburg";
+        var nav = new Nav(Route(RT.Once, Pt(0, 0), Pt(8, 0), Pt(16, 0), portal), idx: 3);
+        nav.E.SetWorldObjectCache(cache);
+        nav.E.SetPlayerId(NpcMe);
+        return nav;
+    }
+
+    private static int PortalUses() => FakeHost.Uses.Count(u => u == FlPortal);
+
+    private static void PortalUnansweredRetried()
+    {
+        var nav = PortalRig(isPortal: true);
+        nav.Run(5);
+        Check.Eq(PortalUses(), 1, "used once, waiting for it");
+        Check.False(FakeHost.AutoRun, "standing while it waits");
+        nav.Run(6);
+        Check.Eq(LogCount("use it again (retry 1/2)"), 1, "8 s with nothing: a retry");
+        Check.True(FakeHost.AutoRun && FakeHost.HeadingDeg > 160 && FakeHost.HeadingDeg < 200, $"walks back south to [1] ({FakeHost.HeadingDeg:F0})");
+        At(8.5, 0); nav.Run(3);
+        Check.False(FakeHost.AutoRun, "there: stops");
+        Check.Eq(PortalUses(), 2, "and uses the portal again");
+        nav.Run(12);
+        At(8.5, 0); nav.Run(3);
+        Check.Eq(LogCount("use it again (retry 2/2)"), 1, "a second retry");
+        nav.Run(12);
+        Check.Eq(PortalUses(), 3, "no more than two retries");
+    }
+
+    private static void PortalRetryNotForNpc()
+    {
+        var nav = PortalRig(isPortal: false);
+        nav.Run(30);
+        Check.Eq(PortalUses(), 1, "used once");
+        Check.Eq(LogCount("use it again"), 0, "no retry");
     }
 
     // ── NPC points (VTank type 7, #rynth-meta-and-expression-issues 11-23: "NPC 'talk' nav nodes do nothing") ──

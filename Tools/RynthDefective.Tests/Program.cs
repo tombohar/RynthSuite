@@ -130,6 +130,11 @@ namespace RynthDefective.Tests
                 Run("day/night: the same as RynthAi's meta expressions, a countdown with no jumps", ClockMatchesRynthAi);
                 Run("day/night: the countdown text (23m, 4m 10s, 45s)", ClockCountdownText);
                 Run("day/night: /rdef daynight is parsed and hands over to RynthAi", ClockWindowAndCommand);
+                Run("item card: the six retail rating words and their edges (acclient.exe 0x005B6540)", CardRatingWords);
+                Run("item card: armor protection numbers, words, order, ratings, tags", CardArmor);
+                Run("item card: a weapon's numbers, and nothing the classic window says is lost", CardShowsAllTheClassicWindowDoes);
+                Run("item card: none for an unappraised item, a creature or a player", CardNotForCreatures);
+                Run("item card: the fold bits", CardFoldBits);
                 Run("appraisal: a weapon's lines (skill, damage, speed, bonuses, slayer, wield, workmanship, set, ratings)", AppraiseWeapon);
                 Run("appraisal: armor's protections and coverage, mana, spellcraft, the flags", AppraiseArmorAndMana);
                 Run("appraisal: a caster's bonuses", AppraiseCaster);

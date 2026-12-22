@@ -15,7 +15,7 @@ internal static class MonsterSpeciesTests
 
     public static void Register(Runner r)
     {
-        r.Add("monster rules: species==Drudge matches by the creature type's name", SpeciesByName);
+        r.Add("monster rules: species==Drudge (or a single =) matches by the creature type's name", SpeciesByName);
         r.Add("pet essence: the 'Essense' spelling is an essence, and its pet is matched to it", EssenseSpelling);
     }
 
@@ -39,6 +39,10 @@ internal static class MonsterSpeciesTests
         Check.False(e.Evaluate("species==Drudge", wasp, "Default"), "a wasp is no drudge");
         Check.True(e.Evaluate("species==\"Phyntos Wasp\"", wasp, "Default"), "a two-word type in quotes");
         Check.True(e.Evaluate("species!=Drudge", wasp, "Default"), "!=");
+        Check.True(e.Evaluate("species=drudge", drudge, "Default"), "a single = is == (R-20261221-173558-a041)");
+        Check.False(e.Evaluate("species=drudge", wasp, "Default"), "a single = isn't true for every known species");
+        Check.True(e.Evaluate("species = Drudge", drudge, "Default"), "a single = with spaces");
+        Check.False(e.Evaluate("species>=Drudge && species<=Drudge", wasp, "Default"), ">= and <= still read as before");
         Check.False(e.Evaluate("species==Drudge", unknown, "Default"), "type not known yet: no match");
 
         var noLookup = new MonsterMatchEvaluator(cache, Player);

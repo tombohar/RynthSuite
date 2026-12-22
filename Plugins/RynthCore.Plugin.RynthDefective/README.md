@@ -163,6 +163,20 @@ own window, for another screen, and docks it back. Something
 that leaves view keeps its last appraisal ("no longer in view"). Needs engine API 100 (the player's picks); the
 window isn't there on an older engine.
 
+
+### The item card (2026-12-21)
+
+An appraised item (armor, a weapon, a caster, jewelry) shows as a card in the look of gvbz's **ACUI** (MIT,
+https://github.com/gvbz/ACUI; the credit is in the window's footer and menu, and in `THIRD-PARTY-NOTICES.md`): the
+gold name, what it is, Armor Level, a Protection block (Slashing, Piercing, Bludgeoning, Cold, Fire, Acid, Electric,
+Nether, each with retail's rating word and Armor Level times the multiplier), Ratings, tags, Spells with a mana bar,
+Requires, then Value and Burden. The words are retail's, read from the client: Poor, Below Average, Average,
+Above Average, Excellent, Unparalleled (multiplier cut-offs 0.4, 0.8, 1.2, 1.6, 2.0).
+Click a section's title to fold it; the choice is remembered for every item (the menu has Fold all / Open all). The
+square in the title pops the window out into its own window, as before. `/rdef appraisal look classic` brings the old
+list back, `/rdef appraisal look acui` the card. A creature, a player or an item not appraised yet still shows the
+classic list.
+
 ## Busy, combat and RynthAi
 
 * One item action at a time: a request waits while the client is busy, a gesture animates, RynthAi waits on

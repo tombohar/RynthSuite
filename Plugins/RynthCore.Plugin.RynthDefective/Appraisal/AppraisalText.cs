@@ -280,6 +280,25 @@ internal static class AppraisalText
             doc.Sections.Add(Note("Not appraised yet: asked the server. Only what the client saw is shown."));
     }
 
+    /// <summary>A melee or missile weapon's numbers as label and value (the item card); Combat below words the same ones as lines.</summary>
+    internal static void WeaponFigures(AppraisalInput o, Action<string, string> add)
+    {
+        uint t = unchecked((uint)I(o, IItemType, (int)o.ItemType));
+        bool melee = (t & TypeMelee) != 0, missile = (t & TypeMissile) != 0;
+        if (!melee && !missile) return;
+        string dtype = DamageTypes(I(o, IDamageType, 0));
+        string of = dtype.Length > 0 ? " (" + dtype + ")" : "";
+        if (melee && Has(o, IDamage))
+        {
+            double max = I(o, IDamage, 0);
+            add("Damage" + of, $"{Num(max * (1 - F(o, FDamageVariance, 0)))} - {Num(max)}");
+        }
+        if (missile && HasF(o, FDamageMod)) add("Damage Modifier", Pct(F(o, FDamageMod, 1) - 1));
+        if (missile && I(o, IElementalBonus, 0) is > 0 and var eb) add("Elemental Damage" + of, "+" + eb.ToString(Inv));
+        if (Has(o, IWeaponTime)) add("Speed", $"{SpeedName(I(o, IWeaponTime, 0))} ({I(o, IWeaponTime, 0).ToString(Inv)})");
+        if (HasF(o, FWeaponOffense) && Math.Abs(F(o, FWeaponOffense, 1) - 1) > 1e-6) add("Attack Skill", Pct(F(o, FWeaponOffense, 1) - 1));
+    }
+
     private static void Combat(AppraisalInput o, uint t, AppraisalDoc doc)
     {
         bool melee = (t & TypeMelee) != 0, missile = (t & TypeMissile) != 0, caster = (t & TypeCaster) != 0;
@@ -576,15 +595,8 @@ internal static class AppraisalText
         _ => "Very Slow",
     };
 
-    internal static string ProtectionName(double mod) => mod switch
-    {
-        < 0.4 => "Poor",
-        < 0.8 => "Below Average",
-        < 1.2 => "Average",
-        < 1.6 => "Above Average",
-        < 2.0 => "Excellent",
-        _ => "Superb",
-    };
+    /// <summary>Retail's word for a resistance multiplier (acclient.exe 0x005B6540); see ItemCard.cs.</summary>
+    internal static string ProtectionName(double mod) => ItemCardBuilder.RatingWord(mod);
 
     internal static string WorkmanshipName(int w) => w switch
     {

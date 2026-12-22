@@ -177,6 +177,10 @@ public sealed partial class RynthNavPlugin
         AppendCustomJson(sb);
         // Walks keep to the trip's path (RynthNavPlugin.Follow.cs).
         sb.Append(",\"follow\":{\"on\":").Append(_followTrip ? 1 : 0).Append('}');
+        // The panel's switches for /rnav aphus (RynthNavPlugin.Settings.cs) and /rnav vendors on|off
+        // (RynthNavPlugin.CustomVendors.cs).
+        sb.Append(",\"aphus\":{\"on\":").Append(_preferAphus ? 1 : 0).Append('}');
+        sb.Append(",\"vendorLearn\":{\"on\":").Append(_learnVendors ? 1 : 0).Append('}');
         string pathJson = PathJson();                       // the walking path, for the engine's World Map
         if (pathJson.Length > 0) sb.Append(",\"path\":").Append(pathJson);
         sb.Append(",\"save\":{\"can\":").Append(trip != null ? 1 : 0).Append(",\"for\":\"").Append(Esc(trip?.Goal ?? ""))

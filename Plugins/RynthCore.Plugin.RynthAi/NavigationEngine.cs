@@ -2479,11 +2479,19 @@ internal sealed partial class NavigationEngine
                     // _lastRecallCastAt and we'd burn the full 60s timeout then
                     // skip the portal — exactly the failure seen at
                     // 12:02:10/18:55:33 in the 2026-05-24 log.
-                    if (!_portalNpcFired &&
+                    if (_portalBackOffUntil != 0)
+                        DrivePortalBackOff(pt);
+                    else if (_portalNpcFired)
+                        RetryUnansweredPortal(pt, route);
+                    else if (!_portalNpcFired &&
                         (_lastRecallCastAt == 0 || Now - _lastRecallCastAt > (long)PortalNpcRetryMs))
                     {
                         if (FirePortalNpcUse(pt))
+                        {
                             _portalNpcFired = true;
+                            _portalNpcFiredAt = Now;
+                            _portalStillSince = 0;
+                        }
                         _lastRecallCastAt = Now;
                     }
                 }
@@ -2528,6 +2536,80 @@ internal sealed partial class NavigationEngine
     }
 
     private double _portalUseDistYd = double.MaxValue; // distance to the portal when UseObject was sent
+
+    // ── A portal use that went nowhere (2026-12-21) ──
+    // The use walks the character straight at the portal; from some spots that walk stops short and no answer ever
+    // comes, so nav waited out its 60 s and ran a Once route out short of its portal. Standing still after the use:
+    // back to an earlier waypoint of the route, and use it again from there.
+    private const long   PortalNoAnswerMs     = 8000;  // after the use, before a retry
+    private const long   PortalStillMs        = 3000;  // not moved for this long: the use-walk is over
+    private const double PortalStillYd        = 0.5;
+    private const double PortalBackOffMinYd   = 5.0;
+    private const double PortalBackOffMaxYd   = 20.0;
+    private const long   PortalBackOffMaxMs   = 4000;
+    private const int    PortalRetryLimit     = 2;
+    private long _portalNpcFiredAt, _portalStillSince, _portalBackOffUntil;
+    private double _portalStillNS, _portalStillEW, _portalBackNS, _portalBackEW;
+    private int _portalRetries;
+
+    private void RetryUnansweredPortal(NavPoint pt, NavRouteParser route)
+    {
+        if (_portalRetries >= PortalRetryLimit || _wasInPortalSpace) return;
+        if (!TryGetPos(out double ns, out double ew)) return;
+        if (_portalStillSince == 0 || NavYd(ns - _portalStillNS, ew - _portalStillEW) > PortalStillYd)
+        {
+            _portalStillNS = ns;
+            _portalStillEW = ew;
+            _portalStillSince = Now;
+            return;
+        }
+        if (Now - _portalNpcFiredAt < PortalNoAnswerMs || Now - _portalStillSince < PortalStillMs) return;
+
+        // Only a portal still in view: the same step type talks to NPCs, which never teleport.
+        uint portalId = _settings.ActivePortalObjId;
+        if (_objectCache == null || portalId == 0) return;
+        bool isPortal = false;
+        foreach (var o in _objectCache.GetLandscapeObjects())
+            if ((uint)o.Id == portalId) { isPortal = o.ObjectClass == RynthCore.Loot.AcObjectClass.Portal; break; }
+        if (!isPortal) return;
+
+        // The nearest earlier waypoint far enough back to come at the portal afresh: the route walked there.
+        for (int i = _settings.ActiveNavIndex - 1; i >= 0 && i < route.Points.Count; i--)
+        {
+            var p = route.Points[i];
+            if (p.Type == NavPointType.PortalNPC && p.TargetName == pt.TargetName) continue;
+            if (!NavRouteParser.IsPlainWaypoint(p.Type)) break;   // the far side of a recall or portal
+            double yd = NavYd(p.NS - ns, p.EW - ew);
+            if (yd > PortalBackOffMaxYd) break;
+            if (yd < PortalBackOffMinYd) continue;
+            _portalRetries++;
+            _portalBackNS = p.NS;
+            _portalBackEW = p.EW;
+            _portalBackOffUntil = Now + PortalBackOffMaxMs;
+            _portalUseDistYd = Math.Max(_portalUseDistYd, PortalBackOffMaxYd + 10.0);   // backing off is still this side
+            _host.Log($"Nav: nothing from the portal '{pt.TargetName}' in {(Now - _portalNpcFiredAt) / 1000.0:F0}s - back to [{i}] and use it again (retry {_portalRetries}/{PortalRetryLimit})");
+            return;
+        }
+    }
+
+    private void DrivePortalBackOff(NavPoint pt)
+    {
+        bool have = TryGetPos(out double ns, out double ew);
+        if (have && Now < _portalBackOffUntil && NavYd(_portalBackNS - ns, _portalBackEW - ew) > 1.5)
+        {
+            double error = HeadingErrorTo(_portalBackNS, _portalBackEW, ns, ew, out double cur);
+            DriveHeading(error, cur, NavYd(_portalBackNS - ns, _portalBackEW - ew));
+            _settings.NavStatusLine = $"Nav: portal '{pt.TargetName}' - stepping back to try again";
+            return;
+        }
+        StopMovement();
+        _portalBackOffUntil = 0;
+        // The step back is no teleport: watch for one from here (it can cross a landblock line).
+        TryGetPos(out _prePortalNS, out _prePortalEW);
+        _prePortalLb = CurrentLandblock();
+        _portalNpcFired = false;      // used again after PortalNpcRetryMs
+        _lastRecallCastAt = Now;
+    }
 
     /// <summary>
     /// True while a PortalNPC's UseObject has fired and the portal object is still in
@@ -2715,6 +2797,10 @@ internal sealed partial class NavigationEngine
         _globalLastEW        = double.NaN;
         _portalNpcFired      = false;
         _portalNpcDiagLogged = false;
+        _portalNpcFiredAt    = 0;
+        _portalStillSince    = 0;
+        _portalBackOffUntil  = 0;
+        _portalRetries       = 0;
         _settings.ActivePortalObjId = 0;   // stop drawing the portal marker/line
     }
 

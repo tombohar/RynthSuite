@@ -149,6 +149,13 @@ internal sealed class DefSettings
     /// hotkey (Settings > Hotkeys) does it (Appraisal/AppraisalPickRule.cs).
     /// </summary>
     public Appraisal.AppraisalTrigger AppraisalTrigger;
+    /// <summary>
+    /// The item card's folded sections (2026-12-21), a CardFold bitmask: a section the player folds stays
+    /// folded for every item, across sessions. 0 (the default, and a file from before): all open.
+    /// </summary>
+    public int AppraisalFolded;
+    /// <summary>The Appraisal window shows the classic list instead of the ACUI-look card (/rdef appraisal look classic). Off: the card.</summary>
+    public bool AppraisalClassic;
     public bool BarOpen;
     public bool PickerOpen;
 

@@ -52,6 +52,11 @@ internal static class BuffTests
         r.Add("rebuff: permanent, expired, and two enchantments in one family", RebuffPermanentAndDuplicates);
         r.Add("rebuff: a higher tier is only chased above the tier that has landed", RebuffTierUpgrade);
         r.Add("rebuff: a chat-confirmed item spell counts as on", ItemSpellFromChat);
+        r.Add("item timers: a cast on one worn piece does not refresh the rest", OnePieceKeepsTheRest);
+        r.Add("item timers: a cast on something not worn is not your armor", NotWornIsNotArmor);
+        r.Add("item timers: 'surpassed by' records nothing and the spell rests", SurpassedRecordsNothing);
+        r.Add("item timers: a failed recast keeps the earlier cast's timer", FailedRecastKeepsTimer);
+        r.Add("item timers: an empty first read is only believed if it lasts", EmptyFirstReadWaits);
         r.Add("rebuff: our own lower tier under an expiring higher one counts as on", RebuffUnderExpiringHigherTier);
         r.Add("rebuff: cast over item-granted buffs (CastBuffsOverItemBuffs on)", RebuffOverItemBuffs);
         r.Add("rebuff: CastBuffsOverItemBuffs defaults on, loads, saves, bridges", OverItemBuffsSetting);
@@ -915,6 +920,102 @@ internal static class BuffTests
         dead.Live(("Strength Self I", 600));   // some player enchantment ...
         dead.Live();                           // ... then the registry drops to zero: a death
         Check.True(dead.B.NeedsAnyBuff(), "after a death wipes the registry, item spells are recast too");
+    }
+
+    private const uint Robe = 0x80000501, Helm = 0x80000502;
+
+    /// <summary>ArmorRig wearing a Rune Robe and a Rune Helm, on a clock the test moves.</summary>
+    private static (BuffRig Rig, Action<double> At) WornRig()
+    {
+        var rig = ArmorRig();
+        foreach (var (id, name, slot) in new[] { (Robe, "Rune Robe", 0x200), (Helm, "Rune Helm", 0x1) })
+        {
+            FakeHost.Names[id] = name;
+            FakeHost.ItemTypes[id] = 0x2;
+            FakeHost.Ints[(id, 9)] = slot;    // where it can be worn
+            FakeHost.Ints[(id, 10)] = slot;   // where it is worn
+        }
+        rig.B.SetWorldObjectCache(FakeHost.MakeCache(rig.Host, Player, new[] { Robe, Helm }));
+        DateTime t0 = new(2026, 12, 22, 12, 0, 0), now = t0;
+        RynthClock.TestNow = () => now;
+        return (rig, seconds => now = t0.AddSeconds(seconds));
+    }
+
+    private static DateTime[] ItemExpiries(BuffRig rig) =>
+        Fld<System.Collections.IDictionary>(rig.B, "_itemSpellTimers").Values.Cast<object>()
+            .Select(v => (DateTime)v.GetType().GetField("ExpiresAt")!.GetValue(v)!).ToArray();
+
+    private static void OnePieceKeepsTheRest()
+    {
+        try
+        {
+            var (rig, at) = WornRig();
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Robe", 7);
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Helm", 7);
+            DateTime first = ItemExpiries(rig).Single();
+            at(1800);
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Robe", 7);   // by hand, the robe only
+            Check.True(ItemExpiries(rig).Single() == first, "the helm's cast still sets the time");
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Helm", 7);
+            Check.True(ItemExpiries(rig).Single() == first.AddSeconds(1800), "both recast: the timer moves");
+        }
+        finally { RynthClock.TestNow = null; }
+    }
+
+    private static void NotWornIsNotArmor()
+    {
+        try
+        {
+            var (rig, _) = WornRig();
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Borrowed Breastplate", 7);
+            Check.Eq(ItemExpiries(rig).Length, 0, "not on anything worn");
+            Check.True(rig.B.NeedsAnyBuff(), "so your armor still needs it");
+        }
+        finally { RynthClock.TestNow = null; }
+    }
+
+    private static void SurpassedRecordsNothing()
+    {
+        try
+        {
+            var (rig, at) = WornRig();
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Robe, but it is surpassed by Impenetrability VII", 7);
+            Check.Eq(ItemExpiries(rig).Length, 0, "nothing recorded");
+            Check.False(rig.B.NeedsAnyBuff(), "resting, not cast again and again");
+            at(660);
+            Check.True(rig.B.NeedsAnyBuff(), "tried again after the rest");
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Robe, but it is surpassed by Impenetrability VII", 7);
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Helm", 7);
+            Check.Eq(ItemExpiries(rig).Length, 1, "a piece that took it is recorded");
+        }
+        finally { RynthClock.TestNow = null; }
+    }
+
+    private static void FailedRecastKeepsTimer()
+    {
+        var rig = ArmorRig();
+        rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Robe", 7);
+        foreach (string failure in new[] { "Your spell fizzled.", "You're too busy!", "You don't have enough Mana to cast this spell." })
+        {
+            SetFld(rig.B, "_pendingSpellId", Id("Impenetrability VI"));
+            rig.B.OnChatWindowText(failure, 7);
+            Check.Eq(ItemExpiries(rig).Length, 1, "still on after: " + failure);
+        }
+    }
+
+    private static void EmptyFirstReadWaits()
+    {
+        try
+        {
+            var (rig, at) = WornRig();
+            rig.B.OnChatWindowText("You cast Impenetrability VI on Rune Robe", 7);
+            rig.Live();   // the first read of the session, maybe before the registry is filled
+            Check.Eq(ItemExpiries(rig).Length, 1, "not believed yet");
+            at(25);
+            rig.Live();
+            Check.Eq(ItemExpiries(rig).Length, 0, "still empty: a death, recast");
+        }
+        finally { RynthClock.TestNow = null; }
     }
 
     private static void SpeechIsNotACast()

@@ -490,18 +490,25 @@ public partial class BuffManager
     {
         if (!IsArmorItemSpell(spell.Name)) return false;
         string target = CastTarget(afterCast);
+        bool surpassed = afterCast.Contains("surpassed by", StringComparison.OrdinalIgnoreCase);
         var pending = PendingIsShield ? SpellTableStub.GetById(_pendingSpellId) : null;
         if (pending != null && pending.Family == spell.Family)
         {
             if (target.Length > 0 && !NamesShield(target, _pendingShieldId))
             {
                 // A late line of the armor's own cast of this family: the armor's; the shield's cast waits.
-                RecordItemSpellCast(spell);
+                if (surpassed) NoteItemSurpassed(spell, target, own: false);
+                else RecordItemSpellCast(spell, target, own: false);
                 _host.Log($"[BuffChat] '{spell.Name}' on '{target}' is the armor's, not pending={_pendingSpellId} on the shield - recorded, pending kept.");
                 return true;
             }
-            ShieldSpellLanded(_pendingShieldId, spell);
-            _shieldFamilyRestUntil.Remove(spell.Family);
+            if (surpassed)
+                ShieldCastRefused(spell, "surpassed by a stronger spell", SurpassedRestSec);
+            else
+            {
+                ShieldSpellLanded(_pendingShieldId, spell);
+                _shieldFamilyRestUntil.Remove(spell.Family);
+            }
             _shieldNoShows = 0;
             NoteCastAccepted();
             _host.Log($"[BuffChat] CLEARED pending={_pendingSpellId} (on the shield 0x{(uint)_pendingShieldId:X8}) via ou-cast match name='{spell.Name}'");
@@ -513,7 +520,7 @@ public partial class BuffManager
 
         int named = ListedShieldNamed(target);
         if (named == 0) return false;
-        ShieldSpellLanded(named, spell);
+        if (!surpassed) ShieldSpellLanded(named, spell);
         // A self-cast of this family that reached a worn shield: the armor's result as well.
         var selfPending = _pendingSpellId != 0 && !PendingIsShield ? SpellTableStub.GetById(_pendingSpellId) : null;
         if (selfPending != null && selfPending.Family == spell.Family) return false;

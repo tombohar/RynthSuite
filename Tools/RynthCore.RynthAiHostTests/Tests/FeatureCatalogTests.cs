@@ -48,6 +48,7 @@ internal static class FeatureCatalogTests
         r.Add("feature catalog coverage: every /ra command is in the catalog", CoverageCommands);
         r.Add("feature catalog coverage: every RynthAi window and view is in the catalog", CoverageWindows);
         r.Add("feature catalog coverage: every RynthAi setting is in the catalog", CoverageSettings);
+        r.Add("feature catalog: every command-only feature says why it has no button", CommandOnlyIsExplained);
         r.Add("find a feature: the window is in the manifest with no bar button", Manifest);
         r.Add("find a feature: /ra find opens the window with the words and says the count", FindCommand);
         r.Add("find a feature: /ra find without plugin windows prints the best matches", FindCommandNoWindows);
@@ -229,6 +230,109 @@ internal static class FeatureCatalogTests
     }
 
     private static FeatureFileRead Parse(string json) => FeatureCatalog.Parse("test.json", new MemoryStream(Encoding.UTF8.GetBytes(json)));
+
+    // ── Command-only features ────────────────────────────────────────────
+
+    // Every text command must also be reachable somewhere in the UI (2026-12-22). A catalog entry
+    // whose where is only a typed command is either typed by design (CommandOnlyByDesign, with why)
+    // or a gap (OwedAButton). A new one fails until it gets a button or one of these says why; an
+    // entry that got a button must be taken out of its list.
+
+    /// <summary>"Chat command (no button)", "Chat > /x", "Chat bar > /x", "Chat box > /x", "Chat: /x", "/x".</summary>
+    private static readonly Regex TypedWhere = new("^(Chat command\\b|Chat(\\s+(bar|box))?\\s*[>:]\\s*/|/)", RegexOptions.IgnoreCase);
+
+    private const string VTankForm = "VTank compatibility form";
+    private const string UbForm = "UtilityBelt compatibility form";
+    private const string HelpOrStatus = "help or status";
+    private const string Arguments = "needs typed arguments: ";
+
+    private static readonly Dictionary<string, string> CommandOnlyByDesign = new(StringComparer.Ordinal)
+    {
+        // Other tools' commands, for metas and habits.
+        ["ai.vtank-commands"] = VTankForm,
+        ["ai.utilitybelt-commands"] = UbForm,
+        ["ai.magtools-commands"] = "Mag-Tools compatibility form",
+        ["ai.meta-options"] = "VTank / Mag-Tools compatibility form: settings by their option names",
+        ["ai.vendor-commands"] = "UtilityBelt / Mag-Tools compatibility form; " + Arguments + "item names",
+        ["net.ub-broadcast"] = UbForm,
+        ["core.vtank-clear"] = "VTank compatibility form, only for Decal's VTank beside RynthCore",
+        ["lua.meta-start-script"] = "the form metas use; the Lua window's own buttons start and stop scripts",
+
+        ["ai.ra-help"] = HelpOrStatus,
+        ["ai.version"] = HelpOrStatus,
+        ["ai.xp-report"] = HelpOrStatus + ": a chat report of what Mini Remote > Session stats shows",
+        ["core.rc-commands"] = HelpOrStatus,
+        ["defective.slot-list"] = HelpOrStatus,
+        ["defective.status"] = HelpOrStatus,
+        ["inv.help"] = HelpOrStatus,
+        ["lua.help"] = HelpOrStatus,
+        ["lua.script-window-list"] = HelpOrStatus,
+        ["nav.help"] = HelpOrStatus,
+        ["net.list"] = HelpOrStatus,
+        ["net.status"] = HelpOrStatus,
+        ["sort.help"] = HelpOrStatus,
+
+        ["core.flight-recorder"] = "diagnostic, for problem reports",
+
+        ["ai.nav-heading"] = Arguments + "heading and yards",
+        ["ai.dungeon-goto"] = Arguments + "coordinates",
+        ["ai.jump"] = Arguments + "direction, heading and hold time",
+        ["ai.give-commands"] = Arguments + "item and player",
+        ["ai.use-select-commands"] = Arguments + "item name",
+        ["ai.meta-expressions"] = Arguments + "a meta expression (with the variable lists, a meta writer's tools)",
+        ["core.open-window-by-name"] = Arguments + "a window title, for hotkeys and metas; by hand the bar and menus open windows",
+        ["core.shortcut-slots"] = Arguments + "slot numbers; the game's own shortcut bar does this",
+        ["core.keymap"] = Arguments + "an action and a key; the game's keyboard options do this",
+        ["core.set-title"] = Arguments + "a title number (a plugin's Titles tab sends it)",
+        ["lua.exec"] = Arguments + "Lua code",
+        ["lua.script-commands"] = Arguments + "whatever a running script defines",
+        ["nav.make-route"] = Arguments + "name and place; the Go tab's Route then Save as nav route does the same",
+        ["nav.make-loop"] = Arguments + "name and radius",
+        ["nav.make-path"] = Arguments + "a list of coordinates",
+        ["nav.route-info"] = Arguments + "a route's name",
+        ["net.broadcast"] = Arguments + "the command to send",
+        ["net.tell"] = Arguments + "a character and a command",
+        ["net.tags"] = Arguments + "tag names",
+
+        ["ai.quit-client"] = "the client window's own close button does the same",
+        ["core.quit"] = "the client window's own close button does the same",
+    };
+
+    /// <summary>Real gaps: features a player should be able to click and can't yet.</summary>
+    private static readonly Dictionary<string, string> OwedAButton = new(StringComparer.Ordinal)
+    {
+        ["ai.autotrade"] = "AutoTrade's on/off, main-pack-only and accept list have no control",
+        ["ai.ghosts"] = "no Clear / Forget / Mark buttons for ghost monsters",
+        ["ai.dungeon-explore"] = "no start / stop beside Patrol and Hunt",
+        ["ai.dungeon-walk-to"] = "the Dungeon Map has no walk-here (or walk to the selected thing)",
+        ["core.unlock-actions"] = "a one-step fix for stuck items, typed only",
+        ["inv.keep-storage"] = "no button to record the open container as storage",
+        ["nav.forget-tie"] = "no forget button beside the RynthNav window's portal ties",
+        ["net.remote-commands"] = "remote on / off, its log and the allow / deny lists have no window",
+    };
+
+    private static void CommandOnlyIsExplained()
+    {
+        foreach (string typed in new[] { CommandOnlyWhere, "Chat > /rc x", "Chat bar > /lua", "Chat box > /rnav help", "Chat: /ra xp or /ub xp" })
+            Check.True(TypedWhere.IsMatch(typed), "reads as typed only: " + typed);
+        foreach (string ui in new[] { "Chat > + (New tab)", "Chat > Chat settings (gear button) > Log to file", "Chat window > click coordinates in a line", "Settings > Hotkeys" })
+            Check.False(TypedWhere.IsMatch(ui), "reads as a place in the UI: " + ui);
+
+        List<FeatureEntry> typedOnly = Catalog().Entries.Where(e => e.Where.Count > 0 && e.Where.All(w => TypedWhere.IsMatch(w.Trim()))).ToList();
+        var problems = new List<string>();
+        foreach (FeatureEntry e in typedOnly)
+            if (!CommandOnlyByDesign.ContainsKey(e.Id) && !OwedAButton.ContainsKey(e.Id))
+                problems.Add($"{e.Id} ({e.Command}) can only be typed: give it a control and say where, or add it to CommandOnlyByDesign with the reason");
+        var ids = new HashSet<string>(typedOnly.Select(e => e.Id), StringComparer.Ordinal);
+        foreach (var (id, why) in CommandOnlyByDesign.Concat(OwedAButton))
+        {
+            if (!ids.Contains(id)) problems.Add(id + " is listed as command-only but isn't (it has a place in the UI now, or is gone): take it out of the list");
+            if (why.Trim().Length == 0) problems.Add(id + " has no reason");
+        }
+        foreach (string id in CommandOnlyByDesign.Keys.Where(OwedAButton.ContainsKey))
+            problems.Add(id + " is in both lists");
+        Check.True(problems.Count == 0, problems.Count + " problem(s):\n    " + string.Join("\n    ", problems));
+    }
 
     // ── Coverage ─────────────────────────────────────────────────────────
 

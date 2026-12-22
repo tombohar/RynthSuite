@@ -7,7 +7,7 @@ namespace RynthCore.Plugin.RynthAi.Combat;
 /// Evaluates vTank-compatible monster match expressions against a target.
 /// Syntax: range>5 && species==drudge
 /// Variables: true, false, name, species, typeid, maxhp, range, hasshield, metastate
-/// Operators (by precedence low→high): || && == != &lt; > &lt;= >= # + - * / %
+/// Operators (by precedence low→high): || && == != &lt; > &lt;= >= # + - * / % (a single = is ==)
 /// Grouping with ( ).
 /// </summary>
 internal sealed class MonsterMatchEvaluator
@@ -83,6 +83,9 @@ internal sealed class MonsterMatchEvaluator
         else if (TryConsumeOp(s, ref pos, "#"))  op = "#";
         else if (TryConsumeChar(s, ref pos, '>')) op = ">";
         else if (TryConsumeChar(s, ref pos, '<')) op = "<";
+        // A single = means == (R-20261221-173558-a041, "species=drudge"): it was no operator, so the rest was
+        // dropped and the rule was true for every monster with a known species.
+        else if (TryConsumeChar(s, ref pos, '=')) op = "==";
 
         if (op == null) return left;
 

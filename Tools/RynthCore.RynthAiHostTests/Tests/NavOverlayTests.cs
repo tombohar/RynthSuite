@@ -33,6 +33,43 @@ internal static class NavOverlayTests
         r.Add("nav overlay: the label triangle budget holds for long names", TriangleBudget);
         r.Add("nav overlay: settings round-trip; an older engine's payload leaves them alone", SettingsRoundTrip);
         r.Add("nav overlay: Settings > Navigation shows the Nav panel's Breadcrumbs and Route overlay switches", SettingsLinksNavPanelSwitches);
+        r.Add("settings switches: Nav HUD, Find A Way Back When Stuck and Chain buffs go to the Settings face, come back and save", TypedOnlySwitchesRoundTrip);
+    }
+
+    /// <summary>
+    /// Three switches that could only be typed (/ra navhud, /mt opt set NavRecoveryEnabled and
+    /// FastBuffChain) are on the Settings face. An engine that predates them sends none, and its
+    /// save must leave them alone.
+    /// </summary>
+    private static void TypedOnlySwitchesRoundTrip()
+    {
+        var s = new LegacyUiSettings { NavRecoveryEnabled = false, FastBuffChain = false };
+        s.NavOverlay.ShowHud = false;
+        var dash = (LegacyDashboardRenderer)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(LegacyDashboardRenderer));
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        typeof(LegacyDashboardRenderer).GetField("_profileLoaded", flags)!.SetValue(dash, true);   // a stand-in with its profile in memory
+        typeof(LegacyDashboardRenderer).GetField("_settings", flags)!.SetValue(dash, s);
+        typeof(LegacyDashboardRenderer).GetField("_advancedSettingsUi", flags)!.SetValue(dash, new LegacyAdvancedSettingsUi(s));
+
+        var sent = JsonSerializer.Deserialize(dash.BuildSettingsJson(), RynthAiJsonContext.Default.SettingsBridgePayload)!;
+        Check.True(sent.ShowNavHud == false, "Nav HUD sent to the Settings face (off)");
+        Check.True(sent.NavRecoveryEnabled == false, "Find A Way Back When Stuck sent (off)");
+        Check.True(sent.FastBuffChain == false, "Chain buffs sent (off)");
+
+        dash.ApplySettingsJson("{\"NavRingThickness\":6}");
+        Check.False(s.NavOverlay.ShowHud, "an older engine's save leaves the Nav HUD alone");
+        Check.False(s.NavRecoveryEnabled, "an older engine's save leaves Find A Way Back alone");
+        Check.False(s.FastBuffChain, "an older engine's save leaves Chain buffs alone");
+
+        dash.ApplySettingsJson("{\"ShowNavHud\":true,\"NavRecoveryEnabled\":true,\"FastBuffChain\":true}");
+        Check.True(s.NavOverlay.ShowHud, "Settings shows the Nav HUD");
+        Check.True(s.NavRecoveryEnabled, "Settings turns Find A Way Back on");
+        Check.True(s.FastBuffChain, "Settings turns Chain buffs on");
+
+        dash.ApplySettingsJson("{\"ShowNavHud\":false,\"NavRecoveryEnabled\":false,\"FastBuffChain\":false}");
+        Check.False(s.NavOverlay.ShowHud, "and hides it again");
+        Check.False(s.NavRecoveryEnabled, "and off");
+        Check.False(s.FastBuffChain, "and off");
     }
 
     /// <summary>

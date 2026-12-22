@@ -42,6 +42,8 @@ public sealed partial class RynthDefectivePlugin
     private string _appraisalSource = string.Empty;
     private long _appraisalPickedMs;
     private AppraisalDoc? _appraisalLast;
+    private ItemCard? _appraisalCard;
+    private int AppraisalFolded => _identityKnown ? _session.Data.Settings.AppraisalFolded : 0;
     private int _appraisalFailures;
     private volatile AppraisalHealth? _appraisalHealth;
     private sealed record AppraisalHealth(uint Id, float Ratio);
@@ -70,6 +72,7 @@ public sealed partial class RynthDefectivePlugin
             {
                 Refresh = () => QueueBar(AppraiseAgain),
                 TogglePin = () => QueueBar(ToggleAppraisalPin),
+                SetFolded = mask => QueueBar(() => SetAppraisalFolded(mask)),
                 Select = id => QueueBar(() => { if (!Host.SelectItem(id)) Print("That can't be selected now."); }),
             };
             wantHeight = _appraisalWindow.Draw(_appraisalView, popped);
@@ -170,10 +173,10 @@ public sealed partial class RynthDefectivePlugin
         if (!Host.TryGetObjectProperties(id, out ObjectProperties? p) || p == null)
         {
             // Gone from view (a despawn, out of range): keep what was last read.
-            return new AppraisalView(true, _appraisalLast, source, AppraisalPinned, Gone: true, AppraisalTriggerSetting);
+            return new AppraisalView(true, _appraisalLast, source, AppraisalPinned, Gone: true, AppraisalTriggerSetting, _appraisalCard, AppraisalFolded);
         }
         if (p.QualitiesPending && _appraisalLast != null)
-            return new AppraisalView(true, _appraisalLast, source, AppraisalPinned, false, AppraisalTriggerSetting);   // the engine reads AC's tables next tick
+            return new AppraisalView(true, _appraisalLast, source, AppraisalPinned, false, AppraisalTriggerSetting, _appraisalCard, AppraisalFolded);   // the engine reads AC's tables next tick
 
         var input = new AppraisalInput
         {
@@ -201,7 +204,8 @@ public sealed partial class RynthDefectivePlugin
         }
         AppraisalDoc doc = AppraisalText.Build(input);
         _appraisalLast = doc;
-        return new AppraisalView(true, doc, source, AppraisalPinned, false, AppraisalTriggerSetting);
+        _appraisalCard = _identityKnown && _session.Data.Settings.AppraisalClassic ? null : ItemCardBuilder.TryBuild(input);
+        return new AppraisalView(true, doc, source, AppraisalPinned, false, AppraisalTriggerSetting, _appraisalCard, AppraisalFolded);
     }
 
     /// <summary>A player's character (the engine flags the player itself; others by their ObjectDescriptionFlags Player bit).</summary>
@@ -224,6 +228,23 @@ public sealed partial class RynthDefectivePlugin
         Print(_session.Data.Settings.AppraisalPinned
             ? $"Appraisal pinned: only {AppraisalPickRule.PinnedBy(AppraisalTriggerSetting)} changes it."
             : $"Appraisal follows your own clicks and {AppraisalPickRule.PinnedBy(AppraisalTriggerSetting)}.");
+    }
+
+    private void SetAppraisalFolded(int mask)
+    {
+        if (!_identityKnown) return;
+        _session.Data.Settings.AppraisalFolded = mask & 31;
+        RequestSave();
+        _nextAppraisalMs = 0;
+    }
+
+    private void SetAppraisalLook(bool classic)
+    {
+        if (!_identityKnown) return;
+        _session.Data.Settings.AppraisalClassic = classic;
+        RequestSave();
+        _nextAppraisalMs = 0;
+        Print(classic ? "Appraisal shows the classic list." : "Appraisal shows the item card (look: ACUI by gvbz, MIT).");
     }
 
     /// <summary>/rdef appraisal trigger [middle | none]: what opens the window on the object under the mouse.</summary>
@@ -272,6 +293,8 @@ public sealed partial class RynthDefectivePlugin
         {
             case "pin": if (!_session.Data.Settings.AppraisalPinned) ToggleAppraisalPin(); else Print("Appraisal is already pinned."); return;
             case "unpin": if (_session.Data.Settings.AppraisalPinned) ToggleAppraisalPin(); else Print("Appraisal already follows your clicks."); return;
+            case "look acui": case "look card": SetAppraisalLook(false); return;
+            case "look classic": SetAppraisalLook(true); return;
             case "again": case "refresh": AppraiseAgain(); return;
             case "popout": case "pop": case "out":
                 Answer(DefReplies.PoppedOut("Appraisal window", Host.SetPanelPopOut(AppraisalWindow.Title, RynthPanelPopOut.PopOut))); return;
@@ -283,7 +306,7 @@ public sealed partial class RynthDefectivePlugin
             Adopt(pick, RynthPickKind.MiddleClick, Environment.TickCount64, open: true);
             Print($"Appraising {_session.ObjectName(pick)} (0x{pick:X8}).");
         }
-        else PrintFail(why + " Usage: /rdef appraisal [pin | unpin | again | popout | dock | trigger middle|none | 0x8000ABCD]");
+        else PrintFail(why + " Usage: /rdef appraisal [pin | unpin | again | popout | dock | look acui|classic | trigger middle|none | 0x8000ABCD]");
     }
 
     private static string Ago(long ms)

@@ -82,8 +82,16 @@ internal static class RuleMatchTests
 
     private static void LabelledExpressions()
     {
-        // R a041: the panel names an expression-only rule "* species==Drudge" so the list can show it.
-        string label = MonsterRuleMatch.ExpressionLabel("species==Drudge");
+        // R a041: 2026.12.22.1 named an expression-only rule "* species==Drudge"; a saved one still works and loses the label on load.
+        const string label = "* species==Drudge";
+        var s = new LegacyUiSettings();
+        s.MonsterRules.Clear();
+        s.MonsterRules.Add(new MonsterRule { Name = label, MatchExpression = "species==Drudge", Priority = 7 });
+        s.MonsterRules.Add(new MonsterRule { Name = "Drudge Slinker", MatchExpression = "range>5" });
+        s.MonsterRules.Add(new MonsterRule { Name = "*odd" });
+        s.EnsureDefaultRule();
+        Check.Eq(string.Join("|", s.MonsterRules.ConvertAll(m => m.Name)), "Default||Drudge Slinker|*odd", "load: the label goes, other names stay");
+        Check.Eq(s.MonsterRules[1].Priority, 7, "load: the rule keeps its settings");
         Check.True(MonsterRuleMatch.IsExpressionOnly(label) && MonsterRuleMatch.IsExpressionOnly("") && !MonsterRuleMatch.IsExpressionOnly("Drudge"), "label: " + label);
         var rules = new List<R> { new("Default"), new(label, "yes"), new("Drudge Slinker") };
         Check.Eq(Pick(rules, "Banderling", e => true), 1, "matches by its expression, whatever the name");

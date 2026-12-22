@@ -1381,6 +1381,9 @@ public sealed class LegacyUiSettings
 
     public void EnsureDefaultRule()
     {
+        // Every load comes through here: a rule 2026.12.22.1 named "* species==Drudge" has no name again.
+        foreach (MonsterRule m in MonsterRules) m.Name = MonsterRuleMatch.NameWithoutLabel(m.Name, m.MatchExpression);
+
         List<MonsterRule> existingDefaults = MonsterRules.Where(m => m.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)).ToList();
         MonsterRule trueDefault;
 
@@ -1924,6 +1927,10 @@ public sealed class SettingsBridgePayload
     // overlay" switches, also on Settings > Navigation. Null (an older engine) = unchanged.
     public bool? TrackBreadcrumbs { get; set; }
     public bool? ShowRouteOverlay { get; set; }
+    // NavOverlay.ShowHud (the Nav HUD window, /ra navhud) and NavRecoveryEnabled (Find A Way Back When
+    // Stuck), both on Settings > Navigation. Null (an older engine) = unchanged.
+    public bool? ShowNavHud { get; set; }
+    public bool? NavRecoveryEnabled { get; set; }
     public bool OpenDoors { get; set; }
     public float OpenDoorRange { get; set; }
     public bool? OpenDoorsOnPathOnly { get; set; }   // absent (an older profile or plugin) = unchanged
@@ -1961,6 +1968,7 @@ public sealed class SettingsBridgePayload
     public bool? SkipUnusableBuffs { get; set; }
     public bool? RecastDispelledInFight { get; set; }   // Recast dispelled buffs in a fight (2026-12-01); absent = unchanged
     public bool? UseFellowshipBuffs { get; set; }   // Use fellowship buffs in a fellowship (2026-11-27); absent = unchanged
+    public bool? FastBuffChain { get; set; }   // Chain buffs on the server's answer (Settings > Buffing); absent = unchanged
     // Null (absent) likewise leaves the unticked prots/banes alone; an empty list ticks them all.
     public List<string>? DisabledBuffs { get; set; }
     // The Buff Items lists (RynthAi's Spells window draws them; the engine's face has no rows for
