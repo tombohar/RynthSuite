@@ -252,9 +252,18 @@ internal static class WeaponPlanner
             var w = BestOf(pool, rule, null) ?? (styled ? null : BestOf(listed, rule, null));
             if (w != null) return new WeaponPlan(w.Id, rule, "Monsters rule " + rule, ForThisMonster: true);
             var keep = InHand(pool) ?? pool[0];
-            // A wand casts its own element: the rule's element only when the weapon has none.
-            string keepElem = WandElement(keep, canCast) ?? rule;
-            return new WeaponPlan(keep.Id, keepElem, keep.InHand ? "Monsters rule " + rule + " (none listed; in hand)" : "Monsters rule " + rule + " (none listed)");
+            if (keep.Kind == CombatMode.Magic)
+            {
+                // A wand casts its own element: the rule's element only when the weapon has none.
+                string keepElem = WandElement(keep, canCast) ?? rule;
+                return new WeaponPlan(keep.Id, keepElem, keep.InHand ? "Monsters rule " + rule + " (none listed; in hand)" : "Monsters rule " + rule + " (none listed)");
+            }
+            // A bomb, bow or blade does the element it has: with none of the rule's listed, the next best for this
+            // monster, as on Auto (steps 5-6: its weakness, what the weapons were measured to do), not whichever was in
+            // hand (JJ 2026-12-22: a Fire rule on Armored Tuskers, no fire bomb carried, kept the bludgeon bomb they resist).
+            var next = ChooseCore(listed, null, weak, canCast, fixedWeaponId, fixedSource, learnedBestId, creatureType,
+                fixedIsDefault, minSwapGain, style, ruleIsOwn, slayerMatchesElement, measured, out applied);
+            return next with { Source = "Monsters rule " + rule + ", none listed: " + next.Source };
         }
 
         // 5. Auto, weakness known: weakest element a listed weapon has.

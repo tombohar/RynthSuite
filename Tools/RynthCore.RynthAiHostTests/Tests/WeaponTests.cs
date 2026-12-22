@@ -24,6 +24,7 @@ internal static class WeaponTests
     public static void Register(Runner r)
     {
         r.Add("weapon plan: what the weapons were seen to do decides between the weakest elements, then over them (armor, cleaving, nether)", MeasuredPicks);
+        r.Add("weapon plan: a rule's element nobody carries: the next best bomb, bow or blade for the monster; a wand still casts the rule's", RuleElementNoneListed);
         r.Add("weapon element: DamageType, then the icon, then a rending, then the name", ElementSources);
         r.Add("weapon element: read through the host (ints 45/18/179, float 152)", ElementFromHost);
         r.Add("weapon element: one identify at a time, paced, at most twice per weapon", IdentifyPacing);
@@ -249,6 +250,29 @@ internal static class WeaponTests
 
     private static WeaponCandidate Weapon(int id, int kind, string elem = "", bool inHand = false)
         => new(id, "Weapon " + id, kind, elem, "", inHand);
+
+    /// <summary>
+    /// A Monsters rule's damage type with no listed weapon of it (2026-12-22: Fire on Armored Tuskers, no fire bomb carried,
+    /// kept the bludgeon bomb in hand, which they resist): a bomb, bow or blade goes to the next best for the monster, as on
+    /// Auto; a wand casts the rule's element as before.
+    /// </summary>
+    private static void RuleElementNoneListed()
+    {
+        var bombs = new List<WeaponCandidate>
+        {
+            Weapon(1, CombatMode.Missile, "Bludgeon", inHand: true), Weapon(2, CombatMode.Missile, "Acid"), Weapon(3, CombatMode.Missile, "Nether"),
+        };
+        var tusker = Rank(("Nether", 1.0), ("Acid", 0.75), ("Bludgeon", 0.75), ("Lightning", 0.25));
+        var p = WeaponPlanner.Choose(bombs, "Fire", tusker, All);
+        Check.Eq(p.Element, "Nether", "no fire bomb: the one it takes in full, not the bludgeon in hand");
+        Check.True(p.Source.StartsWith("Monsters rule Fire, none listed: ", StringComparison.Ordinal), "the reason says the rule had none: " + p.Source);
+        var withFire = new List<WeaponCandidate>(bombs) { Weapon(4, CombatMode.Missile, "Fire") };
+        Check.Eq(WeaponPlanner.Choose(withFire, "Fire", tusker, All).Element, "Fire", "a fire bomb listed: the rule's, as before");
+        var wands = new List<WeaponCandidate> { Wand(5, "", inHand: true) };
+        var w = WeaponPlanner.Choose(wands, "Fire", tusker, All);
+        Check.Eq(w.Element, "Fire", "a wand with no element casts the rule's element");
+        Check.True(w.Source.Contains("none listed; in hand", StringComparison.Ordinal), "as before: " + w.Source);
+    }
 
     /// <summary>Six bombs against monsters of 2026-12-20, with the hits measured then.</summary>
     private static void MeasuredPicks()
