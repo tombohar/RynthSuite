@@ -10,7 +10,7 @@ namespace RynthVision.Tests;
 /// line, its settings keys; and the Vision window RynthVision draws in the engine's Vision panel's
 /// place (its manifest, its pure rules, the settings it edits and saves).
 /// </summary>
-internal static class Program
+internal static partial class Program
 {
     private static int _checks, _failed;
 
@@ -33,6 +33,9 @@ internal static class Program
         WindowFields();
         WaterTypes();
         EngineKeys();
+        MarkerStoreRules();
+        MarkerSight();
+        MarkCommands();
 
         Console.WriteLine($"{_checks} checks, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -243,7 +246,7 @@ internal static class Program
     {
         Eq(VisionFields.TabNames.Length, Enum.GetValues<VisionTab>().Length, "a name per tab");
         Check(VisionFields.TabNames[0] == "Terrain" && VisionFields.TabNames[1] == "Nameplates" && VisionFields.TabNames[2] == "Combat text"
-            && VisionFields.TabNames[3] == "Light", "the engine's three tabs, then Light");
+            && VisionFields.TabNames[3] == "Light" && VisionFields.TabNames[4] == "Markers", "the engine's three tabs, then Light and Markers");
         Eq(VisionFields.EngineTabKey(VisionTab.Nameplates), "nameplates", "Nameplates: the engine's body");
         Eq(VisionFields.EngineTabKey(VisionTab.CombatText), "combattext", "Combat text: the engine's body");
         Check(VisionFields.EngineTabKey(VisionTab.Terrain) == null && VisionFields.EngineTabKey(VisionTab.Light) == null,
@@ -335,7 +338,7 @@ internal static class Program
         {
             ("", VisionVerb.Status), ("radar", VisionVerb.Radar), ("slopes", VisionVerb.Slopes), ("water", VisionVerb.Water),
             ("watertypes", VisionVerb.WaterTypes), ("debug", VisionVerb.Debug), ("light", VisionVerb.Light),
-            ("light 60", VisionVerb.Light), ("rader", VisionVerb.Unknown), ("lightning", VisionVerb.Unknown),
+            ("light 60", VisionVerb.Light), ("mark", VisionVerb.Mark), ("mark Good spot", VisionVerb.Mark), ("marked", VisionVerb.Unknown), ("rader", VisionVerb.Unknown), ("lightning", VisionVerb.Unknown),
         };
         var seen = new HashSet<VisionVerb>();
         foreach (var (typed, verb) in verbs)

@@ -13,12 +13,12 @@ using System.Globalization;
 
 namespace RynthCore.Plugin.RynthVision.Ui;
 
-/// <summary>The Vision window's tabs, in strip order (the engine's three, then the light).</summary>
-internal enum VisionTab { Terrain = 0, Nameplates = 1, CombatText = 2, Light = 3 }
+/// <summary>The Vision window's tabs, in strip order (the engine's three, then the light and the markers).</summary>
+internal enum VisionTab { Terrain = 0, Nameplates = 1, CombatText = 2, Light = 3, Markers = 4 }
 
 internal static class VisionFields
 {
-    public static readonly string[] TabNames = { "Terrain", "Nameplates", "Combat text", "Light" };
+    public static readonly string[] TabNames = { "Terrain", "Nameplates", "Combat text", "Light", "Markers" };
 
     /// <summary>The engine's tab body for a tab it still owns (RenderSettingsDrawer key), or null.</summary>
     public static string? EngineTabKey(VisionTab tab) => tab switch

@@ -60,6 +60,8 @@
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthNav\TripFollow.cs" Link="Linked\TripFollow.cs" />
     <!-- ...and a custom server's own portals (CustomPortalTests). -->
     <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthNav\CustomPortals.cs" Link="Linked\CustomPortals.cs" />
+    <!-- ...and the vendors the Atlas doesn't have (CustomVendorTests). -->
+    <Compile Include="..\..\Plugins\RynthCore.Plugin.RynthNav\CustomVendors.cs" Link="Linked\CustomVendors.cs" />
   </ItemGroup>
 
 </Project>

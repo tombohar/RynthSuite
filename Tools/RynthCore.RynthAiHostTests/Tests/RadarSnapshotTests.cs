@@ -52,7 +52,11 @@ internal static class RadarSnapshotTests
         Check.Eq(RynthRadarUi.KindOwnCorpse, EngineKind.OwnCorpse, "own corpse");
         Check.Eq(RynthRadarUi.KindLifestone, EngineKind.Lifestone, "lifestone");
         Check.Eq(RynthRadarUi.KindGroundItem, EngineKind.GroundItem, "ground item");
-        Check.Eq(EngineKind.Count, 12, "kind count");
+        // The engine has one more kind than RynthAi numbers: Killer (12), which the engine makes
+        // from a Player marker that carries "pk". RynthAi never sends it.
+        Check.Eq(EngineKind.Count, 13, "kind count");
+        Check.Eq(EngineKind.Killer, (byte)12, "killer is the engine's own kind");
+        Check.True(EngineKind.IsCreature(EngineKind.Killer), "a player killer is a creature");
         Check.True(EngineKind.IsCreature(EngineKind.Pet) && !EngineKind.IsCreature(EngineKind.Corpse), "creature kinds");
     }
 

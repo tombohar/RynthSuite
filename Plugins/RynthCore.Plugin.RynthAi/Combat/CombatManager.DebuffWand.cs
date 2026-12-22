@@ -81,7 +81,7 @@ public partial class CombatManager
         if (_spellManager == null) return false;
         DateTime now = RynthClock.Now;
         bool own = NextDebuffFor(activeTargetId, rule, element, now, out string ownKey, out _, out _, out _);
-        int key = own ? activeTargetId : (_settings.DebuffAllBeforeAttacking ? PassPick() : 0);
+        int key = own ? activeTargetId : (DebuffPassOn ? PassPick() : 0);
         if (key == 0) return false;   // nothing castable is due
 
         int wand = FindDebuffWand();
@@ -158,7 +158,7 @@ public partial class CombatManager
         var rule = GetRuleForTarget(target);
         if (rule != null && NextDebuffFor(activeTargetId, rule, GetPreferredElement(target, rule), RynthClock.Now, out _, out _, out _, out _))
             return true;
-        return _settings.DebuffAllBeforeAttacking && PassWantsDebuff();
+        return DebuffPassOn && PassWantsDebuff();
     }
 
     /// <summary>A portal or recall: a detour under way puts the weapons back with the next equip.</summary>

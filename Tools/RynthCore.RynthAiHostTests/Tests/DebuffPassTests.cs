@@ -33,6 +33,8 @@ internal static class DebuffPassTests
         r.Add("debuff pass (combat): one that already has them is skipped; three resists skip a monster", CombatSkipAndCap);
         r.Add("debuff pass (combat): a new arrival mid-fight gets its debuffs between bolts at the same target", CombatArrival);
         r.Add("debuff pass (combat): a monster on you is debuffed and attacked first; the pet summon waits for the pass", CombatOnYouAndPets);
+        r.Add("debuffs only: every monster gets its debuffs, then no attack spell; a late one is debuffed at once", DebuffsOnly);
+        r.Add("vulned monsters first: one with a vuln effect on it is picked, Target Lock gives way; off: as always", VulnedFirst);
         r.Add("debuff pass: the setting is off by default, copied, sent and set like the others", Setting);
     }
 
@@ -282,6 +284,54 @@ internal static class DebuffPassTests
         Check.Eq(Describe(off.RunUntilBolt()),
             "A:Imperil Other VI, A:Fire Vulnerability Other VI, A:Flame Bolt VI", "setting off: only the target is debuffed, as before");
         Check.False(FakeHost.Logs.Any(l => l.StartsWith("[DebuffPass]", StringComparison.Ordinal)), "and the pass says nothing");
+    }
+
+    private static void DebuffsOnly()
+    {
+        var r = new Rig(on: false);
+        r.S.DebuffsOnly = true;
+        Check.Eq(Describe(r.RunUntilBolt()),
+            "A:Imperil Other VI, A:Fire Vulnerability Other VI, B:Imperil Other VI, B:Fire Vulnerability Other VI, " +
+            "C:Imperil Other VI, C:Fire Vulnerability Other VI", "all three debuffed, no bolt after");
+        Check.Eq(r.Cm.LastCombatSkipReason, "debuffs-only", "and it says why it waits");
+        Rig.Place(D, "Drudge Skulker", 8);
+        r.Scan();
+        Check.Eq(Describe(r.RunUntilBolt()), "D:Imperil Other VI, D:Fire Vulnerability Other VI", "one that walks in gets both, one after the other");
+
+        var off = new Rig(on: false);
+        Check.False(off.S.DebuffsOnly || off.S.VulnedFirst, "both off by default");
+        FakeHost.CombatModeValue = CombatMode.Melee;
+        off.S.DebuffsOnly = true;
+        Check.False((bool)typeof(CombatManager).GetProperty("DebuffPassOn", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(off.Cm)!, "a melee fight is unchanged");
+        var kept = System.Text.Json.JsonSerializer.Deserialize(System.Text.Json.JsonSerializer.Serialize(new LegacyUiSettings { DebuffsOnly = true, VulnedFirst = true },
+            RynthAiJsonContext.Default.LegacyUiSettings), RynthAiJsonContext.Default.LegacyUiSettings);
+        Check.True(kept is { DebuffsOnly: true, VulnedFirst: true }, "saved and loaded with the profile");
+    }
+
+    private static void VulnedFirst()
+    {
+        static byte[] Effect(uint id, uint effect) => [.. BitConverter.GetBytes(id), .. BitConverter.GetBytes(effect), .. BitConverter.GetBytes(1f)];
+        foreach (bool locked in new[] { true, false })
+        {
+            var r = new Rig(on: false);
+            r.S.TargetLock = locked;
+            r.Cm.activeTargetId = 0;
+            r.Cm.HandleCombatTrigger();
+            Check.Eq(unchecked((uint)r.Cm.activeTargetId), A, "nothing vulned: the closest");
+            r.Cm.NoteEffect(Effect(C, 44));   // Fire Vulnerability on the farthest one
+            r.Cm.HandleCombatTrigger();
+            Check.Eq(unchecked((uint)r.Cm.activeTargetId), A, "setting off: kept");
+            r.S.VulnedFirst = true;
+            r.Cm.HandleCombatTrigger();
+            Check.Eq(unchecked((uint)r.Cm.activeTargetId), C, $"on (Target Lock {locked}): the vulned one");
+            r.Cm.NoteEffect(Effect(A, 44));
+            r.Cm.HandleCombatTrigger();
+            Check.Eq(unchecked((uint)r.Cm.activeTargetId), A, "both vulned: the usual choice between them (A is on us)");
+        }
+        var n = new Rig(on: false);
+        n.Cm.NoteEffect(Effect(B, 32));   // Harm's effect
+        n.Cm.NoteEffect(new byte[3]);
+        Check.False(n.Cm.IsVulned(unchecked((int)B)), "another spell's effect doesn't count");
     }
 
     private static void CombatSkipAndCap()

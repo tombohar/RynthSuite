@@ -1862,7 +1862,9 @@ public partial class CombatManager : IDisposable
     private static readonly Dictionary<string, string[]> DebuffSpells = new(StringComparer.OrdinalIgnoreCase)
     {
         { "Fester",    new[] { "Fester Other",                    "Decrepitude's Grasp" } },
-        { "Broadside", new[] { "Missile Weapon Ineptitude Other", "Broadside of a Barn" } },
+        // Broadside of a Barn is level 7 of Defenselessness (missile defense, category 40). The other
+        // levels cast Missile Weapon Ineptitude (its bow skill) until 2026-12-21.
+        { "Broadside", new[] { "Defenselessness Other",           "Broadside of a Barn" } },
         { "Gravity",   new[] { "Vulnerability Other",             "Gravity Well" } },
         { "Imperil",   new[] { "Imperil Other",                   "Gossamer Flesh" } },
         { "Yield",     new[] { "Magic Yield Other",               "Yield" } },
@@ -4508,7 +4510,7 @@ public partial class CombatManager : IDisposable
         // otherwise sideline a perfectly good target through no fault of its
         // own. Warmup is sub-second to ~2s, far under TargetNoProgressTimeoutSec.
         int noProgressTimeoutSec = _settings.TargetNoProgressTimeoutSec;
-        if (noProgressTimeoutSec > 0 && _targetLockedAt != DateTime.MinValue && !RaycastWarmingUp)
+        if (noProgressTimeoutSec > 0 && _targetLockedAt != DateTime.MinValue && !RaycastWarmingUp && !DebuffsOnlyNow)
         {
             DateTime refTime = _lastDamageDealtAt != DateTime.MinValue ? _lastDamageDealtAt : _targetLockedAt;
             if ((RynthClock.Now - refTime).TotalSeconds > noProgressTimeoutSec)
@@ -4843,7 +4845,7 @@ public partial class CombatManager : IDisposable
                 {
                     string elem = GetPreferredElement(targetObj, rule);
                     bool ownPending = HasPendingDebuffs(rule, elem);
-                    if (ownPending || _settings.DebuffAllBeforeAttacking)
+                    if (ownPending || DebuffPassOn)
                     {
                         int wandId = FindWandInItems();
                         // This quick swap (UseObject wand + Magic in one go) can't work with a
@@ -5697,11 +5699,14 @@ public partial class CombatManager : IDisposable
         double bestKey = 0;
         bool haveBest = false;
         ScannedTarget? incInScan = null;
+        // Vulned monsters first: with one of the top tier vulned, only vulned ones are candidates.
+        bool vulnedOnly = AnyVulnedCandidate(topPriority, anyInRange ? acquireRange : double.MaxValue);
         foreach (var c in _scannedTargets)
         {
             if (c.Id == _lockedTargetId) incInScan = c;
             if (PriorityOf(c.Id) < topPriority) continue;   // a higher-priority monster is in range
             if (anyInRange && c.Distance > acquireRange) continue;
+            if (vulnedOnly && !IsVulned(c.Id)) continue;
             double key = SchemeKey(scheme, c);
             if (!haveBest || BetterCandidate(key, c, bestKey, best)) { best = c; bestKey = key; haveBest = true; }
         }
@@ -5753,7 +5758,12 @@ public partial class CombatManager : IDisposable
         }
 
         string? switchWhy = null;
-        if (_lockedTargetId != 0 && invalidWhy == null)
+        if (vulnedOnly && _lockedTargetId != 0 && invalidWhy == null && !IsVulned(_lockedTargetId) && _lockedPriority <= topPriority)
+        {
+            if (AttackInFlightAtLocked(now)) return;
+            switchWhy = "Vulned monsters first: it has no vulnerability on it and another has";
+        }
+        else if (_lockedTargetId != 0 && invalidWhy == null)
         {
             // Target Lock on: keep it until it is no longer valid. A higher priority it holds off is
             // logged once per pair, so a report shows the lock, not a priority ignored.
@@ -6516,6 +6526,7 @@ public partial class CombatManager : IDisposable
     // ── Weapons Back After Heals (RearmAfterVitals) ─────────────────────────────
     // The weapons of the last swing (main hand, off hand; 0 = none), and the vitals spell re-armed for.
     private int _fightMainId, _fightOffId;
+    private DateTime _fightWeaponsAt = DateTime.MinValue;
     private DateTime _rearmedFor = DateTime.MinValue, _rearmStartedAt = DateTime.MinValue;
     private const double RearmSettleMs = 1000, RearmGiveUpMs = 15_000;
 
@@ -6531,6 +6542,7 @@ public partial class CombatManager : IDisposable
         if (main == 0 || WeaponKind(main) == CombatMode.Magic) return;
         _fightMainId = main;
         _fightOffId = OffhandInSlot();
+        _fightWeaponsAt = RynthClock.Now;
     }
 
     /// <summary>
@@ -8685,6 +8697,13 @@ public partial class CombatManager : IDisposable
         return rule ?? DefaultMonsterRule();
     }
 
+    /// <summary>The expression-only rule combat follows for this monster, or null (a name rule or Default covers it).</summary>
+    internal MonsterRule? ExpressionRuleFor(int targetId)
+    {
+        var rule = GetRuleForTarget(_worldFilter[targetId]);
+        return rule != null && MonsterRuleMatch.IsExpressionOnly(rule.Name) ? rule : null;
+    }
+
     /// <summary>
     /// The Monsters rule for a monster known only by name (no expression is evaluated: a named rule
     /// matches by name alone), else the DEFAULT row. Pets and /ra equipfor use it.
@@ -8796,13 +8815,20 @@ public partial class CombatManager : IDisposable
 
         // Debuff every monster in range before attacking (CombatManager.DebuffPass.cs): the next
         // monster's debuff instead of the attack, while the pass has one.
-        if (_settings.DebuffAllBeforeAttacking && TryDebuffPassCast()) return;
+        if (DebuffPassOn && TryDebuffPassCast()) return;
 
         // Swap to a wand for debuffs: the wand is out for the debuffs only. Nothing else is cast; the
         // detour sees nothing left and the weapons go back (CombatManager.DebuffWand.cs).
         if (DetourActive)
         {
             LastCombatSkipReason = "debuff-wand-detour"; // D4 record-only
+            return;
+        }
+
+        // Debuffs only (no attack spells): everything in range has its debuffs, so wait for one to run out.
+        if (DebuffsOnlyNow)
+        {
+            LastCombatSkipReason = "debuffs-only"; // D4 record-only
             return;
         }
 

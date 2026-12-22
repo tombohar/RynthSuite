@@ -60,6 +60,7 @@ internal static class OffhandTests
         r.Add("offhand: None -> hands off (a worn shield is never taken off)", NoneHandsOff);
         r.Add("offhand (#rynth-issues 11-28): after buffing stowed both dual-wield weapons, the old main one goes back in the off hand", DualPairBackAfterBuff);
         r.Add("offhand (#rynth-issues 11-28): a shield buffing took off goes back on under a rule's Offhand None (an empty off hand only)", StowedShieldBackUnderNone);
+        r.Add("offhand (#rynth-issues, again 2026-12-16): the shield lost with a death goes back on once it is out of the corpse", ShieldBackAfterDeath);
         r.Add("offhand (R-20261210-070737-27ff): a thrown weapon that does not stack is Thrown by its combat style, and gets its stowed shield put back; a bow is still a Launcher", ThrownByStyle);
         r.Add("offhand: an unlisted shield is never wielded", UnlistedNeverUsed);
         r.Add("offhand: no flip-flop, and a retry cap", NoFlipFlop);
@@ -351,6 +352,43 @@ internal static class OffhandTests
         Rig.Wield(Round, ShieldSlot);
         busy.C.NoteOffhandStowed(unchecked((int)Shield));
         Check.Eq(busy.C.OffhandPlanFor(busy.Target, busy.S.MonsterRules[1], unchecked((int)Sword)).Id, 0, "None and a worn shield: left alone");
+    }
+
+    private static void ShieldBackAfterDeath()
+    {
+        var rig = new Rig(contents: true, tracker: true);
+        rig.List(Sword);                               // the shield isn't listed: nothing else would plan it
+        FakeHost.Equipped[Shield] = (uint)ShieldSlot;
+        rig.C.NotePlayerDeath();
+        Check.True(FakeHost.Logs.Any(l => l.Contains("died with") && l.Contains("Kite Shield")), "the shield worn at the death is remembered");
+        FakeHost.Equipped.Remove(Shield);
+        FakeHost.Containers[Shield] = 0x80009999;  // in the corpse
+        int plan = rig.C.OffhandPlanFor(rig.Target, null, unchecked((int)Sword)).Id;
+        Check.Eq(plan, 0, "in the corpse: nothing to put on");
+        System.Threading.Thread.Sleep(300);
+        FakeHost.Containers[Shield] = Player;      // looted back
+        var back = rig.C.OffhandPlanFor(rig.Target, null, unchecked((int)Sword));
+        Check.Eq(unchecked((uint)back.Id), Shield, "in the pack again: the shield goes back on (" + back.Source + ")");
+
+        // Died with buffing's wand out: the last swing's off hand counts.
+        var mid = new Rig(contents: true, tracker: true);
+        mid.List(Sword);
+        SetFightWeapons(mid, Sword, Shield);
+        typeof(CombatManager).GetField("_fightWeaponsAt", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(mid.C, RynthClock.Now);
+        FakeHost.Containers[Shield] = Player;
+        mid.C.NotePlayerDeath();
+        Check.Eq(unchecked((uint)mid.C.OffhandPlanFor(mid.Target, null, unchecked((int)Sword)).Id), Shield, "died with the hands empty mid-swap: the shield of the last swing");
+
+        // Something else in the off hand since: forgotten.
+        var other = new Rig(contents: true, tracker: true);
+        other.List(Sword);
+        FakeHost.Equipped[Shield] = (uint)ShieldSlot;
+        other.C.NotePlayerDeath();
+        FakeHost.Equipped.Remove(Shield);
+        FakeHost.Equipped[Round] = (uint)ShieldSlot;
+        other.C.OffhandPlanFor(other.Target, null, unchecked((int)Sword));
+        FakeHost.Equipped.Remove(Round);
+        Check.Eq(other.C.OffhandPlanFor(other.Target, null, unchecked((int)Sword)).Id, 0, "the player put another shield on: the old one is left alone");
     }
 
     private static void OneHanderShield()

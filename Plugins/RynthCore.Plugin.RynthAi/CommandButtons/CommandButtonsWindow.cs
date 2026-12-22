@@ -15,7 +15,9 @@
 //  Edit view: the three lists as tabs; per button: move up / down, label,
 //  command (with a mark saying what it is, or why it can't be sent), colour,
 //  Ask, Send now and Remove; Add button; Copy from another character (this
-//  character's tab); the grid's columns and button size.
+//  character's tab); the grid's columns and button size, and Compact: just the
+//  buttons over the game, with a strip of dots on their left to drag them by
+//  (frameless window; right-click a button or the strip to edit).
 //
 //  AC's render thread. Edits go straight into the lists under the set's lock and
 //  mark them changed (the tick saves them a moment later); presses are queued
@@ -66,17 +68,36 @@ internal sealed class CommandButtonsWindow
         "/lua start threads, /rdef weapons, /loc), an emote (*wave*, *snow angel*), a server command (@home) " +
         "or plain text (said aloud).\n\n" +
         "The pencil opens the edit view: a label and a command for each button, its colour, and Ask (it asks " +
-        "before it sends: for commands that are hard to take back). Columns and the button size are there too.\n\n" +
+        "before it sends: for commands that are hard to take back). Columns, the button size and Compact (just the buttons, no window around them) are there too.\n\n" +
         "Three lists: This character, This server (every character on this server) and All characters; the " +
         "grid shows all three. Copy from takes another character's buttons.\n\n" +
         "/ra buttons opens this window; /ra buttons list | add <label> = <command> | remove <n> | press <n> " +
         "(add \"server\" or \"all\" after buttons for the other lists). Command buttons is also in the " +
         "RynthAi window's options menu.";
 
-    public CommandButtonsWindow(CommandButtonSet set, Action<ButtonScope, int> press)
+    // Compact: the host moves the window by ImGui's last item (null: an engine without frameless windows).
+    private readonly Action? _drag;
+    private bool Compact => _drag != null && _set.Layout.Compact;
+    // The grid's own width, put back after the edit view widened a compact window.
+    private float _gridViewW;
+    private long _restoreUntilMs;
+
+    public CommandButtonsWindow(CommandButtonSet set, Action<ButtonScope, int> press, Action? drag = null)
     {
         _set = set;
         _press = press;
+        _drag = drag;
+    }
+
+    /// <summary>Compact: the drawn area at <paramref name="at"/> moves the window; a right-click on it edits.</summary>
+    private void DragArea(string id, Vector2 at, Vector2 size)
+    {
+        if (!Compact || size.X < 4 || size.Y < 4) return;
+        ImGui.SetCursorScreenPos(at);
+        ImGui.InvisibleButton(id, size);
+        _drag!();
+        if (!_edit && ImGui.IsItemClicked(ImGuiMouseButton.Right)) OpenEdit(ButtonScope.Character);
+        ImGui.SetItemTooltip(_edit ? "Drag to move." : "Drag to move. Right-click: edit the buttons, or turn Compact off.");
     }
 
     /// <summary>The header's note for a few seconds ("Sent: Start"). Any thread.</summary>
@@ -95,12 +116,21 @@ internal sealed class CommandButtonsWindow
     }
 
     /// <summary>Draws the window body into the current ImGui window and returns the size it would like. Render thread.</summary>
-    public Vector2 Draw()
+    public Vector2 Draw(bool popped = false)
     {
         _k = Math.Max(0.5f, Font(RynthUiFont.Ui11).FontSize / 11f);
         Vector2 origin = ImGui.GetCursorScreenPos();
         Vector2 size = ImGui.GetContentRegionAvail();
         Vector2 want = new(Px(_edit ? 680 : 360), Px(_edit ? 360 : 160));
+        if (Compact && !_edit && _set.Loaded)
+        {
+            lock (_set.Sync)
+            {
+                int count = 0;
+                for (int s = 0; s < 3; s++) count += _set.List((ButtonScope)s).Count;
+                if (count > 0) return DrawCompact(origin, size, count, popped);
+            }
+        }
         if (size.X < 60 || size.Y < 40) return want;
         ImDrawListPtr frame = ImGui.GetWindowDrawList();
         frame.AddRectFilled(origin, origin + size, Background, 4);
@@ -147,6 +177,7 @@ internal sealed class CommandButtonsWindow
             OpenEdit(ButtonScope.Character);
         ImGui.SetItemTooltip("Edit the buttons: add, remove, move, label, command, colour; columns and size.");
         HelpIcon(new Vector2(p.X + w - icon, p.Y), new Vector2(icon, h));
+        DragArea("##cb_draghead", p, new Vector2(w - 2 * icon - Px(8), h));
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + h + Px(4)));
         ImGui.Dummy(Vector2.Zero);
 
@@ -169,6 +200,7 @@ internal sealed class CommandButtonsWindow
             return want;
         }
 
+        _gridViewW = w + 12;
         ButtonLayout layout = _set.Layout;
         float bw = Px(layout.Width), bh = Px(layout.Height), gap = Px(4);
         int cols = ButtonLayout.ColumnsFor(layout.Columns, w, bw, gap);
@@ -178,6 +210,17 @@ internal sealed class CommandButtonsWindow
         float bodyH = Math.Max(bh, bottom - top);
         ImGui.BeginChild("##cb_grid", new Vector2(w, bodyH), ImGuiChildFlags.None, ImGuiWindowFlags.NoBackground);
         Vector2 g = ImGui.GetCursorScreenPos();
+        DrawButtons(g, cols, bw, bh, gap);
+        ImGui.SetCursorScreenPos(new Vector2(g.X, g.Y + gridH));
+        ImGui.Dummy(new Vector2(gridW, 0));
+        ImGui.EndChild();
+        // The size it would like: the grid with fixed columns; the window's width when they fit to it.
+        float wantW = layout.Columns > 0 ? gridW + 12 : w + 12;
+        return new Vector2(Math.Max(Px(160), wantW), h + Px(4) + gridH + 16);
+    }
+
+    private void DrawButtons(Vector2 g, int cols, float bw, float bh, float gap)
+    {
         int n = 0;
         for (int s = 0; s < 3; s++)
         {
@@ -199,12 +242,47 @@ internal sealed class CommandButtonsWindow
                     SafeImGui.SetTooltip(Tooltip(b, scope));
             }
         }
-        ImGui.SetCursorScreenPos(new Vector2(g.X, g.Y + gridH));
-        ImGui.Dummy(new Vector2(gridW, 0));
-        ImGui.EndChild();
-        // The size it would like: the grid with fixed columns; the window's width when they fit to it.
-        float wantW = layout.Columns > 0 ? gridW + 12 : w + 12;
-        return new Vector2(Math.Max(Px(160), wantW), h + Px(4) + gridH + 16);
+    }
+
+    /// <summary>
+    /// Compact (under the set's lock): the strip of dots that moves it, then the buttons; nothing else is
+    /// painted. Returns the size the host gives the window: the grid's (its own width with Auto columns).
+    /// </summary>
+    private Vector2 DrawCompact(Vector2 origin, Vector2 size, int total, bool popped)
+    {
+        ImDrawListPtr dl = ImGui.GetWindowDrawList();
+        if (popped) dl.AddRectFilled(origin, origin + size, Background);   // its own OS window: nothing behind it
+        using (PushFont(RynthUiFont.Ui11))
+        {
+            ButtonLayout layout = _set.Layout;
+            float bw = Px(layout.Width), bh = Px(layout.Height), gap = Px(4), strip = Px(10);
+            float left = strip + Px(2);
+            // Back from the edit view: the width the buttons had (Auto columns fit the width).
+            bool restoring = _restoreUntilMs != 0 && _gridViewW > 0 && Environment.TickCount64 < _restoreUntilMs
+                && Math.Abs(size.X - _gridViewW) > 2;
+            if (!restoring) { _restoreUntilMs = 0; _gridViewW = size.X; }
+            float avail = (restoring ? _gridViewW : size.X) - left;
+            int cols = Math.Min(total, ButtonLayout.ColumnsFor(layout.Columns, avail, bw, gap));
+            int rows = (total + cols - 1) / cols;
+            float gridW = cols * bw + (cols - 1) * gap, gridH = rows * bh + (rows - 1) * gap;
+
+            DragArea("##cb_dragstrip", origin, new Vector2(strip, gridH));
+            bool hot = ImGui.IsItemHovered();
+            dl.AddRectFilled(origin, origin + new Vector2(strip, gridH), WithAlpha(ButtonFill, hot ? 255u : 120u), 3);
+            float cy = origin.Y + gridH * 0.5f, step = Px(4), r = Math.Max(1f, Px(0.9f));
+            for (int i = -1; i <= 1; i++)
+                for (int j = 0; j < 2; j++)
+                    dl.AddCircleFilled(new Vector2(origin.X + strip * 0.5f + (j == 0 ? -Px(1.8f) : Px(1.8f)), cy + i * step), r, hot ? Text : Mute, 8);
+
+            DrawButtons(new Vector2(origin.X + left, origin.Y), cols, bw, bh, gap);
+            DrawConfirm();
+            // No header to say why a press wasn't sent: beside the mouse for a few seconds.
+            string note = _note;
+            if (note.Contains("not sent", StringComparison.Ordinal) && Environment.TickCount64 - Volatile.Read(ref _noteAtMs) < NoteMs)
+                SafeImGui.SetTooltip(note);
+            float wantW = layout.Columns > 0 ? left + gridW : restoring ? _gridViewW : size.X;
+            return new Vector2(wantW, gridH);
+        }
     }
 
     private static string Tooltip(CommandButton b, ButtonScope scope)
@@ -308,9 +386,13 @@ internal sealed class CommandButtonsWindow
         string done = "Done";
         float dw = ButtonWidth(done) + Px(8);
         if (Button("##cb_done", done, new Vector2(p.X + w - icon - Px(4) - dw, p.Y), new Vector2(dw, h), Text, ButtonFill, border: Accent))
+        {
             _edit = false;
+            _restoreUntilMs = Environment.TickCount64 + 1500;
+        }
         ImGui.SetItemTooltip("Back to the buttons (edits are saved as you make them).");
         HelpIcon(new Vector2(p.X + w - icon, p.Y), new Vector2(icon, h));
+        DragArea("##cb_dragtabs", new Vector2(x, p.Y), new Vector2(p.X + w - icon - Px(8) - dw - x, h));
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + h + Px(6)));
         ImGui.Dummy(Vector2.Zero);
     }
@@ -343,13 +425,22 @@ internal sealed class CommandButtonsWindow
 
         ImGui.PushStyleColor(ImGuiCol.FrameBg, Field);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(Px(4), Math.Max(1, (h - ImGui.GetFontSize()) * 0.5f)));
-        float slider = Math.Clamp((w - (x - p.X)) * 0.5f - Px(50), Px(70), Px(150));
+        const string compact = "Compact";
+        float compactW = _drag != null ? ButtonWidth(compact) + Px(8) : 0;
+        float slider = Math.Clamp((w - (x - p.X) - compactW) * 0.5f - Px(54), Px(60), Px(150));
         x = Slider(dl, x, p.Y, ty, slider, "Width", "##cb_w", l.Width, ButtonLayout.WidthMin, ButtonLayout.WidthMax, v => l.Width = v,
             "Each button's width.");
-        Slider(dl, x, p.Y, ty, slider, "Height", "##cb_h", l.Height, ButtonLayout.HeightMin, ButtonLayout.HeightMax, v => l.Height = v,
+        x = Slider(dl, x, p.Y, ty, slider, "Height", "##cb_h", l.Height, ButtonLayout.HeightMin, ButtonLayout.HeightMax, v => l.Height = v,
             "Each button's height.");
         ImGui.PopStyleVar();
         ImGui.PopStyleColor();
+        if (_drag != null)
+        {
+            if (Button("##cb_compact", compact, new Vector2(x, p.Y), new Vector2(compactW, h), l.Compact ? Text : Mute,
+                    l.Compact ? Selected : ButtonFill, border: l.Compact ? Accent : 0))
+                SetLayout(() => l.Compact = !l.Compact);
+            ImGui.SetItemTooltip("Just the buttons over the game: no header, frame or background. The strip of dots on their left\nmoves them; right-click it or a button to come back here.");
+        }
 
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + h + Px(6)));
         ImGui.Dummy(Vector2.Zero);

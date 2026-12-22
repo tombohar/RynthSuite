@@ -52,7 +52,7 @@ public partial class CombatManager
     {
         get
         {
-            if (!_settings.DebuffAllBeforeAttacking || !_settings.EnableCombat || _passState == null) return false;
+            if (!DebuffPassOn || !_settings.EnableCombat || _passState == null) return false;
             bool hold = _passState.Holding(RynthClock.Now);
             // Before the fight's first cast: only when the pass can run (no melee or missile weapon
             // out, nothing hitting you) and some monster in range has a debuff to get.
@@ -66,6 +66,11 @@ public partial class CombatManager
             return hold;
         }
     }
+
+    /// <summary>The pass runs: its own setting, or Debuffs only in Magic mode.</summary>
+    private bool DebuffPassOn => _settings.DebuffAllBeforeAttacking || DebuffsOnlyNow;
+    /// <summary>Debuffs only (no attack spells), in Magic mode.</summary>
+    private bool DebuffsOnlyNow => _settings.DebuffsOnly && CurrentCombatMode == CombatMode.Magic;
 
     private bool AnyInRangeNeedsDebuff()
     {
@@ -86,7 +91,7 @@ public partial class CombatManager
     /// <summary>AttackWithMagic, before the fight target's own debuffs: the fight's first cast begins the pass.</summary>
     private void BeginDebuffPass()
     {
-        if (!_settings.DebuffAllBeforeAttacking || _spellManager == null) return;
+        if (!DebuffPassOn || _spellManager == null) return;
         if (_passState != null && _passState.Phase != DebuffPass.Stage.Idle) return;
         FillPassCandidates();
         DebuffPassState.Begin(_passCandidates, RynthClock.Now);
@@ -95,7 +100,7 @@ public partial class CombatManager
     /// <summary>ScanNearbyTargets, after the sort: the pass sees who is in range.</summary>
     private void ObserveDebuffPass()
     {
-        if (!_settings.DebuffAllBeforeAttacking)
+        if (!DebuffPassOn)
         {
             if (_passState != null && _passState.Phase != DebuffPass.Stage.Idle) _passState.Reset();
             return;
@@ -154,8 +159,9 @@ public partial class CombatManager
     /// <summary>The monster the pass would debuff now, or 0 (attack). Setting off: 0.</summary>
     private int PassPick()
     {
-        if (!_settings.DebuffAllBeforeAttacking || _spellManager == null) return 0;
+        if (!DebuffPassOn || _spellManager == null) return 0;
         FillPassCandidates();
+        DebuffPassState.KeepAll = DebuffsOnlyNow;
         return DebuffPassState.Next(_passCandidates, activeTargetId,
             id => PassDebuffFor(id, out _, out _, out _, out _), MonsterOnYou(), RynthClock.Now);
     }

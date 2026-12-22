@@ -169,7 +169,8 @@ internal static class SectionsManifest
     /// </summary>
     public static string Build(IReadOnlyList<View> views, IReadOnlyList<Section> sections, bool dashboard = false, bool monsterStats = false,
         bool timedCommands = false, bool activeGear = false, bool featureSearch = false, bool acMaps = false,
-        bool commandButtons = false, bool tradeShop = false, bool dayNight = false, bool editors = false)
+        bool commandButtons = false, bool tradeShop = false, bool dayNight = false, bool editors = false,
+        bool commandButtonsCompact = false)
     {
         using var stream = new MemoryStream(4096);
         using (var w = new Utf8JsonWriter(stream))
@@ -281,10 +282,16 @@ internal static class SectionsManifest
                 w.WriteString("icon", RynthCore.Plugin.Shared.RynthUi.RynthIcons.SquaresFour);
                 w.WriteNumber("width", 380);
                 w.WriteNumber("height", 180);
-                w.WriteNumber("minWidth", 140);
-                w.WriteNumber("minHeight", 80);
+                w.WriteNumber("minWidth", commandButtonsCompact ? 40 : 140);
+                w.WriteNumber("minHeight", commandButtonsCompact ? 18 : 80);
                 w.WriteBoolean("bar", false);
                 w.WriteBoolean("edgeToEdge", true);
+                if (commandButtonsCompact)
+                {
+                    // Just the buttons: no header or background, and the window is the size they take.
+                    w.WriteString("chrome", "none");
+                    w.WriteBoolean("fitHeight", true);
+                }
                 w.WriteEndObject();
             }
             if (tradeShop)

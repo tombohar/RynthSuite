@@ -65,6 +65,7 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
         _radarRing = new RadarRingOverlay(Host, _settings);
         _slopes    = new SlopeOverlay(Host, _settings);
         _water     = new WaterOverlay(Host, _settings);
+        LoadMarkers();
 
         Host.Log("[RynthVision] Initialized" + (_hostsWindow ? " (draws the Vision window)" : " (RynthCore's own Vision panel)") +
                  ". Use the Vision panel, or /rv [radar|slopes|water|watertypes|debug|light].");
@@ -75,6 +76,7 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
     {
         _terrainAttempted = false;
         ResetLightPlace();
+        ResetMarkerServer();
     }
 
     public override void OnLogout() => Host.Log("[RynthVision] Logout.");
@@ -101,6 +103,8 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
         // The dungeon light runs in and out of the world (out of it, it clears the floor).
         TickLight(inWorld ? cellId : 0);
 
+        TickMarkers(inWorld, cellId, x, y, z);
+
         if (!Host.HasNav3D || !inWorld)
             return; // no overlays, or not in the world / portalspace
 
@@ -125,6 +129,7 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
         _radarRing?.Submit(ctx);
         _slopes?.Submit(ctx);
         _water?.Submit(ctx);
+        SubmitMarkers(ctx);
 
         if (_debug && (++_dbgTick % 30 == 0))
             LogPose();
@@ -192,6 +197,13 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
             return;
         }
 
+        // "/rv mark ..." (Markers/MarkCommand.cs): the names as typed, not lower case.
+        if (verb == VisionVerb.Mark)
+        {
+            QueueMarkCommand(text.Substring(3).Trim().Substring(4));
+            return;
+        }
+
         // The settings are the tick's (the Vision window reads the copy it publishes): toggles go through
         // its queue, like the window's own changes.
         Action<VisionSettings>? toggle;
@@ -208,7 +220,7 @@ public sealed partial class RynthVisionPlugin : RynthPluginBase
                 return;
             case VisionVerb.Status:     toggle = null; break;
             default:
-                Host.Log($"[RynthVision] Unknown option '{arg}'. Use radar | slopes | water | watertypes | debug | light.");
+                Host.Log($"[RynthVision] Unknown option '{arg}'. Use radar | slopes | water | watertypes | debug | light | mark.");
                 _reply.Fail(VisionCommands.Unknown(arg));
                 return;
         }

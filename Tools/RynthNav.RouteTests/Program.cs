@@ -73,6 +73,7 @@ internal static partial class Program
         RunInside();            // someone inside a dungeon (InsideTests.cs)
         RunFollow();            // walks keep to the trip's path (FollowTests.cs)
         RunCustomPortals();     // a custom server's own portals (CustomPortalTests.cs)
+        RunCustomVendors();     // vendors the Atlas doesn't have (CustomVendorTests.cs)
 
         Console.WriteLine();
         Console.WriteLine(_fails == 0 && _asserts > 0

@@ -1509,6 +1509,8 @@ internal sealed partial class LegacyDashboardRenderer
                 FightSelectedTarget        = s.FightSelectedTarget,
                 MeleeThroughWalls          = s.MeleeThroughWalls,
                 DebuffAllBeforeAttacking   = s.DebuffAllBeforeAttacking,
+                DebuffsOnly = s.DebuffsOnly,
+                VulnedFirst = s.VulnedFirst,
                 DebuffWithWandInMelee      = s.DebuffWithWandInMelee,
                 DebuffWandSkipWhenHit      = s.DebuffWandSkipWhenHit,
                 BuffWandPrefersDefense     = s.BuffWandPrefersDefense,
@@ -1840,6 +1842,8 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.FightSelectedTarget is bool fightSel) s.FightSelectedTarget = fightSel;             // absent = unchanged
             if (p.MeleeThroughWalls is bool meleeWalls) s.MeleeThroughWalls = meleeWalls;               // absent = unchanged
             if (p.DebuffAllBeforeAttacking is bool debuffAll) s.DebuffAllBeforeAttacking = debuffAll;  // absent = unchanged
+            if (p.DebuffsOnly is bool debuffsonly) s.DebuffsOnly = debuffsonly;  // absent = unchanged
+            if (p.VulnedFirst is bool vulnedfirst) s.VulnedFirst = vulnedfirst;  // absent = unchanged
             if (p.DebuffWithWandInMelee is bool debuffWand) s.DebuffWithWandInMelee = debuffWand;      // absent = unchanged
             if (p.DebuffWandSkipWhenHit is bool wandHit) s.DebuffWandSkipWhenHit = wandHit;           // absent = unchanged
             if (p.BuffWandPrefersDefense is bool wandDef) s.BuffWandPrefersDefense = wandDef;         // absent = unchanged
@@ -2434,6 +2438,8 @@ internal sealed partial class LegacyDashboardRenderer
         dst.FightSelectedTarget      = tmp.FightSelectedTarget;
         dst.MeleeThroughWalls        = tmp.MeleeThroughWalls;
         dst.DebuffAllBeforeAttacking = tmp.DebuffAllBeforeAttacking;
+        dst.DebuffsOnly = tmp.DebuffsOnly;
+        dst.VulnedFirst = tmp.VulnedFirst;
         dst.DebuffWithWandInMelee    = tmp.DebuffWithWandInMelee;
         dst.DebuffWandSkipWhenHit    = tmp.DebuffWandSkipWhenHit;
         dst.BuffWandPrefersDefense   = tmp.BuffWandPrefersDefense;

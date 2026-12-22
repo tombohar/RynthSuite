@@ -98,6 +98,9 @@ internal sealed class DebuffPass
         }
     }
 
+    /// <summary>Debuffs only: there is no attack to get to, so every monster in range is kept debuffed (no time cap, no turns).</summary>
+    public bool KeepAll { get; set; }
+
     /// <summary>
     /// The monster to debuff now, or 0 to attack (or when there is nothing to do). Starts the pass at
     /// a fight's first call and ends it when every monster has its debuffs, is given up on, or time is
@@ -108,6 +111,13 @@ internal sealed class DebuffPass
     {
         Begin(nearestFirst, now);
         if (Phase == Stage.Idle) return 0;
+
+        if (KeepAll)
+        {
+            foreach (int id in nearestFirst)
+                if (id != fightTarget && Eligible(id) && needsDebuff(id)) return id;
+            return 0;
+        }
 
         if (Phase == Stage.Debuffing)
         {

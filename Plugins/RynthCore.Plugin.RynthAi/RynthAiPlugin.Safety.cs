@@ -49,7 +49,7 @@ public sealed partial class RynthAiPlugin
 
     /// <summary>
     /// The respawn edge with Leave Game On Death armed (R-20261202-160920-52c7): the macro stops, then the
-    /// client logs out (1: /logout, as /mt logout) or the game closes (2: /rc quit, as /mt quit). After the
+    /// client logs out (1: /rc logout, as /mt logout) or the game closes (2: /rc quit, as /mt quit). After the
     /// respawn, not at the death: AC is in portal space to the lifestone until then. True when it left (or tried).
     /// </summary>
     private bool LogOutAfterDeath()
@@ -68,8 +68,8 @@ public sealed partial class RynthAiPlugin
         }
         ChatLine(exit ? "[RynthAi] You died - closing the game (Leave Game On Death: exit the game)."
                       : "[RynthAi] You died - logging out (Leave Game On Death: log out).");
-        Log($"[RynthAi] Leave Game On Death: {(exit ? "/rc quit" : "/logout")} after the respawn.");
-        Host.InvokeChatParser(exit ? "/rc quit" : "/logout");
+        Log($"[RynthAi] Leave Game On Death: {(exit ? "/rc quit" : "/rc logout")} after the respawn.");
+        Host.InvokeChatParser(exit ? "/rc quit" : "/rc logout");   // AC has no /logout: the server answered "unknown command"
         return true;
     }
 
@@ -125,6 +125,7 @@ public sealed partial class RynthAiPlugin
                     && maxHp > 0 && hp == 0;
         if (dead)
         {
+            if (_deathHoldUntil != long.MaxValue) _combatManager?.NotePlayerDeath();   // once per death: the off hand it goes back to
             _deathHoldUntil = long.MaxValue;
             _lastDeathAt = now;
             _metaManager?.OnPlayerDeath();   // the meta's Death condition sees it after the hold

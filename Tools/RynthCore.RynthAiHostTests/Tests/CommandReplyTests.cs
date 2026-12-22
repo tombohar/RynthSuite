@@ -26,7 +26,7 @@ internal static class CommandReplyTests
     public static void Register(Runner r)
     {
         r.Add("command replies: CommandReply - typed always answers, a script's success is quiet, errors once a minute", HelperRules);
-        r.Add("leave game on death (R-20261202-160920-52c7): armed at a death with the macro on; at the respawn /logout (1) or /rc quit (2); off or macro off: nothing; the setting saves, bridges, maps", LogOutOnDeath);
+        r.Add("leave game on death (R-20261202-160920-52c7): armed at a death with the macro on; at the respawn /rc logout (1) or /rc quit (2); off or macro off: nothing; the setting saves, bridges, maps", LogOutOnDeath);
         r.Add("day/night timer (R-20261202-122606-0b16): RynthAi's now - its window in the manifest, /ra daynight show|hide|clear|box, /rdef's hand-over", DayNightInRynthAi);
         r.Add("command replies: every typed command answers in chat, never with the catch-all line", TypedAlwaysAnswers);
         r.Add("command replies: a typed command's wrong form answers with a failure line (the failure colour)", TypedWrongFormsFail);
@@ -543,7 +543,7 @@ internal static class CommandReplyTests
         }
 
         // 1 = log out, 2 = exit the game.
-        foreach (var (mode, cmd, said) in new[] { (1, "/logout", "logging out"), (2, "/rc quit", "closing the game") })
+        foreach (var (mode, cmd, said) in new[] { (1, "/rc logout", "logging out"), (2, "/rc quit", "closing the game") })
         {
             using var rig = new Rig();
             rig.S.LeaveGameOnDeath = mode;
@@ -553,7 +553,7 @@ internal static class CommandReplyTests
             Check.False(FakeHost.ChatCommands.Contains(cmd), $"mode {mode}: nothing at the death (AC is going to the lifestone)");
             var lines = Rig.Lines(() => Check.True((bool)rig.Call("LogOutAfterDeath")!, $"mode {mode}: the respawn: leaves"));
             Check.True(FakeHost.ChatCommands.Contains(cmd), $"mode {mode}: {cmd} sent: " + string.Join(" | ", FakeHost.ChatCommands));
-            Check.Eq(FakeHost.ChatCommands.Count(c => c is "/logout" or "/rc quit"), 1, $"mode {mode}: only that one");
+            Check.Eq(FakeHost.ChatCommands.Count(c => c is "/rc logout" or "/rc quit"), 1, $"mode {mode}: only that one");
             Check.False(rig.S.IsMacroRunning, $"mode {mode}: the macro stopped");
             Check.True(lines.Any(l => l.Text.Contains(said, StringComparison.Ordinal)), $"mode {mode}: said in chat");
             Check.False((bool)rig.Call("LogOutAfterDeath")!, $"mode {mode}: once only");
@@ -563,7 +563,7 @@ internal static class CommandReplyTests
             off.S.IsMacroRunning = true;
             Die(off);
             Check.False((bool)off.Call("LogOutAfterDeath")!, "off (the default): nothing");
-            Check.False(FakeHost.ChatCommands.Any(c => c is "/logout" or "/rc quit"), "nothing sent");
+            Check.False(FakeHost.ChatCommands.Any(c => c is "/rc logout" or "/rc quit"), "nothing sent");
         }
         using (var idle = new Rig())
         {

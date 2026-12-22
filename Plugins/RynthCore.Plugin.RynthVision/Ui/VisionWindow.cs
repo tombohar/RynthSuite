@@ -2,9 +2,10 @@
 //  RynthVision - Ui/VisionWindow.cs
 //  The Vision window, drawn whole by RynthVision (2026-10-27; it takes the
 //  engine's Vision panel's place, Ui/VisionManifest.cs). Owner's layer rule:
-//  the plugin owns its screens. Four tabs, the engine's three as they were
+//  the plugin owns its screens. Five tabs, the engine's three as they were
 //  (RynthCore ImGui/Panels/VisionFace.cs: same rows, sizes, colours, fonts and
-//  saving) and the dungeon light:
+//  saving), the dungeon light and
+//  the world markers:
 //    Terrain      the overlays (radar ring, unclimbable slopes, impassable
 //                 water), colours (AARRGGBB hex + swatch) each with an opacity
 //                 slider (the colour's alpha byte), tuning sliders (Ctrl+click
@@ -15,7 +16,8 @@
 //    Light        the dungeon light (Light/DungeonLight.cs, c769ab1's Dungeon
 //                 Light window moved in here): on/off, what it does here
 //                 ("Lighting in a dungeon: ambient 20% -> 52%."), strength,
-//                 where, colour. /rv light show opens the window on this tab.
+//                 where, colour. /rv light show opens the window on this tab;
+//    Markers      the spots marked in the world (VisionWindow.Markers.cs, /rv mark).
 //
 //  Threads: AC's render thread. Terrain edits a private copy of the settings
 //  the tick published (SettingsView) and queues just the changed field for the
@@ -42,14 +44,14 @@ namespace RynthCore.Plugin.RynthVision.Ui;
 /// <summary>The settings the tick published for the window (a copy; <see cref="Version"/> bumps on every change).</summary>
 internal sealed record SettingsView(int Version, VisionSettings Settings);
 
-internal sealed class VisionWindow
+internal sealed partial class VisionWindow
 {
     private readonly RynthVisionPlugin _plugin;
     private readonly RynthCoreHost _host;
 
     // The engine face's section header colour (ARGB 0xFF7AB8F5).
     private static readonly Vector4 HeaderColor = Vec(Argb(0xFF7AB8F5));
-    private static readonly string[] TabIds = { "##vtab0", "##vtab1", "##vtab2", "##vtab3" };
+    private static readonly string[] TabIds = { "##vtab0", "##vtab1", "##vtab2", "##vtab3", "##vtab4" };
 
     private VisionTab _tab;
     private VisionSettings? _s;
@@ -95,6 +97,7 @@ internal sealed class VisionWindow
             {
                 case VisionTab.Terrain: _busy = DrawTerrain(w, room); break;
                 case VisionTab.Light: _busy = false; DrawLight(w, room); break;
+                case VisionTab.Markers: _busy = false; DrawMarkers(w, room); break;
                 default: _busy = false; DrawEngineTab(VisionFields.EngineTabKey(_tab)!, w, room); break;
             }
             ImGui.Unindent(6);
@@ -109,14 +112,19 @@ internal sealed class VisionWindow
         Vector2 p = ImGui.GetCursorScreenPos();
         float x = p.X;
         int n = VisionFields.TabNames.Length;
-        float bw = MathF.Floor((w - 4 * (n - 1)) / n);
+        // Each tab as wide as its name plus an equal share of what is left: five fit the narrowest window.
+        float text = 0;
+        foreach (string name in VisionFields.TabNames) text += ImGui.CalcTextSize(name).X;
+        float pad = (w - 4 * (n - 1) - text) / n;
         for (int i = 0; i < n; i++)
         {
+            float bw = MathF.Floor(ImGui.CalcTextSize(VisionFields.TabNames[i]).X + pad);
             bool sel = i == (int)_tab;
             if (Button(TabIds[i], VisionFields.TabNames[i], new Vector2(x, p.Y), new Vector2(bw, Px(24)), sel ? Accent : Mute,
                     sel ? Selected : ButtonFill, border: sel ? Accent : 0))
                 _tab = (VisionTab)i;
             if (i == (int)VisionTab.Light) SafeImGui.SetItemTooltip("Dungeon light: lights up dark dungeons (/rv light).");
+            if (i == (int)VisionTab.Markers) SafeImGui.SetItemTooltip("Spots you marked in the world (/rv mark).");
             x += bw + 4;
         }
         NextLine(p, Px(30));

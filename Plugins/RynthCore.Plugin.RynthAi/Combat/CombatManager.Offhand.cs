@@ -56,8 +56,46 @@ public partial class CombatManager
     private readonly HashSet<string> _offNoted = new();
     private const string DefaultOffhandSource = "Default offhand";
 
+    // The off hand worn when the character died: it may have dropped with the corpse, and nothing else
+    // remembers one that isn't in the Items list. Put back on once it is in the pack again.
+    private int _deathOffhandId;
+    private DateTime _deathOffhandAt = DateTime.MinValue;
+    private const double DeathOffhandMinutes = 60;
+
+    /// <summary>
+    /// The character died (forum report "offhand not always being equipped after buffing/dying", again
+    /// 2026-12-16; R fba1). What is in the off hand now, else what was there at the last swing.
+    /// </summary>
+    public void NotePlayerDeath()
+    {
+        int off = OffhandInSlot(fresh: true);
+        if (off == 0 && _stowedOffhandId != 0) off = _stowedOffhandId;
+        if (off == 0 && (RynthClock.Now - _fightWeaponsAt).TotalSeconds <= 120) off = _fightOffId;
+        if (off == 0) return;
+        _deathOffhandId = off;
+        _deathOffhandAt = RynthClock.Now;
+        _offSlotReadAt = DateTime.MinValue;   // read the hands again next time
+        _stowedOffhandId = 0;   // it may lie in the corpse now: OffhandToPutBack asks for it once it is carried
+        _host.Log($"[EquipDiag] died with 0x{(uint)off:X8} '{WeaponName(off)}' for the off hand: it goes back on once it is in the pack");
+    }
+
+    /// <summary>The off hand to put back: what RynthAi took off itself, else the one worn at a death, once carried again.</summary>
+    private int OffhandToPutBack(int offNow)
+    {
+        if (_deathOffhandId != 0)
+        {
+            // Worn again, or something else is: done. Its own slot read lags the death a moment, so not at once.
+            double sinceDeath = (RynthClock.Now - _deathOffhandAt).TotalSeconds;
+            if ((offNow != 0 && (offNow != _deathOffhandId || sinceDeath > 30)) || sinceDeath > DeathOffhandMinutes * 60) _deathOffhandId = 0;
+            else if (offNow == 0 && _stowedOffhandId == 0 && _worldFilter[_deathOffhandId] != null && _worldFilter.PlayerHas(_deathOffhandId) == true)
+                _stowedOffhandId = _deathOffhandId;
+        }
+        return _stowedOffhandId;
+    }
+
     private void ResetOffhandState()
     {
+        _deathOffhandId = 0;
         OffhandTracker.Reset();
         _offDequipPendingId = _offDequipTries = 0;
         _offDequipAt = _offDequipRestUntil = DateTime.MinValue;
@@ -249,7 +287,7 @@ public partial class CombatManager
         //    buffing goes by the global setting, so it took it off. What RynthAi took off itself
         //    goes back on whatever the mode; under None only into an empty off hand (it never takes
         //    anything off then).
-        int putBack = _stowedOffhandId;
+        int putBack = OffhandToPutBack(off);
         if (putBack != 0 && putBack == mainId && _fightOffId == mainId
             && _fightMainId != 0 && _fightMainId != mainId && _fightMainId != off)
             putBack = _fightMainId;

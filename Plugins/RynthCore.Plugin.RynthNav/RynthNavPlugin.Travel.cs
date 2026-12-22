@@ -121,6 +121,7 @@ public sealed partial class RynthNavPlugin
     private void InitTravel()
     {
         LoadCustomPortals();   // this server's own portals (RynthNavPlugin.CustomPortals.cs)
+        LoadCustomVendors();   // vendors the Atlas doesn't have (RynthNavPlugin.CustomVendors.cs)
         string path = NavFile("locations.json");
         Task.Run(() =>
         {
@@ -128,7 +129,7 @@ public sealed partial class RynthNavPlugin
             {
                 if (!File.Exists(path)) { _atlasStatus = "no locations.json in NavData"; return; }
                 Atlas a = Atlas.Load(path);
-                _atlas = a;
+                _baseAtlas = a;   // _atlas on the next tick, with this server's learned vendors (TickCustomVendors)
                 _atlasStatus = $"{a.Locations.Count} places";
                 Host.Log($"[RynthNav] Atlas: {a}");
             }
@@ -169,6 +170,7 @@ public sealed partial class RynthNavPlugin
         _trkHaveLast = false; _trkPortaling = false;
         _known = null; _charKey = "";
         SaveStores(force: true);
+        OnLogoutVendors();
         OnLogoutCustom();
     }
 
@@ -190,8 +192,10 @@ public sealed partial class RynthNavPlugin
                 if (l.OnMap && l.Cell.Length == 8 && uint.TryParse(l.Cell.AsSpan(0, 4), NumberStyles.HexNumber, null, out uint lb)) lbs.Add(lb);
             _mapLandblocks = lbs;
             _dungeonLandblocks = atlas.DungeonLandblocks();
+            int oldRecalls = _indexedAtlas?.Recalls.Count ?? 0;
             _indexedAtlas = atlas;
-            if (_known != null && atlas.Recalls.Count > 0) LogKnownRecalls(_known);
+            // Not when only a learned vendor joined it.
+            if (_known != null && atlas.Recalls.Count > 0 && oldRecalls != atlas.Recalls.Count) LogKnownRecalls(_known);
         }
         if (_charKey.Length == 0 && _hasPose) ResolveCharacter();
         if (now >= _nextKnownMs && _hasPose) RefreshKnownSpells(now);
@@ -208,6 +212,7 @@ public sealed partial class RynthNavPlugin
         TickInsideHandoff();   // the walk inside a dungeon, handed to RynthAi (RynthNavPlugin.Inside.cs)
 
         TickCustomPortals(now, save: now >= _nextSaveMs);   // RynthNavPlugin.CustomPortals.cs
+        TickCustomVendors(now, save: now >= _nextSaveMs);   // RynthNavPlugin.CustomVendors.cs
         if (now >= _nextSaveMs) { _nextSaveMs = now + 3000; SaveStores(force: false); }
         RebuildTravelJson();
     }
@@ -1077,6 +1082,7 @@ public sealed partial class RynthNavPlugin
         "/rnav atlas <search> — find places | fav [place] — favorite | recalls [on|off] | tie 1|2|lifestone\n" +
         "/rnav goto <coords> | preview <coords> | portals on|off | stop | here | load | test | navdata\n" +
         "/rnav portals scan [yd] | list | forget <name> | clear confirm | custom on|off — this server's own portals (a landing is learned the first time you take one)\n" +
+        "/rnav vendors on|off | list | forget <name> | clear confirm — vendors the map doesn't have (learned when you open their shop)\n" +
         "/rnav follow on|off — walks keep to the trip's path (the markers), or plan their own way to the route's crossings\n" +
         "/rnav pause — stop walking, keep the trip on the map (drive by hand meanwhile) | resume — carry on\n" +
         "/rnav times — how long this character's trips take (run speed, portals, recalls, portal space)\n" +
@@ -1119,6 +1125,7 @@ public sealed partial class RynthNavPlugin
             case "avoid": CmdAvoid(rest); break;
             case "aphus": CmdAphus(rest.Trim().ToLowerInvariant()); break;
             case "portals": CmdPortals(rest); break;   // on|off, and this server's own portals (RynthNavPlugin.CustomPortals.cs)
+            case "vendors": CmdVendors(rest); break;   // vendors the Atlas doesn't have (RynthNavPlugin.CustomVendors.cs)
             case "stop": DoMove(5); Say("stopped"); break;
             case "pause": CmdPause(); break;     // RynthNavPlugin.Pause.cs
             case "times": CmdTimes(); break;     // RynthNavPlugin.TripTime.cs

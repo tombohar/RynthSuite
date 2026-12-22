@@ -21,6 +21,7 @@ internal static class RuleMatchTests
         r.Add("rule match: the longest name the monster's contains wins, whatever the list order", LongestWins);
         r.Add("rule match: an exact name wins; equal lengths go by list order", ExactAndTies);
         r.Add("rule match: a false expression drops a rule; nameless expression rules only when no name matches", Expressions);
+        r.Add("rule match (R a041): a labelled expression rule matches by its expression alone, after the names", LabelledExpressions);
         r.Add("rule match: Default, blank names and no evaluator (the engine's view)", DefaultAndBlank);
         r.Add("rule match: RuleForName (pets, /ra equipfor) falls back to the Default row", RuleForNameDefault);
         r.Add("rule match: same file as RynthCore src\\Shared (when the sibling is checked out)", SameAsRynthCore);
@@ -77,6 +78,18 @@ internal static class RuleMatchTests
 
         var nameless = new List<R> { new("", "no"), new("", "yes"), new("", "yes") };
         Check.Eq(Pick(nameless, "Anything", Eval), 1, "nameless rules: the first true one in list order");
+    }
+
+    private static void LabelledExpressions()
+    {
+        // R a041: the panel names an expression-only rule "* species==Drudge" so the list can show it.
+        string label = MonsterRuleMatch.ExpressionLabel("species==Drudge");
+        Check.True(MonsterRuleMatch.IsExpressionOnly(label) && MonsterRuleMatch.IsExpressionOnly("") && !MonsterRuleMatch.IsExpressionOnly("Drudge"), "label: " + label);
+        var rules = new List<R> { new("Default"), new(label, "yes"), new("Drudge Slinker") };
+        Check.Eq(Pick(rules, "Banderling", e => true), 1, "matches by its expression, whatever the name");
+        Check.Eq(Pick(rules, "Drudge Slinker", e => true), 2, "a name rule still wins");
+        Check.Eq(Pick(rules, "Banderling", e => false), -1, "a false expression: no match");
+        Check.Eq(Pick(new List<R> { new(label) }, label, e => true), -1, "a label with no expression never matches");
     }
 
     private static void DefaultAndBlank()

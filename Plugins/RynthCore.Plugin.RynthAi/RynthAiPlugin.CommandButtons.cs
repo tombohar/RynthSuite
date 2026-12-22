@@ -232,7 +232,8 @@ public sealed partial class RynthAiPlugin
     // ── The window (render thread) ───────────────────────────────────────
 
     private CommandButtonsWindow NewButtonsWindow() =>
-        new(_buttons, (scope, index) => QueueDashAction(() => PressCommandButton(scope, index)));
+        new(_buttons, (scope, index) => QueueDashAction(() => PressCommandButton(scope, index)),
+            Host.HasFramelessWindows ? Host.PanelDragWithLastItem : null);
 
     /// <summary>
     /// RynthPluginRenderEmbed "window:commandbuttons": the Command Buttons window body, docked or popped out
@@ -247,7 +248,7 @@ public sealed partial class RynthAiPlugin
         try
         {
             _buttonsWindow ??= NewButtonsWindow();
-            want = _buttonsWindow.Draw();
+            want = _buttonsWindow.Draw(popped);
             _buttonsFailures = 0;
             return 1;
         }
@@ -264,4 +265,5 @@ public sealed partial class RynthAiPlugin
 
     /// <summary>The window goes in the sections manifest on an engine with plugin windows (v89).</summary>
     private bool CommandButtonsWindowWanted => Host.HasUiTheme && Host.HasSetPanelOpen;
+    private bool CommandButtonsCompact => Host.HasFramelessWindows && _buttons.Layout.Compact;
 }

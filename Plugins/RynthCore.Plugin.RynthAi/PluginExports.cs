@@ -324,6 +324,7 @@ public static unsafe class PluginExports
         {
             var msg = RynthCore.PluginSdk.Net.ServerMessage.FromCallback(opcode, data, length);
             if (msg.Opcode == RynthAiPlugin.UpdateMotionOpcode) { Runtime.Plugin?.NoteMotion(msg.Body); return; }   // follow
+            if (msg.Opcode == RynthAiPlugin.PlayEffectOpcode) { Runtime.Plugin?.NoteEffect(msg.Body); return; }   // vulned monsters first
             if (!msg.IsGameEvent) return;
             if (msg.EventType == RynthCore.PluginSdk.Net.GameEventType.TransientString
                 && RynthCore.PluginSdk.Net.SystemText.TryParse(msg.EventBody, true, out var text))

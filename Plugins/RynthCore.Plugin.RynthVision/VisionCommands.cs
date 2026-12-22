@@ -9,11 +9,11 @@ using RynthCore.Plugin.Shared;
 
 namespace RynthCore.Plugin.RynthVision;
 
-internal enum VisionVerb { Status, Radar, Slopes, Water, WaterTypes, Debug, Light, Unknown }
+internal enum VisionVerb { Status, Radar, Slopes, Water, WaterTypes, Debug, Light, Mark, Unknown }
 
 internal static class VisionCommands
 {
-    public const string Usage = "/rv [radar | slopes | water] (show or hide) | watertypes | debug | light ... (/rv light help)";
+    public const string Usage = "/rv [radar | slopes | water] (show or hide) | watertypes | debug | light ... (/rv light help) | mark ... (/rv mark help)";
 
     /// <summary>The words after "/rv" (lower case): the verb, and for light what follows it.</summary>
     public static VisionVerb Parse(string arg, out string lightArgs)
@@ -25,6 +25,7 @@ internal static class VisionCommands
             lightArgs = a.Substring(5);
             return VisionVerb.Light;
         }
+        if (a == "mark" || a.StartsWith("mark ", System.StringComparison.Ordinal)) return VisionVerb.Mark;   // Markers/MarkCommand.cs, with the name as typed
         return a switch
         {
             "" => VisionVerb.Status,

@@ -986,6 +986,13 @@ internal static class ExpressionTests
         Is(e, "getquestktrequired[killtask]", "50");
         qt.OnChatLine("Quest list is empty.");
         Is(e, "isrefreshingquests[]", "0");
+        // No refresh of ours running: a /myquests the player typed or RynthOracle sent is read too, and
+        // never eaten (R-20261221-141715-c3f4: a stipend picked up after login still read as ready).
+        Is(e, "getqueststatus[stipendtimer_0812]", "1");
+        Check.False(qt.OnChatLine($"stipendtimer_0812 - 5 solves ({recent})\"Stipend\" -1 604800"), "not eaten");
+        Is(e, "getqueststatus[stipendtimer_0812]", "0");
+        qt.OnChatLine($"Bob says, \"faked - 1 solves ({recent})\"x\" -1 604800\"");
+        Is(e, "testquestflag[faked]", "0");
     }
 
     private static void FellowshipDefaults()

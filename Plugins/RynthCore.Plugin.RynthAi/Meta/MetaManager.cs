@@ -1742,6 +1742,8 @@ internal sealed partial class MetaManager
         ["lootchestsmacrooff"]        = "LootChestsMacroOff",
         ["meleethroughwalls"]         = "MeleeThroughWalls",    // Settings > Combat > Targeting > Melee through walls
         ["debuffallbeforeattacking"]  = "DebuffAllBeforeAttacking",   // Settings > Combat > Targeting > Debuff every monster in range before attacking
+        ["debuffsonly"]  = "DebuffsOnly",   // Settings > Combat > Targeting > Debuffs only (no attack spells)
+        ["vulnedfirst"]  = "VulnedFirst",   // Settings > Combat > Targeting > Vulned monsters first
         ["lootnearbychests"]          = "LootNearbyChests",     // Settings > Looting > Loot Nearby Chests
         ["dooropenrange"]             = "OpenDoorRange",
         ["autofellowmanagement"]      = "AutoFellowMgmt",

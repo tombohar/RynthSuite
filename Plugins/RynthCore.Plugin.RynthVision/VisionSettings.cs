@@ -95,6 +95,11 @@ internal sealed class VisionSettings
     public uint LightColorArgb = Light.DungeonLight.DefaultColor;
     public int LightScope = (int)Light.LightScope.Dungeons;
 
+    // World markers (2026-12-21; Markers/WorldMarkers.cs): the spots the player marked, drawn within MarkerRange.
+    public bool ShowMarkers = true;
+    public const int MinMarkerRange = 20, MaxMarkerRange = 500;
+    public int MarkerRange = 150;
+
     // ── JSON bridge (manual build + JsonDocument parse — both AOT-safe) ───────
 
     /// <summary>
@@ -124,7 +129,9 @@ internal sealed class VisionSettings
             + $"\"light\":{(LightOn ? 1 : 0)},"
             + $"\"lightStrength\":{LightStrength},"
             + $"\"lightColor\":{LightColorArgb},"
-            + $"\"lightScope\":{LightScope}"
+            + $"\"lightScope\":{LightScope},"
+            + $"\"markers\":{(ShowMarkers ? 1 : 0)},"
+            + $"\"markerRange\":{MarkerRange}"
             + "}";
     }
 
@@ -159,6 +166,8 @@ internal sealed class VisionSettings
         if (r.TryGetProperty("lightStrength", out v)) LightStrength = Math.Clamp(v.GetInt32(), 0, 100);
         if (r.TryGetProperty("lightColor", out v))    LightColorArgb = 0xFF000000u | (v.GetUInt32() & 0x00FFFFFFu);
         if (r.TryGetProperty("lightScope", out v))    LightScope = Math.Clamp(v.GetInt32(), 0, 2);
+        if (r.TryGetProperty("markers", out v))       ShowMarkers = v.GetInt32() != 0;
+        if (r.TryGetProperty("markerRange", out v))   MarkerRange = Math.Clamp(v.GetInt32(), MinMarkerRange, MaxMarkerRange);
     }
 
     /// <summary>

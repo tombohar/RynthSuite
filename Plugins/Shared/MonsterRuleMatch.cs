@@ -21,6 +21,9 @@
 //    2. Only when no named rule matches: the first rule with no name whose match
 //       expression is true (list order).
 //    3. Nothing: the caller's Default (-1).
+//  A rule named "* <text>" (ExpressionOnlyPrefix) has no name to match either: the
+//  text is only its label in the panels, which tell rules apart by name, so a rule
+//  by species (species==Drudge) can be added, picked and edited (R-20261221-173558-a041).
 //  The Default row (named "Default") is never a match here. A rule with no name
 //  and no expression never matches. Names are matched as typed (not trimmed).
 // ============================================================================
@@ -37,6 +40,16 @@ internal static class MonsterRuleMatch
 
     /// <summary>True for the Default row's name (any case).</summary>
     public static bool IsDefault(string? name) => string.Equals(name, DefaultName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What an expression-only rule's label starts with.</summary>
+    public const string ExpressionOnlyPrefix = "*";
+
+    /// <summary>True for a rule matched by its expression alone: no name, or a "* label" one.</summary>
+    public static bool IsExpressionOnly(string? name) =>
+        string.IsNullOrWhiteSpace(name) || name.StartsWith(ExpressionOnlyPrefix, StringComparison.Ordinal);
+
+    /// <summary>The label a rule with no name gets from its expression ("* species==Drudge").</summary>
+    public static string ExpressionLabel(string expression) => ExpressionOnlyPrefix + " " + expression.Trim();
 
     /// <summary>
     /// The index of the rule that covers <paramref name="monsterName"/>, or -1 (the Default row
@@ -57,7 +70,7 @@ internal static class MonsterRuleMatch
         {
             T r = rules[i];
             string name = nameOf(r) ?? "";
-            if (string.IsNullOrWhiteSpace(name) || IsDefault(name)) continue;
+            if (IsExpressionOnly(name) || IsDefault(name)) continue;
             if (name.Length <= bestLen) continue;   // a longer (or earlier, equal) one already won
             if (monster.IndexOf(name, StringComparison.OrdinalIgnoreCase) < 0) continue;
             if (evaluate != null && expressionOf != null)
@@ -74,7 +87,7 @@ internal static class MonsterRuleMatch
         {
             T r = rules[i];
             string name = nameOf(r) ?? "";
-            if (!string.IsNullOrWhiteSpace(name)) continue;
+            if (!IsExpressionOnly(name)) continue;
             string expr = expressionOf(r) ?? "";
             if (string.IsNullOrWhiteSpace(expr)) continue;
             if (evaluate(r, expr)) return i;

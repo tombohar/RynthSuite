@@ -69,6 +69,15 @@ internal sealed class Atlas
         foreach (var l in locations) _byId[l.Id] = l;
     }
 
+    /// <summary>This Atlas with more places (this server's learned vendors, CustomVendors.cs). The original is unchanged.</summary>
+    public Atlas With(IReadOnlyCollection<AtlasLocation> more)
+    {
+        var all = new List<AtlasLocation>(Locations.Count + more.Count);
+        all.AddRange(Locations);
+        all.AddRange(more);
+        return new Atlas(all, new List<AtlasRecall>(Recalls), Generated, Path);
+    }
+
     private static List<AtlasLocation> RecallPlacesOf(List<AtlasRecall> recalls)
     {
         var places = new List<AtlasLocation>();

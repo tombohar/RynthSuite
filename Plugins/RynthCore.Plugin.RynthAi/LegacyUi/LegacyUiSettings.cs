@@ -392,7 +392,7 @@ public sealed class LegacyUiSettings
     public bool StopMacroOnDeath = false;
     // Leave Game On Death (2026-12-02, R-20261202-160920-52c7; a RynthAi setting with two choices, log out or
     // exit the game): after a death while the macro ran, once respawned
-    // and settled, the macro stops and 1 = the client logs out (/logout), 2 = the game closes (/rc quit).
+    // and settled, the macro stops and 1 = the client logs out (/rc logout), 2 = the game closes (/rc quit).
     // 0 = off (the default). Before Recall On Death and the corpse trip, which it skips.
     public int LeaveGameOnDeath = 0;
     // Recall On Death (RynthAiPlugin.DeathRecall.cs): after a death while the macro ran, once
@@ -491,6 +491,17 @@ public sealed class LegacyUiSettings
     public bool DebuffAllBeforeAttacking;
     internal const string DebuffAllBeforeAttackingTip =
         "Casts each monster's Monsters-rule debuffs on every monster in range, nearest first, before attacking any (/ra debuffall).";
+    // Debuffs only (no attack spells) (2026-12-21, off by default, the meta option debuffsonly).
+    public bool DebuffsOnly;
+    internal const string DebuffsOnlyTip =
+        "In Magic mode: casts the Monsters-rule debuffs on every monster in range, renews them as they run out, and never\n" +
+        "casts an attack spell. For a character that only vulns for the others. Melee and missile fights are unchanged.";
+    // Vulned monsters first (2026-12-21, off by default, the meta option vulnedfirst).
+    public bool VulnedFirst;
+    internal const string VulnedFirstTip =
+        "Among monsters of the same Monsters-rule priority in Monster Range, attacks one with a vulnerability or Imperil on it\n" +
+        "first, whoever cast it (seen by the spell's glow on the monster, for 4 minutes). Target Lock gives way to one. For the\n" +
+        "others in a group with one vuln caster. With none vulned, targets are picked as always.";
     // Swap to a wand for debuffs (2026-11-29, on by default since 2026-12-10, /ra debuffwand): a melee or missile fight
     // whose monster has debuffs due goes weapon -> peace -> wand -> Magic, casts them (and the pass's,
     // with DebuffAllBeforeAttacking), then peace -> weapons -> Melee/Missile. One detour per monster per
@@ -1879,6 +1890,8 @@ public sealed class SettingsBridgePayload
     public bool? FightSelectedTarget { get; set; }
     public bool? MeleeThroughWalls { get; set; }            // Melee through walls; absent (an engine without the row) = unchanged
     public bool? DebuffAllBeforeAttacking { get; set; }     // Debuff every monster in range before attacking; absent = unchanged
+    public bool? DebuffsOnly { get; set; }     // Debuffs only (no attack spells); absent = unchanged
+    public bool? VulnedFirst { get; set; }     // Vulned monsters first; absent = unchanged
     public bool? DebuffWithWandInMelee { get; set; }        // Swap to a wand for debuffs; absent (an engine without the row) = unchanged
     public bool? DebuffWandSkipWhenHit { get; set; }        // ... not while a monster is hitting you; absent = unchanged
     public bool? BuffWandPrefersDefense { get; set; }       // Buff with the best melee-defense wand; absent = unchanged

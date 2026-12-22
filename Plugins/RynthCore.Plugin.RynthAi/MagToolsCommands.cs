@@ -82,7 +82,9 @@ public sealed partial class RynthAiPlugin
             // ── Session ──────────────────────────────────────────────────────
             case "logoff":
             case "logout":
-                if (Host.HasInvokeChatParser) { Host.InvokeChatParser("/logout"); Reply.Answered(); }   // the client logs out
+                // "/logout" is no AC client command either (the server says it is unknown): the engine's
+                // /rc logout does what the game's own log out button does.
+                if (Host.HasInvokeChatParser) { Host.InvokeChatParser("/rc logout"); Reply.Answered(); }
                 else ReplyFail("[RynthAi] Can't log out: the chat parser isn't available.");
                 return true;
             case "quit":
@@ -255,6 +257,8 @@ public sealed partial class RynthAiPlugin
         ["lootchestsmacrooff"]        = "LootChestsMacroOff",
         ["meleethroughwalls"]         = "MeleeThroughWalls",    // Settings > Combat > Targeting > Melee through walls
         ["debuffallbeforeattacking"]  = "DebuffAllBeforeAttacking",   // Settings > Combat > Targeting > Debuff every monster in range before attacking
+        ["debuffsonly"]  = "DebuffsOnly",   // Settings > Combat > Targeting > Debuffs only (no attack spells)
+        ["vulnedfirst"]  = "VulnedFirst",   // Settings > Combat > Targeting > Vulned monsters first
         ["lootnearbychests"]          = "LootNearbyChests",     // Settings > Looting > Loot Nearby Chests
         ["dooropenrange"]             = "OpenDoorRange",
         ["autofellowmanagement"]      = "AutoFellowMgmt",

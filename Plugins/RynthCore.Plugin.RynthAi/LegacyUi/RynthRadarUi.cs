@@ -58,6 +58,7 @@ internal sealed class RynthRadarUi
 
     // PublicWeenieDesc._bitfield flags (as ExpressionEngine.ResolveEffectiveObjectClass).
     private const uint BfPlayer = 0x8, BfAttackable = 0x10, BfVendor = 0x200;
+    private const uint BfPlayerKiller = 0x20, BfPkLite = 0x2000000;
     private const uint TypeCreature = 0x10u, TypePortal = 0x10000u, TypeLifeStone = 0x10000000u;
     private const uint STypeLongDesc = 16u;
 
@@ -517,9 +518,13 @@ internal sealed class RynthRadarUi
         // Fellowship membership changes while you stand there: asked live (a cached id lookup).
         if (kind == KindPlayer && IsFellowId?.Invoke(wo.Id) == true)
             kind = KindFellow;
+        // Changes while they stand there too (a death takes it off for a while): asked live.
+        bool pk = kind == KindPlayer && _host.HasGetObjectBitfield
+            && _host.TryGetObjectBitfield((uint)wo.Id, out uint pbf) && (pbf & (BfPlayerKiller | BfPkLite)) != 0;
         payload.Markers.Add(new RadarMarker
         {
             Kind = kind,
+            Pk = pk,
             X = x, Y = y, Z = z,
             Label = wo.Name, // Dungeon Map labels; the Radar's hover tooltip
             Id = (uint)wo.Id,

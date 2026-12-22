@@ -387,6 +387,15 @@ internal static class CommandButtonsTests
             Check.False(win.GetProperty("bar").GetBoolean(), "no bar button (the options menu, /ra buttons and Find a Feature open it)");
             Check.True(win.GetProperty("icon").GetString()!.Length > 0, "an icon for its header");
         }
+        Check.False(with.Contains("chrome"), "a normal window unless Compact is on");
+        string compact = SectionsManifest.Build(SectionsManifest.Views(), SectionsManifest.OwnSections, commandButtons: true, commandButtonsCompact: true);
+        using (var doc = System.Text.Json.JsonDocument.Parse(compact))
+        {
+            var win = doc.RootElement.GetProperty("windows").EnumerateArray().Single();
+            Check.True(win.GetProperty("chrome").GetString() == "none" && win.GetProperty("fitHeight").GetBoolean(), "Compact: frameless, and sized by the buttons");
+        }
+        CommandButtonSet.Parse(CommandButtonSet.Serialize(new[] { B("Me", "/me") }, new ButtonLayout { Compact = true }), out ButtonLayout? saved);
+        Check.True(saved is { Compact: true } && saved.Clone().Compact, "Compact is saved with the character's layout");
         string all = SectionsManifest.Build(SectionsManifest.Views(), SectionsManifest.OwnSections,
             dashboard: true, monsterStats: true, timedCommands: true, activeGear: true, featureSearch: true, commandButtons: true);
         using (var doc = System.Text.Json.JsonDocument.Parse(all))

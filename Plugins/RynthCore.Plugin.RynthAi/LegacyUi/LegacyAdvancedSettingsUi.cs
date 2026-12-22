@@ -961,6 +961,12 @@ internal sealed class LegacyAdvancedSettingsUi
                 ImGui.Checkbox("Debuff every monster in range before attacking", ref _settings.DebuffAllBeforeAttacking);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip(LegacyUiSettings.DebuffAllBeforeAttackingTip);
+                ImGui.Checkbox("Debuffs only (no attack spells)", ref _settings.DebuffsOnly);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(LegacyUiSettings.DebuffsOnlyTip);
+                ImGui.Checkbox("Vulned monsters first", ref _settings.VulnedFirst);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(LegacyUiSettings.VulnedFirstTip);
 
                 ImGui.Spacing();
                 ImGui.Text("Corpse Acquisition (Yards)");

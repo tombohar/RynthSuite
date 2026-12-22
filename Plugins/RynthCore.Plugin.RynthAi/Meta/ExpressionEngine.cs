@@ -3811,6 +3811,8 @@ internal sealed partial class ExpressionEngine
             ["FightSelectedTarget"] = (() => B(s.FightSelectedTarget), v => s.FightSelectedTarget = ToDouble(v) != 0),
             ["MeleeThroughWalls"]   = (() => B(s.MeleeThroughWalls),   v => s.MeleeThroughWalls   = ToDouble(v) != 0),
             ["DebuffAllBeforeAttacking"] = (() => B(s.DebuffAllBeforeAttacking), v => s.DebuffAllBeforeAttacking = ToDouble(v) != 0),
+            ["DebuffsOnly"] = (() => B(s.DebuffsOnly), v => s.DebuffsOnly = ToDouble(v) != 0),
+            ["VulnedFirst"] = (() => B(s.VulnedFirst), v => s.VulnedFirst = ToDouble(v) != 0),
             ["DebuffWithWandInMelee"] = (() => B(s.DebuffWithWandInMelee), v => s.DebuffWithWandInMelee = ToDouble(v) != 0),
             ["DebuffWandSkipWhenHit"] = (() => B(s.DebuffWandSkipWhenHit), v => s.DebuffWandSkipWhenHit = ToDouble(v) != 0),
             ["BuffWandPrefersDefense"] = (() => B(s.BuffWandPrefersDefense), v => s.BuffWandPrefersDefense = ToDouble(v) != 0),

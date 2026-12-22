@@ -93,6 +93,8 @@ internal sealed class ButtonLayout
     public int Columns;
     public int Width = DefaultWidth;
     public int Height = DefaultHeight;
+    /// <summary>Just the buttons over the game: no header, frame or background (2026-12-21).</summary>
+    public bool Compact;
 
     public void Clamp()
     {
@@ -101,7 +103,7 @@ internal sealed class ButtonLayout
         Height = Math.Clamp(Height, HeightMin, HeightMax);
     }
 
-    public ButtonLayout Clone() => new() { Columns = Columns, Width = Width, Height = Height };
+    public ButtonLayout Clone() => new() { Columns = Columns, Width = Width, Height = Height, Compact = Compact };
 
     /// <summary>
     /// How many columns the grid draws: <paramref name="columns"/> when set (1-12), else as many
@@ -441,7 +443,7 @@ internal sealed class CommandButtonSet
     }
 
     // ── File format ─────────────────────────────────────────────────────
-    // {"version":1,"layout":{"columns","width","height"},"buttons":[{"label","command","color":"#RRGGBB","confirm"}]}
+    // {"version":1,"layout":{"columns","width","height","compact"},"buttons":[{"label","command","color":"#RRGGBB","confirm"}]}
     // "layout" only in a character's file; "color" left out for the theme's colour.
 
     public static string Serialize(IReadOnlyList<CommandButton> list, ButtonLayout? layout)
@@ -457,6 +459,7 @@ internal sealed class CommandButtonSet
                 w.WriteNumber("columns", layout.Columns);
                 w.WriteNumber("width", layout.Width);
                 w.WriteNumber("height", layout.Height);
+                if (layout.Compact) w.WriteBoolean("compact", true);
                 w.WriteEndObject();
             }
             w.WriteStartArray("buttons");
@@ -490,6 +493,7 @@ internal sealed class CommandButtonSet
                 Columns = Int(l, "columns", 0),
                 Width = Int(l, "width", ButtonLayout.DefaultWidth),
                 Height = Int(l, "height", ButtonLayout.DefaultHeight),
+                Compact = l.TryGetProperty("compact", out JsonElement compact) && compact.ValueKind == JsonValueKind.True,
             };
             layout.Clamp();
         }

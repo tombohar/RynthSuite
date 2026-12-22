@@ -1019,15 +1019,27 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// </summary>
     internal const uint UpdateMotionOpcode = 0xF74C;
     private uint[]? _gameEventsWanted;   // what Initialize asked for, kept for asking again
-    private bool _motionsWanted;
+    private bool _motionsWanted, _effectsWanted;
+    internal const uint PlayEffectOpcode = 0xF755;   // Vulned monsters first (CombatManager.VulnedFirst.cs)
 
     /// <summary>Each tick: the creatures' motions too while following (what the leader clicked), not otherwise: there are many.</summary>
-    private void TickFollowMotions(bool following)
+    /// <summary>... and the effects spells play on monsters while Vulned monsters first is on.</summary>
+    private void TickFollowMotions(bool following, bool effects)
     {
-        if (following == _motionsWanted || _gameEventsWanted == null) return;
+        if ((following == _motionsWanted && effects == _effectsWanted) || _gameEventsWanted == null) return;
         _motionsWanted = following;
-        Host.SetServerMessageInterest(following ? new[] { UpdateMotionOpcode } : ReadOnlySpan<uint>.Empty, _gameEventsWanted);
+        _effectsWanted = effects;
+        ReadOnlySpan<uint> opcodes = (following, effects) switch
+        {
+            (true, true) => new[] { UpdateMotionOpcode, PlayEffectOpcode },
+            (true, false) => new[] { UpdateMotionOpcode },
+            (false, true) => new[] { PlayEffectOpcode },
+            _ => ReadOnlySpan<uint>.Empty,
+        };
+        Host.SetServerMessageInterest(opcodes, _gameEventsWanted);
     }
+
+    internal void NoteEffect(ReadOnlySpan<byte> body) => _combatManager?.NoteEffect(body);
 
     internal void NoteMotion(ReadOnlySpan<byte> body) => _navigationEngine?.NoteMotion(body);
 
@@ -2062,7 +2074,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                     if (engaged && wantLoot && BoostLootFirst(settings)) engaged = false;
                     bool wantSalvage = _salvageManager != null && _salvageManager.IsBusy;
                     bool followActive = IsFollowActive(settings);
-                    TickFollowMotions(followActive);
+                    TickFollowMotions(followActive, settings.VulnedFirst);
                     bool wantNav = NavWantsTick(settings);
                     // Loot starvation: a lootable corpse in range has waited LootStarveMs behind
                     // combat and no monster is within LootStarveCloseYards. A busy spawn always
