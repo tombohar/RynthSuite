@@ -61,6 +61,9 @@ public sealed partial class RynthAiPlugin : IAcMapsHost
     bool IAcMapsHost.Scanning => Volatile.Read(ref _acScanning) != 0;
     AcMapSettings IAcMapsHost.Settings => AcSettings;
     IntPtr IAcMapsHost.Device => Host.D3DDevice;
+    bool IAcMapsHost.CanMakePictures => Host.HasCreateTexture;
+    IntPtr IAcMapsHost.MakePicture(ReadOnlySpan<byte> rgba, int width, int height) => Host.CreateTexture(rgba, width, height);
+    void IAcMapsHost.FreePicture(IntPtr texture) => Host.ReleaseTexture(texture);
     void IAcMapsHost.SetFolder(string folder) => SetAcMapsFolder(folder);
     void IAcMapsHost.Rescan() => StartAcScan();
     void IAcMapsHost.SetAnnounce(bool on) => SetAcMapsAnnounce(on);

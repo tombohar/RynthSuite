@@ -10,6 +10,11 @@
 //  not released, as HudIconCache does. Once every piece is made the decoded
 //  pixels are let go (the managed pool keeps its own copy; the client is
 //  32-bit): a new device after that asks for the image again (NeedsReload).
+//
+//  rynth-host has no D3D device (D3DDevice is zero there): each piece is then a
+//  picture the host makes from the piece's RGBA (plugin API v104 CreateTexture)
+//  and sends to the client the first time a frame draws it, at the piece's own
+//  size (no power-of-two padding, so its UV corner is 1,1).
 // ============================================================================
 using System;
 using System.Collections.Generic;
@@ -43,6 +48,7 @@ internal sealed unsafe class AcMapTexture
     private readonly Piece[] _pieces;
     private IntPtr _device;
     private int _made;
+    private IAcMapsHost? _pictures;            // rynth-host: the host that made the pieces (they go back to it)
 
     public AcMapTexture(DecodedImage image)
     {
@@ -74,10 +80,17 @@ internal sealed unsafe class AcMapTexture
     public bool Complete => _made >= _pieces.Length;
     public ReadOnlySpan<Piece> Pieces => _pieces;
 
-    /// <summary>Makes the next few pieces on <paramref name="device"/>. Render thread, once a frame while drawn.</summary>
-    public void Upload(IntPtr device)
+    /// <summary>
+    /// Makes the next few pieces on <paramref name="device"/>, or, with no device (rynth-host), as the host's pictures.
+    /// Render thread, once a frame while drawn.
+    /// </summary>
+    public void Upload(IntPtr device, IAcMapsHost? host = null)
     {
-        if (device == IntPtr.Zero) return;
+        if (device == IntPtr.Zero)
+        {
+            if (host is { CanMakePictures: true }) UploadToHost(host);
+            return;
+        }
         if (device != _device && _device != IntPtr.Zero && _pixels == null)
         {
             NeedsReload = true;
@@ -101,6 +114,48 @@ internal sealed unsafe class AcMapTexture
         if (_made >= _pieces.Length) _pixels = null;
     }
 
+    // rynth-host: the next few pieces as the host's pictures (RGBA at the piece's size).
+    private void UploadToHost(IAcMapsHost host)
+    {
+        _pictures = host;
+        int budget = TilesPerFrame;
+        for (int i = 0; i < _pieces.Length && budget > 0; i++)
+        {
+            if (_pieces[i].Tried) continue;
+            _pieces[i].Tried = true;
+            _pieces[i].Tex = MakeOnHost(host, ref _pieces[i]);
+            if (_pieces[i].Tex != IntPtr.Zero) _pieces[i].Uv1 = Vector2.One;
+            _made++;
+            budget--;
+        }
+        if (_made >= _pieces.Length) _pixels = null;
+    }
+
+    private IntPtr MakeOnHost(IAcMapsHost host, ref Piece p)
+    {
+        uint[]? pixels = _pixels;
+        if (pixels == null) return IntPtr.Zero;
+        try
+        {
+            var rgba = new byte[p.W * p.H * 4];
+            int o = 0;
+            for (int row = 0; row < p.H; row++)
+            {
+                int at = (p.Y + row) * _width + p.X;
+                for (int x = 0; x < p.W; x++, o += 4)
+                {
+                    uint c = pixels[at + x];                // A8R8G8B8
+                    rgba[o] = (byte)(c >> 16);
+                    rgba[o + 1] = (byte)(c >> 8);
+                    rgba[o + 2] = (byte)c;
+                    rgba[o + 3] = (byte)(c >> 24);
+                }
+            }
+            return host.MakePicture(rgba, p.W, p.H);
+        }
+        catch { return IntPtr.Zero; }
+    }
+
     /// <summary>Releases every texture. Render thread.</summary>
     public void Release()
     {
@@ -109,6 +164,11 @@ internal sealed unsafe class AcMapTexture
             IntPtr t = _pieces[i].Tex;
             _pieces[i].Tex = IntPtr.Zero;
             _pieces[i].Tried = false;
+            if (t != IntPtr.Zero && _pictures != null && _device == IntPtr.Zero)
+            {
+                try { _pictures.FreePicture(t); } catch { }
+                continue;
+            }
             if (t == IntPtr.Zero || _device == IntPtr.Zero) continue;
             try { ((delegate* unmanaged[Stdcall]<IntPtr, uint>)Slot(t, VtRelease))(t); } catch { }
         }

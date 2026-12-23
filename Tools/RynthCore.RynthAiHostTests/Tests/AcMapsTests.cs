@@ -37,6 +37,7 @@ internal static class AcMapsTests
         r.Add("acmaps: index from files: names from the list, name-only images, parts, problems", BuildIndex);
         r.Add("acmaps: scan a real folder (subfolders, other files skipped, missing folder)", ScanFolder);
         r.Add("acmaps: search maps by name or landblock", Search);
+        r.Add("acmaps: rynth-host (no D3D device): pieces as the host's pictures, RGBA, UV 1,1, given back on release", HostPictures);
         r.Add("acmaps: one spot places a floor at GoArrow's scale, north up", OneSpot);
         r.Add("acmaps: two spots measure the scale; pixel <-> position round trip", TwoSpots);
         r.Add("acmaps: floors are separate; near spot moves; third spot replaces the nearer", Floors);
@@ -378,6 +379,54 @@ internal static class AcMapsTests
         Check.False(tex.Complete, "nothing made without a device");
         tex.Upload(IntPtr.Zero);
         Check.False(tex.Complete, "no device: still nothing");
+    }
+
+    // rynth-host has no D3D device: each piece becomes a picture the host makes (plugin API v104 CreateTexture).
+    private sealed class PictureHost : IAcMapsHost
+    {
+        public readonly List<(int W, int H, byte[] Rgba)> Made = new();
+        public readonly List<IntPtr> Freed = new();
+        public AcMapIndex Index => throw new NotSupportedException();
+        public bool Scanning => false;
+        public AcMapSettings Settings => throw new NotSupportedException();
+        public void SetFolder(string folder) { }
+        public void Rescan() { }
+        public void SetAnnounce(bool on) { }
+        public void SaveSettings() { }
+        public bool TryPose(out uint cell, out float x, out float y, out float z, out float heading) { cell = 0; x = y = z = heading = 0; return false; }
+        public IntPtr Device => IntPtr.Zero;
+        public bool CanMakePictures => true;
+        public IntPtr MakePicture(ReadOnlySpan<byte> rgba, int width, int height)
+        {
+            Made.Add((width, height, rgba.ToArray()));
+            return (IntPtr)(0x10000 + Made.Count);
+        }
+        public void FreePicture(IntPtr texture) => Freed.Add(texture);
+    }
+
+    private static void HostPictures()
+    {
+        var px = new uint[600 * 300];
+        px[0] = 0x80FF2010u;                       // A8R8G8B8: alpha 0x80, red 0xFF, green 0x20, blue 0x10
+        var img = new DecodedImage { Width = 600, Height = 300, SourceWidth = 600, SourceHeight = 300, Pixels = px };
+        var tex = new AcMapTexture(img);
+        var host = new PictureHost();
+        for (int frame = 0; frame < 5 && !tex.Complete; frame++) tex.Upload(IntPtr.Zero, host);
+        Check.True(tex.Complete, "every piece made with no device");
+        Check.Eq(host.Made.Count, 2, "600 x 300 in 512 pieces: 2 pictures");
+        Check.True(host.Made[0].W == 512 && host.Made[0].H == 300 && host.Made[1].W == 88 && host.Made[1].H == 300,
+            $"each at the piece's own size: {host.Made[0].W}x{host.Made[0].H}, {host.Made[1].W}x{host.Made[1].H}");
+        byte[] first = host.Made[0].Rgba;
+        Check.True(first[0] == 0xFF && first[1] == 0x20 && first[2] == 0x10 && first[3] == 0x80,
+            $"A8R8G8B8 becomes RGBA: {first[0]:X2} {first[1]:X2} {first[2]:X2} {first[3]:X2}");
+        bool uvOne = true;
+        foreach (AcMapTexture.Piece piece in tex.Pieces) uvOne &= piece.Tex != IntPtr.Zero && piece.Uv1 == Vector2.One;
+        Check.True(uvOne, "no padding: every piece has a picture and UV 1,1");
+        tex.Release();
+        Check.Eq(host.Freed.Count, 2, "release gives both pictures back to the host");
+        var none = new AcMapTexture(img);
+        none.Upload(IntPtr.Zero, null);
+        Check.False(none.Complete, "no device and no host pictures: still nothing (as before)");
     }
 
     private static void Decode()
