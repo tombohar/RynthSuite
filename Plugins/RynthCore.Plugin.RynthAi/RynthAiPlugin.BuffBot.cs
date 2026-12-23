@@ -65,7 +65,6 @@ public sealed partial class RynthAiPlugin
     /// <summary>The buff bot's game side: RynthAi's object cache, fellowship, buffing and chat.</summary>
     private sealed class BuffBotHostGame : IBuffBotGame
     {
-        private const uint MonarchKey = 26;   // PropertyInstanceId Monarch
         private readonly RynthAiPlugin _p;
         private List<int>? _spells;
         private long _spellsAt = long.MinValue / 2;
@@ -99,18 +98,7 @@ public sealed partial class RynthAiPlugin
             return false;
         }
 
-        public bool IsAllegianceMember(uint id)
-        {
-            var host = _p.Host;
-            uint me = _p._playerId;
-            if (id == 0 || me == 0 || !host.HasGetObjectInstanceIdProperty) return false;
-            host.TryGetObjectInstanceIdProperty(me, MonarchKey, out uint myMonarch);
-            host.TryGetObjectInstanceIdProperty(id, MonarchKey, out uint theirMonarch);
-            if (myMonarch == 0 && theirMonarch == 0) return false;
-            uint mine = myMonarch != 0 ? myMonarch : me;       // a monarch has no monarch of their own
-            uint theirs = theirMonarch != 0 ? theirMonarch : id;
-            return mine == theirs;
-        }
+        public bool IsAllegianceMember(uint id) => Allegiance.Same(_p.Host, _p._playerId, id);
 
         public string FightReason() => _p.BuffBotFightReason();
 

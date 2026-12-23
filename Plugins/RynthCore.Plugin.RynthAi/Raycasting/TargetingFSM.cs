@@ -98,6 +98,20 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         // instead of 1.5 m so a narrow crest isn't stepped over - the rule Tools/RynthCore.LosProof uses.
         internal const float TerrainStepMeters = 0.5f, TerrainEndSkipMeters = 2.0f, TerrainClearance = -0.2f;
 
+        // ── Water (2026-12-22, R-20261222-195141-bfb4) ─────────────────────────────────────────
+        // AC stands a body in deep water 0.9 m under the landscape (0.45 m at its edge), so a chest there is 0.1 m
+        // above "the ground": inside the 0.2 m above, and every shot past 4 m between two bodies in water was "a hill
+        // between" (a mage walked to 4 m of each monster whatever Monster Range said). The path is lifted by what each
+        // end stands under the ground. Less than the minimum is a slope's own unevenness; more is not water (a cellar).
+        internal const float WaterSinkMin = 0.25f, WaterSinkMax = 1.0f;
+
+        /// <summary>How deep feet at <paramref name="feetZ"/> stand in water where the ground is at <paramref name="ground"/>; 0 = not in water.</summary>
+        internal static float WaterSink(float ground, float feetZ)
+        {
+            float sink = ground - feetZ;   // unknown ground (NaN): no water
+            return sink >= WaterSinkMin && sink <= WaterSinkMax ? sink : 0f;
+        }
+
         /// <summary>
         /// Outdoors, whether the ground rises above the path from <paramref name="a"/> to <paramref name="b"/>
         /// (chest heights, global meters); with <paramref name="sag"/> &gt; 0 the path bows up by that much at
@@ -336,7 +350,10 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                 if (!isDungeon)
                 {
                     float sag = missileArc && arc.Valid ? arc.MaxRiseAboveChord : 0f;
-                    if (TerrainBetween(missileArc ? launch : origin, targetPos, sag, out float along, out Vector3 ground))
+                    Vector3 from = missileArc ? launch : origin, to = targetPos;
+                    from.Z += WaterSink(_geoLoader.GetTerrainZWorld(origin.X, origin.Y), origin.Z - 1.0f);       // feet: chest - 1 m
+                    to.Z += WaterSink(_geoLoader.GetTerrainZWorld(targetPos.X, targetPos.Y), targetPos.Z - 1.0f);
+                    if (TerrainBetween(from, to, sag, out float along, out Vector3 ground))
                     {
                         detail.Checked = true;
                         detail.TerrainBlocked = true;

@@ -33,6 +33,7 @@ internal static class DebuffPassTests
         r.Add("debuff pass (combat): one that already has them is skipped; three resists skip a monster", CombatSkipAndCap);
         r.Add("debuff pass (combat): a new arrival mid-fight gets its debuffs between bolts at the same target", CombatArrival);
         r.Add("debuff pass (combat): a monster on you is debuffed and attacked first; the pet summon waits for the pass", CombatOnYouAndPets);
+        r.Add("debuffs (Nether attack): the Vuln is the element the monster takes best, not none", NetherVuln);
         r.Add("debuffs only: every monster gets its debuffs, then no attack spell; a late one is debuffed at once", DebuffsOnly);
         r.Add("vulned monsters first: one with a vuln effect on it is picked, Target Lock gives way; off: as always", VulnedFirst);
         r.Add("debuff pass: the setting is off by default, copied, sent and set like the others", Setting);
@@ -284,6 +285,25 @@ internal static class DebuffPassTests
         Check.Eq(Describe(off.RunUntilBolt()),
             "A:Imperil Other VI, A:Fire Vulnerability Other VI, A:Flame Bolt VI", "setting off: only the target is debuffed, as before");
         Check.False(FakeHost.Logs.Any(l => l.StartsWith("[DebuffPass]", StringComparison.Ordinal)), "and the pass says nothing");
+    }
+
+    // A Nether attack has no vuln spell of its own: the Vuln was left out without a word, and counted as still to come
+    // for ever (2026-12-22 #rynthsuite).
+    private static void NetherVuln()
+    {
+        List<(string, double)> order = [("Nether", 2.0), ("Cold", 1.5), ("Fire", 1.0)];
+        Check.Eq(CombatManager.VulnElementFrom(order), "Cold", "the best one with a vuln spell");
+        Check.Eq(CombatManager.VulnElementFrom([("Nether", 2.0), ("Cold", 0.0)]), "Slash", "nothing it takes: the fallback");
+        Check.Eq(CombatManager.VulnElementFrom(null), "Slash", "no ranking: the fallback");
+
+        var r = new Rig(on: false);
+        var pick = typeof(CombatManager).GetMethod("VulnElementFor", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        string For(MonsterRule rule, string element) => (string)pick.Invoke(r.Cm, new object[] { unchecked((int)A), rule, element })!;
+        Check.Eq(For(new MonsterRule { Vuln = true }, "Fire"), "Fire", "an element with a vuln: its own, as always");
+        string got = For(new MonsterRule { Vuln = true }, "Nether");
+        Check.True(got is not ("Nether" or ""), "Nether: another element's vuln (" + got + ")");
+        Check.Eq(For(new MonsterRule { Vuln = true }, "Nether"), got, "the same one every time");
+        Check.Eq(For(new MonsterRule { Vuln = true, ExVuln = "Fire" }, "Nether"), "", "an Extra Vuln chosen: that is the one");
     }
 
     private static void DebuffsOnly()

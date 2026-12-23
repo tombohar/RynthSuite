@@ -116,6 +116,13 @@ internal static class LosLineTests
         Check.True(TargetingFSM.TerrainBetween((x, y) => x is > 11.6f and < 12.2f ? PathZ(x) + 0.5f : PathZ(x) - 1.0f, a, b, 0f, out _, out _),
             "a narrow crest between the old samples: blocked");
         Check.False(TargetingFSM.TerrainBetween((x, y) => float.NaN, a, b, 0f, out _, out _), "no ground known: clear, as before");
+        // Standing in water (R-20261222-195141-bfb4): 0.9 m under the ground in deep water, 0.45 m at its edge.
+        Check.Eq(TargetingFSM.WaterSink(0f, -0.9f), 0.9f, "deep water");
+        Check.Eq(TargetingFSM.WaterSink(0f, -0.45f), 0.45f, "the edge");
+        Check.Eq(TargetingFSM.WaterSink(5f, 4.9f), 0f, "a slope's unevenness is not water");
+        Check.Eq(TargetingFSM.WaterSink(5f, 2f), 0f, "nor is a cellar");
+        Check.Eq(TargetingFSM.WaterSink(5f, 6f), 0f, "nor standing above the ground");
+        Check.Eq(TargetingFSM.WaterSink(float.NaN, 6f), 0f, "nor ground that isn't known");
     }
 
     private static void CombatOnOff()

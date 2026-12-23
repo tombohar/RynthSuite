@@ -525,6 +525,7 @@ internal sealed class RynthRadarUi
         {
             Kind = kind,
             Pk = pk,
+            Ally = kind == KindPlayer && Allegiance.Same(_host, _host.GetPlayerId(), (uint)wo.Id),   // people swear and break: asked live
             X = x, Y = y, Z = z,
             Label = wo.Name, // Dungeon Map labels; the Radar's hover tooltip
             Id = (uint)wo.Id,

@@ -9072,7 +9072,7 @@ public partial class CombatManager : IDisposable
     private bool NextDebuffFor(int targetId, MonsterRule rule, string element, DateTime now,
         out string key, out int spellId, out int tier, out bool renewal)
     {
-        foreach (var debuffKey in BuildDebuffList(rule, element))
+        foreach (var debuffKey in BuildDebuffList(rule, VulnElementFor(targetId, rule, element)))
         {
             if (_debuffs.IsOn(targetId, debuffKey, now)) continue;
             int id;
@@ -9124,7 +9124,7 @@ public partial class CombatManager : IDisposable
     {
         if (rule == null) return false;
         DateTime now = RynthClock.Now;
-        foreach (var debuffKey in BuildDebuffList(rule, element))
+        foreach (var debuffKey in BuildDebuffList(rule, VulnElementFor(activeTargetId, rule, element)))
             if (!_debuffs.IsOn(activeTargetId, debuffKey, now)) return true;
         return false;
     }
@@ -9185,11 +9185,32 @@ public partial class CombatManager : IDisposable
         return AttackMagicTrained || !IsWandObject(wo);
     }
 
-    private static List<string> BuildDebuffList(MonsterRule rule, string element)
+    /// <summary>
+    /// The element of the rule's Vuln for this monster: the attack's own; for an attack with no vuln spell (Nether),
+    /// the element the monster takes best that has one. "" = none to cast: an Extra Vuln is chosen, which is then the
+    /// one. Nether used to be skipped without a word, and counted as a debuff still to come for ever (2026-12-22).
+    /// </summary>
+    private string VulnElementFor(int targetId, MonsterRule rule, string element)
+    {
+        if (!rule.Vuln || VulnSpells.ContainsKey(element)) return element;
+        if (!string.IsNullOrEmpty(rule.ExVuln) && !rule.ExVuln.Equals("None", StringComparison.OrdinalIgnoreCase)) return "";
+        return VulnElementFrom(WeaknessFor(_worldFilter[targetId])?.Order);
+    }
+
+    /// <summary>The first element of a ranking (best first) that has a vuln spell; no ranking: the usual fallback order's.</summary>
+    internal static string VulnElementFrom(List<(string Element, double Mult)>? order)
+    {
+        if (order != null)
+            foreach (var (e, mult) in order)
+                if (mult > 0 && VulnSpells.ContainsKey(e)) return e;
+        return WeaponPlanner.FallbackOrder[0];
+    }
+
+    private static List<string> BuildDebuffList(MonsterRule rule, string vulnElement)
     {
         var list = new List<string>();
         if (rule.Imperil)   list.Add("Imperil");
-        if (rule.Vuln)      list.Add("Vuln:" + element);
+        if (rule.Vuln && vulnElement.Length > 0) list.Add("Vuln:" + vulnElement);
         if (!string.IsNullOrEmpty(rule.ExVuln) && !rule.ExVuln.Equals("None", StringComparison.OrdinalIgnoreCase))
             list.Add("Vuln:" + rule.ExVuln);
         if (rule.Fester)    list.Add("Fester");
