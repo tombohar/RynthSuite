@@ -526,7 +526,14 @@ public sealed partial class RynthAiPlugin
             }
         }
 
-        if (targetId == 0)
+        bool untargeted = IsUntargetedSpell(spellId);
+        if (untargeted)
+        {
+            // Rings and walls fly out from the caster: target 0 sends them as casting by hand does.
+            // They went out at whatever was selected, and the server refused every one.
+            targetId = 0;
+        }
+        else if (targetId == 0)
         {
             // Self-cast — use player ID
             targetId = Host.GetPlayerId();
@@ -534,10 +541,22 @@ public sealed partial class RynthAiPlugin
 
         bool cast = Host.CastSpellFor(targetId, spellId, "Command", $"spell {spellId} (/mt cast)", asked: true);
         string spellName = SpellDatabase.HasSpell(spellId) ? SpellDatabase.GetSpellName(spellId) : $"spell {spellId}";
-        string on = targetId == Host.GetPlayerId() ? "yourself" : (Host.TryGetObjectName(targetId, out string tn) && tn.Length > 0 ? tn : $"0x{targetId:X8}");
+        string on = untargeted ? "no target (it flies out from you)" : targetId == Host.GetPlayerId() ? "yourself" : (Host.TryGetObjectName(targetId, out string tn) && tn.Length > 0 ? tn : $"0x{targetId:X8}");
         if (cast) ReplyOk($"[RynthAi] Casting {spellName} on {on}.");
         else ReplyFail($"[RynthAi] Couldn't cast {spellName} on {on} (the engine refused it).");
         return true;
+    }
+
+    /// <summary>
+    /// A ring or a wall (its spell family ends in "Ring" or "Wall"): cast from the caster, not at a
+    /// target. The catalog's Target column says "Other" for these, so the family decides.
+    /// </summary>
+    internal static bool IsUntargetedSpell(int spellId)
+    {
+        SpellCatalog.EnsureLoaded();
+        string family = SpellCatalog.Get(spellId)?.FamilyName ?? "";
+        return family.EndsWith("Ring", StringComparison.OrdinalIgnoreCase)
+            || family.EndsWith("Wall", StringComparison.OrdinalIgnoreCase);
     }
 
     // ═════════════════════════════════════════════════════════════════════════

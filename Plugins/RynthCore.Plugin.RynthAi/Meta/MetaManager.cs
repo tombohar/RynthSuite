@@ -101,9 +101,32 @@ internal sealed partial class MetaManager
     /// </summary>
     private void PushCall(string returnState)
     {
+        if (_stateStack.Count >= MaxCallDepth) DropOldestCall();
         _stateStack.Push(returnState);
         bool backHere = string.Equals(returnState, _settings.CurrentState, StringComparison.OrdinalIgnoreCase);
         _statePPaused.Push(backHere ? (Clock() - _statePStartTime).TotalSeconds : null);
+    }
+
+    /// <summary>
+    /// The most calls kept: a meta whose called states go on with Set Meta State instead of Return
+    /// grew the stack for as long as the macro ran. Past it the oldest is dropped, with one warning.
+    /// </summary>
+    internal const int MaxCallDepth = 1000;
+    private bool _callDepthWarned;
+
+    private void DropOldestCall()
+    {
+        string[] states = _stateStack.ToArray();      // newest first
+        double?[] paused = _statePPaused.ToArray();
+        _stateStack.Clear();
+        _statePPaused.Clear();
+        for (int i = Math.Min(states.Length, MaxCallDepth - 1) - 1; i >= 0; i--) _stateStack.Push(states[i]);
+        for (int i = Math.Min(paused.Length, MaxCallDepth - 1) - 1; i >= 0; i--) _statePPaused.Push(paused[i]);
+        if (_callDepthWarned) return;
+        _callDepthWarned = true;
+        string msg = $"[RynthAi] Meta: {MaxCallDepth} calls without a Return (state '{_settings.CurrentState}'). The oldest are dropped; does a called state end with Set Meta State instead of Return?";
+        _host.Log(msg);
+        _host.WriteToChat(msg, 2);
     }
 
     // ── Watchdog ─────────────────────────────────────────────────────────────
@@ -794,7 +817,7 @@ internal sealed partial class MetaManager
                         if (obj.Id == pid) continue;
                         if (obj.ObjectClass != AcObjectClass.Monster) continue;
                         if (!CountsAsLiveMonster(_objectCache, obj)) continue;
-                        if (_objectCache.Distance(obj.Id, pid) <= maxDist && rx.IsMatch(obj.Name))
+                        if (_objectCache.Distance(obj.Id, pid) <= maxDist && rx.SafeIsMatch(obj.Name))
                             matchCount++;
                     }
                     return matchCount >= minCount;

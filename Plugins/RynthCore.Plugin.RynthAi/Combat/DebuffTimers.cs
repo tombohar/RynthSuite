@@ -24,9 +24,13 @@ internal sealed class DebuffTimers
     private readonly HashSet<(int Target, string Key)> _done = new();
     private readonly Dictionary<(int Target, string Key), int> _failures = new();
 
-    /// <summary>On the target and not due yet, or not to be cast at it again.</summary>
-    public bool IsOn(int target, string key, DateTime now) =>
-        _done.Contains((target, key)) || (_renewAt.TryGetValue((target, key), out DateTime at) && now < at);
+    /// <summary>
+    /// On the target and not due yet, or not to be cast at it again. With
+    /// <paramref name="renewDueCountsAsOff"/> false, one that landed counts as on even when it is due.
+    /// </summary>
+    public bool IsOn(int target, string key, DateTime now, bool renewDueCountsAsOff = true) =>
+        _done.Contains((target, key))
+        || (_renewAt.TryGetValue((target, key), out DateTime at) && (!renewDueCountsAsOff || now < at));
 
     /// <summary>When a landed debuff is due again; null when it has no timer.</summary>
     public DateTime? RenewAt(int target, string key) =>

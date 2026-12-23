@@ -72,6 +72,22 @@ public partial class CombatManager
     /// <summary>Debuffs only (no attack spells), in Magic mode.</summary>
     private bool DebuffsOnlyNow => _settings.DebuffsOnly && CurrentCombatMode == CombatMode.Magic;
 
+    /// <summary>
+    /// The debuff is on this monster and not due again. While the pass spreads debuffs, a void
+    /// damage-over-time spell that landed counts as on even when it is due: it lasts 15 to 30 s, so
+    /// renewing it on the first monsters kept the others from ever getting theirs. Once the pass is
+    /// over (and always without one) it is renewed as before.
+    /// </summary>
+    private bool DebuffIsOn(int targetId, string key, DateTime now)
+    {
+        bool holdRenewals = _settings.DebuffAllBeforeAttacking && !DebuffsOnlyNow
+            && _passState?.Phase == DebuffPass.Stage.Debuffing && IsVoidDot(key);
+        return _debuffs.IsOn(targetId, key, now, renewDueCountsAsOff: !holdRenewals);
+    }
+
+    private static bool IsVoidDot(string key) =>
+        key is "Void:Corrosion" or "Void:Corruption" or "Void:Destructive Curse" or "Void:Festering Curse";
+
     private bool AnyInRangeNeedsDebuff()
     {
         FillPassCandidates();

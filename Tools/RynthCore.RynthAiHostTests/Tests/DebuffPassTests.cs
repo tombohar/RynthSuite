@@ -30,6 +30,8 @@ internal static class DebuffPassTests
         r.Add("debuff pass: a fight that ends starts the next one over", PassFightOver);
         r.Add("debuff pass: before the first cast the pet waits 5 s at most, and only for two or more", PassIdleHold);
         r.Add("debuff pass (combat): every monster gets Imperil and its vuln, nearest first, before the first bolt", CombatOrder);
+        r.Add("debuff pass (combat): short void spells reach every monster before any is renewed", CombatVoidDots);
+        r.Add("debuff pass (combat): a debuff the engine didn't send is not counted and is cast again", CombatNotSent);
         r.Add("debuff pass (combat): one that already has them is skipped; three resists skip a monster", CombatSkipAndCap);
         r.Add("debuff pass (combat): a new arrival mid-fight gets its debuffs between bolts at the same target", CombatArrival);
         r.Add("debuff pass (combat): a monster on you is debuffed and attacked first; the pet summon waits for the pass", CombatOnYouAndPets);
@@ -98,15 +100,15 @@ internal static class DebuffPassTests
         var q = new DebuffPass();
         int casts = 0;
         while (q.Next(near, 1, id => id == 2, false, T0.AddSeconds(casts)) == 2 && casts < 50) { q.NoteCast(2, T0); casts++; }
-        Check.Eq(casts, DebuffPass.MaxTriesPerMonster, "at most 8 casts at one monster");
+        Check.Eq(casts, DebuffPass.MaxTriesPerMonster, "at most MaxTriesPerMonster casts at one monster");
 
-        // The pass's time: 30 s at most, whatever is left.
+        // The pass's time: PassSeconds at most, whatever is left.
         var t = new DebuffPass();
         Check.Eq(t.Next(near, 1, _ => true, false, T0), 2, "started");
-        Check.True(t.Holding(T0.AddSeconds(29)), "held at 29 s");
-        Check.Eq(t.Next(near, 1, _ => true, false, T0.AddSeconds(DebuffPass.PassSeconds)), 0, "at 30 s: attack");
+        Check.True(t.Holding(T0.AddSeconds(DebuffPass.PassSeconds - 1)), "held a second before the cap");
+        Check.Eq(t.Next(near, 1, _ => true, false, T0.AddSeconds(DebuffPass.PassSeconds)), 0, "at the cap: attack");
         Check.True(t.EndReason.StartsWith("time cap"), $"ended by the time cap ({t.EndReason})");
-        Check.False(t.Holding(T0.AddSeconds(30)), "nothing held");
+        Check.False(t.Holding(T0.AddSeconds(DebuffPass.PassSeconds)), "nothing held");
     }
 
     private static void PassArrival()
@@ -188,15 +190,15 @@ internal static class DebuffPassTests
         private static readonly FieldInfo LastScan = typeof(CombatManager).GetField("_lastScanTime", BindingFlags.NonPublic | BindingFlags.Instance)!;
         private readonly WorldObject _target;
 
-        public Rig(bool on = true, double dOff = 40)
+        public Rig(bool on = true, double dOff = 40, bool voidDots = false)
         {
             FakeHost.Reset();
-            foreach (string n in new[] { "Imperil Other VI", "Fire Vulnerability Other VI", "Flame Bolt VI" })
+            foreach (string n in new[] { "Imperil Other VI", "Fire Vulnerability Other VI", "Flame Bolt VI" }.Concat(voidDots ? new[] { "Corrosion VI", "Corruption VI", "Destructive Curse VI" } : Array.Empty<string>()))
                 foreach (var row in SpellTable.Named(n)) FakeHost.Spellbook.Add((uint)row.Id);
             S = new LegacyUiSettings { IsMacroRunning = true, EnableCombat = true, RingRange = 0, MonsterRange = 20, TargetSelection = 1, DebuffAllBeforeAttacking = on };
             S.MinSkillLevelTier1 = 0; S.MinSkillLevelTier2 = 0; S.MinSkillLevelTier3 = 0; S.MinSkillLevelTier4 = 0;
             S.MinSkillLevelTier5 = 0; S.MinSkillLevelTier6 = 0; S.MinSkillLevelTier7 = 10000; S.MinSkillLevelTier8 = 10000;
-            S.MonsterRules.Add(new MonsterRule { Name = "Drudge", DamageType = "Fire", Imperil = true, Vuln = true, UseBolt = true });
+            S.MonsterRules.Add(new MonsterRule { Name = "Drudge", DamageType = "Fire", Imperil = true, Vuln = !voidDots, UseBolt = true, Corrosion = voidDots, Corruption = voidDots, DestructiveCurse = voidDots });
             FakeHost.Names[Player] = "Me";
             FakeHost.PlayerPose = (Lb | 0x1C, 96f, 96f, 0f);
             FakeHost.Positions[Player] = FakeHost.PlayerPose;
@@ -265,6 +267,53 @@ internal static class DebuffPassTests
 
     private static string Describe(IEnumerable<(uint Target, string Spell)> casts) =>
         string.Join(", ", casts.Select(c => $"{(c.Target == A ? "A" : c.Target == B ? "B" : c.Target == C ? "C" : c.Target == D ? "D" : "?")}:{c.Spell}"));
+
+    // Corrosion and the like last 15 to 30 s. Cast 3 s apart, the first monster's were due again
+    // before the third had any, and the pass went round the first ones.
+    private static void CombatVoidDots()
+    {
+        var r = new Rig(voidDots: true);
+        DateTime at = RynthClock.Now;
+        RynthClock.TestNow = () => at;
+        try
+        {
+            var seen = new List<(uint Target, string Spell)>();
+            for (int i = 0; i < 12; i++)
+            {
+                var c = r.Step();
+                if (c.Target == 0) break;
+                seen.Add(c);
+                r.Chat($"You cast {c.Spell} on {FakeHost.Names[c.Target]}");
+                at = at.AddSeconds(3);
+            }
+            string each(string m) => $"{m}:Imperil Other VI, {m}:Corrosion VI, {m}:Corruption VI, {m}:Destructive Curse VI";
+            Check.Eq(Describe(seen), $"{each("A")}, {each("B")}, {each("C")}", "every monster once, 3 s apart, none renewed first");
+            for (int i = 0; i < 2 && !seen.Skip(12).Any(c => c.Spell == "Corrosion VI"); i++)
+            {
+                var c = r.Step();
+                seen.Add(c);
+                r.Chat($"You cast {c.Spell} on {FakeHost.Names.GetValueOrDefault(c.Target)}");
+                at = at.AddSeconds(3);
+            }
+            Check.True(seen.Skip(12).Any(c => c.Target == A && c.Spell == "Corrosion VI"),
+                $"once the pass is over the fight target's is renewed ({Describe(seen.Skip(12))})");
+        }
+        finally { RynthClock.TestNow = null; }
+    }
+
+    // The engine can turn a cast down (its queue is full). It was counted as cast, and with no answer
+    // to read it then counted as landed: the monster was never debuffed.
+    private static void CombatNotSent()
+    {
+        var r = new Rig();
+        FakeHost.CastRefused = true;
+        Check.Eq(r.Step().Target, 0u, "nothing went out");
+        Check.Eq(FakeHost.CastsRefused, 1, "it was tried");
+        FakeHost.CastRefused = false;
+        Check.Eq(Describe(r.RunUntilBolt()),
+            "A:Imperil Other VI, A:Fire Vulnerability Other VI, B:Imperil Other VI, B:Fire Vulnerability Other VI, " +
+            "C:Imperil Other VI, C:Fire Vulnerability Other VI, A:Flame Bolt VI", "the whole pass still follows, the refused one first");
+    }
 
     private static void CombatOrder()
     {

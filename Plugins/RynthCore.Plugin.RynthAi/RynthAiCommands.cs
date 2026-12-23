@@ -3261,7 +3261,7 @@ public sealed partial class RynthAiPlugin
         Regex? rx = null;
         if (itemMatch == GiveItemMatch.Regex)
         {
-            try   { rx = new Regex(itemPart, RegexOptions.IgnoreCase); }
+            try   { rx = new Regex(itemPart, RegexOptions.IgnoreCase, Meta.RegexCache.MatchTimeout); }
             catch { ReplyFail($"[RynthAi] Invalid regex: {itemPart}"); return; }
         }
 
@@ -3270,7 +3270,7 @@ public sealed partial class RynthAiPlugin
         {
             GiveItemMatch.Exact   => string.Equals(name, itemPart, StringComparison.OrdinalIgnoreCase),
             GiveItemMatch.Partial => name.IndexOf(itemPart, StringComparison.OrdinalIgnoreCase) >= 0,
-            GiveItemMatch.Regex   => rx!.IsMatch(name),
+            GiveItemMatch.Regex   => Meta.RegexCache.SafeIsMatch(rx!, name),
             _                     => false,
         });
         if (!allItems && matches.Count > maxCount) matches.RemoveRange(maxCount, matches.Count - maxCount);

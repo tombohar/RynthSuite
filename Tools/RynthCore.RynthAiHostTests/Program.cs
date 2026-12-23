@@ -214,6 +214,7 @@ internal static class Program
         DebuffRenewTests.Register(runner);
         VoidDebuffTests.Register(runner);
         DebuffPassTests.Register(runner);
+        RunawayTests.Register(runner);
         DebuffWandTests.Register(runner);
         ProfileLoadTests.Register(runner);
         SettingChangeLogTests.Register(runner);

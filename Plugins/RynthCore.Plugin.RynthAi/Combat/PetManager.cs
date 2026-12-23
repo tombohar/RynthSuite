@@ -835,6 +835,7 @@ internal sealed class PetManager
         _preActionCharges = charges;
         _actionIssuedAt   = now;
         // Server starts the PetDevice cooldown on Use, whether the pet spawns or not.
+        bool hadCooldown = _deviceCooldownUntil.TryGetValue(deviceId, out long oldCooldown);
         _deviceCooldownUntil[deviceId] = now + DeviceUseCooldownMs;
         // A pet that shows up from now until the summon's answer and the assume window are over is
         // this summon's, whatever it is named (a "Duo Summon Gem" pet is not named after its gem);
@@ -843,7 +844,16 @@ internal sealed class PetManager
         foreach (var wo in OwnPetsInView()) _petsOutAtSummon.Add(wo.Id);
         _claimNewPetsUntil = now + ActionTimeoutMs + AssumeActiveAfterSummonMs;
         RynthLog.Write(LogCat.Pets, $"[RynthAi] Pet: summoning from essence 0x{(uint)deviceId:X8} (charges={charges}); essence cooldown {DeviceUseCooldownMs / 1000}s.");
-        _host.UseFor(unchecked((uint)deviceId), "Pet", "summon a pet from the essence");
+        if (!_host.UseFor(unchecked((uint)deviceId), "Pet", "summon a pet from the essence"))
+        {
+            // Not sent: the server started no cooldown, so neither does this; the next tick tries again.
+            RynthLog.Write(LogCat.Pets, $"[RynthAi] Pet: the use of essence 0x{(uint)deviceId:X8} wasn't sent; trying again.");
+            if (hadCooldown) _deviceCooldownUntil[deviceId] = oldCooldown; else _deviceCooldownUntil.Remove(deviceId);
+            _state = PetState.Idle;
+            _activeDeviceId = 0;
+            _claimNewPetsUntil = 0;
+            _petsOutAtSummon.Clear();
+        }
     }
 
     private void IssueRefill(int deviceId, int spiritId, int charges = 0, bool strictGate = false, long animationHeldMs = 0)
@@ -866,7 +876,14 @@ internal sealed class PetManager
         }
         CountRefill(deviceId, _actionIssuedAt);
         _host.Log($"[RynthAi] Pet: refilling essence 0x{(uint)deviceId:X8} with spirit 0x{(uint)spiritId:X8}.");
-        _host.UseOnFor(unchecked((uint)spiritId), unchecked((uint)deviceId), "Pet", "refill the essence with a spirit");
+        if (!_host.UseOnFor(unchecked((uint)spiritId), unchecked((uint)deviceId), "Pet", "refill the essence with a spirit"))
+        {
+            // Not sent: no refill to wait for; the next tick tries again.
+            _host.Log($"[RynthAi] Pet: the refill of essence 0x{(uint)deviceId:X8} wasn't sent; trying again.");
+            _state = PetState.Idle;
+            _activeDeviceId = 0;
+            _activeSpiritId = 0;
+        }
     }
 
     /// <summary>

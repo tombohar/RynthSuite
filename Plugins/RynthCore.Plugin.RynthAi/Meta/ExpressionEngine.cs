@@ -1774,7 +1774,7 @@ internal sealed partial class ExpressionEngine
 
         foreach (var wo in _worldObjectCache.GetDirectInventory(forceRefresh: true))
         {
-            if (re.IsMatch(wo.Name))
+            if (re.SafeIsMatch(wo.Name))
                 return MakeWobjectHandle(unchecked((uint)wo.Id), wo.Name);
         }
         return "0";
@@ -1789,7 +1789,7 @@ internal sealed partial class ExpressionEngine
         var items = new List<string>();
         foreach (var wo in _worldObjectCache.GetDirectInventory(forceRefresh: true))
         {
-            if (re.IsMatch(wo.Name))
+            if (re.SafeIsMatch(wo.Name))
                 items.Add(MakeWobjectHandle(unchecked((uint)wo.Id), wo.Name));
         }
         return NewList(items);
@@ -1871,7 +1871,7 @@ internal sealed partial class ExpressionEngine
         void Check(WorldObject wo)
         {
             if (!seen.Add(wo.Id)) return;
-            if (re.IsMatch(wo.Name ?? string.Empty))
+            if (re.SafeIsMatch(wo.Name ?? string.Empty))
                 items.Add(MakeWobjectHandle(unchecked((uint)wo.Id), wo.Name));
         }
 
@@ -2001,7 +2001,7 @@ internal sealed partial class ExpressionEngine
         var items = new List<string>();
         foreach (var wo in _worldObjectCache.GetLandscapeObjects())
         {
-            if (re.IsMatch(wo.Name))
+            if (re.SafeIsMatch(wo.Name))
                 items.Add(MakeWobjectHandle(unchecked((uint)wo.Id), wo.Name));
         }
         return NewList(items);
@@ -2254,7 +2254,7 @@ internal sealed partial class ExpressionEngine
             uint uid = unchecked((uint)wo.Id);
             if (uid == _playerId) return;
             if (ResolveEffectiveObjectClass(wo) != targetClass) return;
-            if (!re.IsMatch(wo.Name ?? string.Empty)) return;
+            if (!re.SafeIsMatch(wo.Name ?? string.Empty)) return;
 
             double dist = _worldObjectCache.Distance(pid, wo.Id);
             if (dist < bestDist)
@@ -2731,7 +2731,7 @@ internal sealed partial class ExpressionEngine
         if (rx == null) return "0";
         int total = 0;
         foreach (var wo in _worldObjectCache.GetDirectInventory())
-            if (rx.IsMatch(wo.Name))
+            if (rx.SafeIsMatch(wo.Name))
                 total += Math.Max(1, wo.Values(LongValueKey.StackCount, 1));
         return total.ToString(CultureInfo.InvariantCulture);
     }
@@ -3968,7 +3968,7 @@ internal sealed partial class ExpressionEngine
         if (pattern.Length == 0) return "";
         try
         {
-            var m = Regex.Match(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var m = Regex.Match(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexCache.MatchTimeout);
             return m.Success ? m.Value : "";
         }
         catch { return ""; }

@@ -48,6 +48,7 @@ internal static class PetRefillTests
         r.Add("pets: refill line with a read that stays at or below it: the server's reply ends it; silent server is parked, no loop", ThresholdLoopGuard);
         r.Add("pets: refill while manual (bot off): refills, never summons, waits for quiet, off by default", ManualRefillOnly);
         r.Add("pets: refill while manual: a stance dropped to peace is put back; a kept stance is left alone", ManualRefillStance);
+        r.Add("pets: a summon the engine didn't send starts no cooldown: it goes again at once", NotSentSummon);
         r.Add("pets: new settings default off and 0 (old files load as before)", NewSettingsDefaults);
         r.Add("pets: Boost Nav Priority with no route: it summons as with the flag off (R-20261103-000159-a65e)", BoostNavNoRouteSummons);
     }
@@ -73,6 +74,19 @@ internal static class PetRefillTests
         rig.S.CurrentRoute = new NavRouteParser();   // unloaded; the flag stays on
         rig.Run(1500);
         Check.Eq(rig.Summons, 1, "no route: it summons");
+    }
+
+    // An essence use the engine turned down parked that essence 45 s, though the server never saw it.
+    private static void NotSentSummon()
+    {
+        using var rig = new Rig(charges: 50);
+        FakeHost.UseObjectAccepts = false;
+        rig.Run(1500);
+        int tried = rig.AllSummons;
+        Check.True(tried >= 1, "it tried");
+        FakeHost.UseObjectAccepts = true;
+        rig.Run(2000);
+        Check.True(rig.AllSummons > tried, "sent again within 2 s, not after the 45 s cooldown");
     }
 
     // "When no nav route is loaded it should fight": the flag alone holds no pet back.

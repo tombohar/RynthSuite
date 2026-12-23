@@ -8932,7 +8932,14 @@ public partial class CombatManager : IDisposable
             {
                 // A ring is cast with no target so the character doesn't turn to face the monster first.
                 uint castTarget = CastTargetFor(isRing, activeTargetId);
-                _host.CastSpellFor(castTarget, offensiveSpellId, "Combat", SpellTableStub.GetById(offensiveSpellId)?.Name ?? $"spell {offensiveSpellId}");
+                // Not sent (the engine's main-thread queue full, no trampoline): nothing is marked or counted.
+                // It used to count toward the blacklist and the casts to kill.
+                if (!_host.CastSpellFor(castTarget, offensiveSpellId, "Combat", SpellTableStub.GetById(offensiveSpellId)?.Name ?? $"spell {offensiveSpellId}"))
+                {
+                    _host.Log($"[CombatCast] the engine didn't send spell {offensiveSpellId}: nothing counted, asked again next cycle");
+                    LastCombatSkipReason = "cast-not-sent";
+                    return;
+                }
                 MarkCombatCastIssued();
                 StartCastChatTrace(offensiveSpellId, (int)castTarget);
                 SessionAttackCasts++;      // D6: offensive attack-cast tally for the casts-per-kill signal
@@ -9107,7 +9114,7 @@ public partial class CombatManager : IDisposable
     {
         foreach (var debuffKey in BuildDebuffList(rule, VulnElementFor(targetId, rule, element)))
         {
-            if (_debuffs.IsOn(targetId, debuffKey, now)) continue;
+            if (DebuffIsOn(targetId, debuffKey, now)) continue;
             int id;
             int castTier;
             if (debuffKey.StartsWith("Vuln:"))
@@ -9135,7 +9142,14 @@ public partial class CombatManager : IDisposable
         if (targetId == 0) return false;   // target 0 = the client's own selection: never (R-20261201-190034-03c5)
         try
         {
-            _host.CastSpellFor((uint)targetId, spellId, "Combat", SpellTableStub.GetById(spellId)?.Name ?? $"spell {spellId}");
+            // Not sent: no result is waited for. It used to time out as landed, so the monster counted
+            // as debuffed until the renewal.
+            if (!_host.CastSpellFor((uint)targetId, spellId, "Combat", SpellTableStub.GetById(spellId)?.Name ?? $"spell {spellId}"))
+            {
+                _host.Log($"[CombatCast] the engine didn't send the debuff {debuffKey} ({spellId}) at 0x{(uint)targetId:X8}: not counted, asked again next cycle");
+                LastCombatSkipReason = "cast-not-sent";
+                return false;
+            }
             MarkCombatCastIssued();
             StartCastChatTrace(spellId, targetId);
             _lastSpellCast = RynthClock.Now;
@@ -9158,7 +9172,7 @@ public partial class CombatManager : IDisposable
         if (rule == null) return false;
         DateTime now = RynthClock.Now;
         foreach (var debuffKey in BuildDebuffList(rule, VulnElementFor(activeTargetId, rule, element)))
-            if (!_debuffs.IsOn(activeTargetId, debuffKey, now)) return true;
+            if (!DebuffIsOn(activeTargetId, debuffKey, now)) return true;
         return false;
     }
 

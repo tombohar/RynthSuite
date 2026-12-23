@@ -93,7 +93,7 @@ internal sealed class MonsterMatchEvaluator
 
         if (op == "#")
         {
-            try { return Regex.IsMatch(left, right, RegexOptions.IgnoreCase) ? "1" : "0"; }
+            try { return Meta.RegexCache.IsMatch(left, right, RegexOptions.IgnoreCase) ? "1" : "0"; }
             catch { return "0"; }
         }
 

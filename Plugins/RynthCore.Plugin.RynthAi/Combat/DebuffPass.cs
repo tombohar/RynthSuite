@@ -29,8 +29,10 @@ namespace RynthCore.Plugin.RynthAi;
 internal sealed class DebuffPass
 {
     public const int MaxFailsPerMonster = 3;
-    public const int MaxTriesPerMonster = 8;
-    public const double PassSeconds = 30.0;
+    /// <summary>Imperil, a vuln and the void spells, with room for a few resists.</summary>
+    public const int MaxTriesPerMonster = 16;
+    /// <summary>A pack that also gets the void spells needs more than 30 s.</summary>
+    public const double PassSeconds = 60.0;
     public const double ArrivalSeconds = 30.0;
     public const double FightOverSeconds = 3.0;
     /// <summary>The pet summon's wait before the pass has begun (the fight's first cast is coming).</summary>

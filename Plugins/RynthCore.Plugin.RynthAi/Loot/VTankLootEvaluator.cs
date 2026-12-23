@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using RynthCore.Loot.VTank;
+using RynthCore.Plugin.RynthAi.Meta;
 using RynthCore.PluginSdk;
 
 namespace RynthCore.Plugin.RynthAi.Loot;
@@ -554,7 +555,7 @@ public static class VTankLootEvaluator
         Regex? rx = Meta.RegexCache.Get(d[0], RegexOptions.IgnoreCase);
         if (rx is null) return false;
         foreach (string n in ctx.GetItemSpellNames(itemId))
-            if (!string.IsNullOrEmpty(n) && rx.IsMatch(n)) return true;
+            if (!string.IsNullOrEmpty(n) && rx.SafeIsMatch(n)) return true;
         return false;
     }
 
@@ -581,7 +582,7 @@ public static class VTankLootEvaluator
         foreach (string name in ctx.GetItemSpellNames(itemId))
         {
             if (string.IsNullOrEmpty(name)) continue;
-            if (rxPos.IsMatch(name) && (rxNeg is null || !rxNeg.IsMatch(name)))
+            if (rxPos.SafeIsMatch(name) && (rxNeg is null || !rxNeg.SafeIsMatch(name)))
                 if (++c >= count) return true;
         }
         return false;
