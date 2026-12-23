@@ -919,12 +919,29 @@ internal static class OffhandTests
         FakeHost.Ints[(Great, 160)] = 250;
         FakeHost.Skills[(Player, 41)] = (0, 1);   // untrained
         Rig.Wield(Dagger, ShieldSlot);
-        rig.Store.SetManualWeapon(Wcid, Great);
+        rig.Store.SetDefaultWeapon(0);
+        rig.S.ItemRules[2].Element = "Fire"; rig.S.ItemRules[2].ElementSource = WeaponList.SourceSet;
+        rig.S.MonsterRules.Add(new MonsterRule { Name = "Test Dummy", DamageType = "Fire" });
         for (int i = 0; i < 4; i++) { rig.Unpace(); rig.Tick(); }
         Check.False(FakeHost.Uses.Contains(Great), "the greatsword is never wielded");
         Check.False(FakeHost.Moves.Any(m => m.Id == Dagger), "the off-hand dagger never comes off for it");
         Check.False(rig.C.ListedCandidates().Any(c => c.Id == unchecked((int)Great)), "not a candidate");
         Check.True(FakeHost.Chat.Any(c => c.Contains("can't be wielded (needs Two Handed Combat, untrained)")), "the player is told: " + string.Join(" | ", FakeHost.Chat));
+
+        // Picked for the monster by the player: tried, no questions asked (R-20261222-235438-f4ab), then left out
+        // for a while and the player told, so the off hand doesn't come off for every fight.
+        rig.Store.SetManualWeapon(Wcid, Great);
+        rig.List(Sword, Dagger, Great);
+        rig.C.SwapTracker.ResolveMs = 0;                     // each try times out at once
+        for (int i = 0; i < 12; i++)
+        {
+            rig.Unpace(); rig.Tick();
+            if (FakeHost.Moves.Any(m => m.Id == Dagger)) Rig.Unwield(Dagger);
+        }
+        int tries = FakeHost.Uses.Count(u => u == Great);
+        Check.True(tries >= 1 && tries <= 3, $"the pick is tried, three times at most ({tries})");
+        rig.Store.SetManualWeapon(Wcid, 0);
+        rig.S.MonsterRules.RemoveAll(m => m.Name == "Test Dummy");
 
         // A class switch: Two Handed Combat trained (and high enough): the greatsword is a candidate again.
         FakeHost.Skills[(Player, 41)] = (300, 2);
@@ -1092,12 +1109,37 @@ internal static class OffhandTests
         Check.Eq(FakeHost.Wields.Count, 0, "the listed shield isn't swapped in");
         Check.Eq(FakeHost.Moves.Count, 0, "the worn shield stays");
 
-        rig.Store.SetManualWeapon(Wcid, Great);
+        // An automatic choice (a rule's element) of a two-hander.
         rig.List(Sword, Great, Shield);
+        rig.S.ItemRules[1].Element = "Fire"; rig.S.ItemRules[1].ElementSource = WeaponList.SourceSet;
+        rig.S.MonsterRules.Add(new MonsterRule { Name = "Test Dummy", DamageType = "Fire" });
         for (int i = 0; i < 4; i++) rig.Tick();
         Check.Eq(FakeHost.Moves.Count, 0, "a two-hander wanted: the worn shield still stays");
         Check.Eq(FakeHost.Uses.Count, 0, "and no greatsword wield the server would refuse");
         Check.True(FakeHost.Logs.Any(l => l.Contains("Offhand is None")), "the hold is logged");
+
+        // Picked for the monster by the player: the shield makes room for it (R-20261222-235438-f4ab)...
+        rig.Store.SetManualWeapon(Wcid, Great);
+        rig.List(Sword, Great, Shield);
+        rig.Unpace();
+        rig.Tick();
+        Check.True(FakeHost.Moves.Count == 1 && FakeHost.Moves[0].Id == Round, "the greatsword picked: the worn shield comes off");
+        Rig.Unwield(Round);
+        rig.Unpace();
+        rig.Tick();
+        Check.Eq(FakeHost.Uses.LastOrDefault(), Great, "and the greatsword goes in");
+        rig.Landed(Great, Sword, TwoHandedSlot);
+        rig.Tick();
+        // ...and goes back on with the one-hander, Offhand None or not.
+        rig.C.SwapTracker.MinDwellMs = 0;
+        rig.Store.SetManualWeapon(Wcid, Sword);
+        rig.List(Sword, Great, Shield);
+        rig.Unpace();
+        rig.Tick();
+        rig.Landed(Sword, Great, MeleeSlot);
+        rig.Unpace();
+        rig.Tick();
+        Check.Eq(rig.ShieldWields(Round), 1, "back on with the sword");
 
         // None from the Monsters rule, global Auto: same, and nothing goes on an empty off hand.
         var rig2 = new Rig();

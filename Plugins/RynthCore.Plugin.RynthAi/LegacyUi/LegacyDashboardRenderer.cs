@@ -1260,6 +1260,28 @@ internal sealed partial class LegacyDashboardRenderer
     /// <summary>Set by RynthAiPlugin so the snapshot can decorate rules with captured profile data.</summary>
     public Func<string, CreatureData.CreatureProfile?>? CreatureLookupForRules { get; set; }
 
+    /// <summary>Told a rule's name when the player gives that rule another weapon in a window; set by RynthAiPlugin.</summary>
+    public Action<string>? MonsterRuleWeaponPicked { get; set; }
+
+    /// <summary>
+    /// The named rules of <paramref name="incoming"/> given another weapon than they had in
+    /// <paramref name="current"/>. A new rule is not one (a copy of another rule brings that one's weapon), nor
+    /// the Default row, nor a rule with an expression (it covers only some of the monsters of its name).
+    /// </summary>
+    internal static List<string> RulesGivenAWeapon(List<MonsterRule> current, List<MonsterRule> incoming)
+    {
+        var names = new List<string>();
+        foreach (var r in incoming)
+        {
+            if (r.WeaponId == 0 || string.IsNullOrWhiteSpace(r.Name) || !string.IsNullOrWhiteSpace(r.MatchExpression)
+                || r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)) continue;
+            var old = current.FirstOrDefault(o => string.Equals(o.Name, r.Name, StringComparison.OrdinalIgnoreCase)
+                                                  && string.IsNullOrWhiteSpace(o.MatchExpression));
+            if (old != null && old.WeaponId != r.WeaponId) names.Add(r.Name);
+        }
+        return names;
+    }
+
     /// <summary>
     /// Replaces the in-memory MonsterRules from JSON sent by the Avalonia panel
     /// and saves to monsters.json. JSON shape: { "rules": [ MonsterRule, ... ] }.
@@ -1299,8 +1321,10 @@ internal sealed partial class LegacyDashboardRenderer
             if (json.IndexOf("\"Corrosion\":", StringComparison.OrdinalIgnoreCase) < 0)
                 CarryVoidDebuffs(_settings.MonsterRules, incoming);
 
+            var givenWeapon = RulesGivenAWeapon(_settings.MonsterRules, incoming);
             _settings.MonsterRules = incoming;
             SaveMonstersFile();
+            foreach (string name in givenWeapon) MonsterRuleWeaponPicked?.Invoke(name);
         }
         catch { }
     }

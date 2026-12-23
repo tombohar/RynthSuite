@@ -143,7 +143,7 @@ public partial class CombatManager
         _rearmStanceWanted = 0;
         _host.Log($"[EquipDiag] weapons for the fight ('{target.Name}'): " +
                   string.Join(" + ", wants.Select(w => $"0x{(uint)w.Id:X8} '{WeaponName(w.Id)}'{(w.Slot == HandSwapSequence.ShieldSlot ? " (off hand)" : "")}")) +
-                  $" (mode {mode})");
+                  $" (mode {mode}){(_wantedFor.Length == 0 ? "" : $"; wanted for: {_wantedFor}")}");
     }
 
     /// <summary>

@@ -227,7 +227,7 @@ public partial class CombatManager
         string source = "";
         if (_damageStore != null && _host.HasGetObjectWcid && _host.TryGetObjectWcid(unchecked((uint)target.Id), out uint wcid) && wcid != 0)
         {
-            uint off = _damageStore.GetManualOffhand(wcid);
+            uint off = _damageStore.GetPickedOffhand(wcid, target.Name, CreatureNameOf);
             if (off != 0) { pick = unchecked((int)off); source = "Damage tab offhand"; }
         }
         if (pick == 0 && OffhandRules.IsRuleItem(ruleVal)) { pick = ruleVal; source = $"Monsters rule '{rule!.Name}' offhand"; }
@@ -340,6 +340,8 @@ public partial class CombatManager
         var kind = MainKindOf(_worldFilter[mainId]);
         if (OffhandRules.OffhandAllowed(kind, offWo != null && IsShieldItem(offWo))) return false;
         string why;
+        // A weapon the player picked for the monster goes in whatever Offhand says (it is put back after).
+        if (mode == OffhandMode.None && mainId == _pickWeaponId) mode = OffhandMode.Auto;
         if (mode == OffhandMode.None) why = "Offhand is None, so it stays";
         else if (RynthClock.Now < _offDequipRestUntil) why = "it didn't come off; resting";
         else return false;
@@ -364,7 +366,7 @@ public partial class CombatManager
         var offWo = _worldFilter[off];
         var kind = MainKindOf(_worldFilter[mainId]);
         if (OffhandRules.OffhandAllowed(kind, offWo != null && IsShieldItem(offWo))) return OffPrep.Ready;
-        if (mode == OffhandMode.None) return OffPrep.Blocked;
+        if (mode == OffhandMode.None && mainId != _pickWeaponId) return OffPrep.Blocked;
         var prep = DequipOffhand(off, $"before wielding 0x{(uint)mainId:X8} '{WeaponName(mainId)}' ({OffhandRules.KindLabel(kind)})", gateHeld);
         if (prep == OffPrep.Busy && _stowedOffhandId == 0) _stowedOffhandId = off;
         return prep;

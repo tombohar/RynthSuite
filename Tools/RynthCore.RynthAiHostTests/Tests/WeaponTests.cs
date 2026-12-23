@@ -60,6 +60,10 @@ internal static class WeaponTests
         r.Add("weapon choice: an unlisted wand is never picked (Damage tab, learned, pack, name)", UnlistedNeverPicked);
         r.Add("cast element: with the plan's wand not in hand (a held swap), the wand in hand casts its own element (R-20261029-125901-e22d)", HeldWandCastsItsElement);
         r.Add("weapon choice: the Monsters rule's weapon is used (R-20261022-193411-fb72), below this monster's Damage tab pick; the Default row's like the Damage tab default", MonsterRuleWeapon);
+        r.Add("weapon pick (R-20261222-235438-f4ab): goes in mid-fight, past the swap cap and a low target; an automatic choice is still held", PickPastTheHolds);
+        r.Add("weapon pick (R-20261222-235438-f4ab): the swap tracker's short dwell, no cap and short rest for the player's own", PickTrackerRules);
+        r.Add("weapon pick (R-20261222-235438-f4ab): one set on a monster's row covers every wcid of its name", PickCoversTheName);
+        r.Add("weapon pick (R-20261222-235438-f4ab): a rule given another weapon in a window is told apart from a new or copied rule", RuleGivenAWeapon);
         r.Add("Items list: a listed item no longer carried is reported missing (pack, hand, unknown)", MissingFromPack);
         r.Add("weapon choice: a listed weapon someone else now has (sold) is skipped, even as this monster's Damage tab pick", SoldWeaponSkipped);
         r.Add("weapon swap: one in flight, confirmed, retry cap, then what's in hand", SwapOneInFlight);
@@ -1349,10 +1353,10 @@ internal static class WeaponTests
         p = rig.C.PlanFor(rig.Target, Own(0));
         Check.Eq(unchecked((uint)p.WeaponId), FireWand, "the Default row's unlisted weapon too");
         defRow.WeaponId = 0;
-        // ...but a Damage tab pick still must be listed.
+        // ...and so is one on the monster's own row (owner, 2026-12-22, R-20261222-235438-f4ab).
         rig.Store.SetManualWeapon(1535, FireWand);
         p = rig.C.PlanFor(rig.Target, Own(0));
-        Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "an unlisted Damage tab pick is still skipped");
+        Check.Eq(unchecked((uint)p.WeaponId), FireWand, "an unlisted pick on its own row is used");
         rig.Store.SetManualWeapon(1535, 0);
         // A rule weapon the client doesn't know (not carried, never seen): skipped, the weakness pick.
         const uint Unknown = 0x6000006F;
@@ -1373,7 +1377,7 @@ internal static class WeaponTests
         rig.C.InHandOverride = () => unchecked((int)ListedWand);
         p = rig.C.PlanFor(rig.Target, Own(FireWand));
         Check.Eq(unchecked((uint)p.WeaponId), ListedWand, "refused lately and not in hand: the weakness pick");
-        Check.True(FakeHost.Logs.Any(l => l.Contains("Monsters rule 'Ethereal' weapon") && l.Contains("left out: the server refused it lately")),
+        Check.True(FakeHost.Logs.Any(l => l.Contains("Monsters rule 'Ethereal' weapon") && l.Contains("left out: it didn't go into your hand")),
             "the log says why: " + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains("left out")).Take(4)));
         rig.C.InHandOverride = () => unchecked((int)FireWand);
         p = rig.C.PlanFor(rig.Target, Own(FireWand));
@@ -1402,7 +1406,6 @@ internal static class WeaponTests
     {
         var rig = new Rig(1535, "Ethereal Wisp");
         rig.Store.SetDefaultWeapon(FireWand);                  // picked on the Damage tab before the list edit
-        rig.Store.SetManualWeapon(1535, FireWand);
         for (int i = 0; i < 4; i++) rig.Store.RecordHit(FireWand, 1535, "Ethereal Wisp", "Slash", 7, 300, false);
         Check.Eq(rig.Store.GetBestWeapon(1535), FireWand, "the Damage tab learned the fire wand as best");
         rig.C.InHandOverride = () => unchecked((int)FireWand);
@@ -1410,6 +1413,11 @@ internal static class WeaponTests
         var plan = rig.C.PlanFor(rig.Target, null);
         Check.Eq(unchecked((uint)plan.WeaponId), ListedWand, "the listed wand, not the Damage tab's unlisted fire wand");
         Check.True(FakeHost.Logs.Any(l => l.Contains("isn't in the Items list")), "the skipped pick is logged");
+
+        // Picked for this very monster, it is used, listed or not (owner, 2026-12-22, R-20261222-235438-f4ab).
+        var picked = new Rig(1535, "Ethereal Wisp");
+        picked.Store.SetManualWeapon(1535, FireWand);
+        Check.Eq(unchecked((uint)picked.C.PlanFor(picked.Target, null).WeaponId), FireWand, "the monster's own pick, unlisted: used");
 
         // The wand lookups (buffing, recalls, debuffs) take listed wands only.
         var cache = FakeHost.MakeCache(FakeHost.Create(), Player, new[] { ListedWand, FireWand, NamedJunk });
@@ -1642,6 +1650,107 @@ internal static class WeaponTests
         {
             RynthClock.TestNow = null;
         }
+    }
+
+    /// <summary>
+    /// R-20261222-235438-f4ab (Conquest, 2026.12.22.5): "Why can i not force a specific weapon for specific
+    /// monsters. i choose the weapon in the monster window but it still tries to use what i assume it things
+    /// is better." The holds meant for the automatic choice also held the player's: just swapped away from it
+    /// (20 s), 4 swaps a minute on the same target, a target at 25% health.
+    /// </summary>
+    private static void PickPastTheHolds()
+    {
+        DateTime now = new(2026, 12, 22, 18, 48, 45);
+        var equip = typeof(CombatManager).GetMethod("EquipWeaponAndSetStance", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        try
+        {
+            RynthClock.TestNow = () => now;
+            // The fight has swapped Fire -> Lightning (the weakness) 5 s ago, the fourth swap of the minute.
+            Rig Fight(out int target)
+            {
+                var rig = new Rig(1535, "Ethereal Wisp");
+                rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+                rig.S.EnsureDefaultRule();
+                rig.C.InHandOverride = () => unchecked((int)ListedWand);
+                target = rig.C.activeTargetId = rig.Target.Id;
+                int fire = unchecked((int)FireWand), light = unchecked((int)ListedWand), hand = light;
+                for (int i = 0; i < 4; i++)
+                {
+                    DateTime at = now.AddSeconds(-36 + i * 10);
+                    int want = hand == light ? fire : light;
+                    rig.C.SwapTracker.Next(want, hand, at, forKey: i == 3 ? target : 0x7300 + i);
+                    rig.C.SwapTracker.Sent(want, hand, at);
+                    rig.C.SwapTracker.Next(want, want, at.AddSeconds(1), forKey: i == 3 ? target : 0x7300 + i);
+                    hand = want;
+                }
+                return rig;
+            }
+
+            var auto = Fight(out _);
+            auto.S.MonsterRules.Add(new MonsterRule { Name = "Ethereal", DamageType = "Fire" });
+            equip.Invoke(auto.C, new object[] { auto.Target, "Auto" });
+            Check.Eq(FakeHost.Uses.Count, 0, "a rule's element on the fight the last swap was for: still held");
+
+            var row = Fight(out _);
+            row.Store.SetManualWeapon(1535, FireWand);          // picked in the Monsters window in the middle of the fight
+            Check.True(row.C.PlanFor(row.Target, null).PlayerPick, "the plan knows it is the player's pick");
+            equip.Invoke(row.C, new object[] { row.Target, "Auto" });
+            Check.Eq(FakeHost.Uses.FirstOrDefault(), FireWand, "the pick on the monster's row goes in: " + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains("EquipDiag")).Take(4)));
+
+            var rule = Fight(out _);
+            rule.S.MonsterRules.Add(new MonsterRule { Name = "Ethereal", WeaponId = unchecked((int)FireWand) });
+            equip.Invoke(rule.C, new object[] { rule.Target, "Auto" });
+            Check.Eq(FakeHost.Uses.FirstOrDefault(), FireWand, "the rule's weapon too");
+            Check.True(FakeHost.Logs.Any(l => l.Contains("wanted for: Monsters rule weapon")), "the swap line says who wanted it: " + string.Join(" | ", FakeHost.Logs.TakeLast(6)));
+        }
+        finally { RynthClock.TestNow = null; }
+    }
+
+    private static void PickTrackerRules()
+    {
+        const int A = 1, B = 2, Mob = 0x7400;
+        DateTime t = new(2026, 12, 22, 18, 0, 0);
+        var tr = new WeaponSwapTracker();
+        tr.Next(B, A, t, forKey: Mob); tr.Sent(B, A, t); tr.Next(B, B, t.AddSeconds(1), forKey: Mob);   // A -> B landed
+        Check.Eq(tr.Next(A, B, t.AddSeconds(2), forKey: Mob, playerPick: true), WeaponSwapTracker.Step.Hold, "1 s after: a rule by range can't flip every tick");
+        Check.Eq(tr.Next(A, B, t.AddSeconds(4.5), forKey: Mob), WeaponSwapTracker.Step.Hold, "3.5 s after, an automatic choice: held (20 s)");
+        Check.Eq(tr.Next(A, B, t.AddSeconds(4.5), forKey: Mob, playerPick: true), WeaponSwapTracker.Step.Swap, "3.5 s after, the player's pick: goes");
+
+        // Three failed tries: an automatic choice rests 45 s, the player's pick 15.
+        var r = new WeaponSwapTracker();
+        DateTime u = t;
+        for (int i = 0; i < 3; i++) { r.Next(A, B, u, forKey: Mob, playerPick: true); r.Sent(A, B, u); u = u.AddSeconds(3); }
+        Check.Eq(r.Next(A, B, u, forKey: Mob, playerPick: true), WeaponSwapTracker.Step.Hold, "given up: rests");
+        Check.Eq(r.HoldReason, "resting after failed tries", "why");
+        Check.Eq(r.Next(A, B, u.AddSeconds(16), forKey: Mob), WeaponSwapTracker.Step.Hold, "16 s on, automatic: still resting");
+        Check.Eq(r.Next(A, B, u.AddSeconds(16), forKey: Mob, playerPick: true), WeaponSwapTracker.Step.Swap, "16 s on, the player's pick: tried again");
+    }
+
+    private static void PickCoversTheName()
+    {
+        var rig = new Rig(1535, "Ethereal Wisp");
+        rig.S.ItemRules.Add(new() { Id = unchecked((int)FireWand), Name = "Fire Wand", Element = "Fire", ElementSource = "icon" });
+        rig.Store.SetManualWeapon(990100, FireWand, "Ethereal Wisp");      // set on the row while only another kind was known
+        Check.Eq(unchecked((uint)rig.C.PlanFor(rig.Target, null).WeaponId), FireWand, "a kind met later is fought with the row's pick");
+        var other = new WorldObject(unchecked((int)Monster) + 3, "Ethereal Wisp Lord", AcObjectClass.Monster);
+        FakeHost.Wcids[Monster + 3] = 990103;
+        Check.Eq(unchecked((uint)rig.C.PlanFor(other, null).WeaponId), ListedWand, "another name isn't covered");
+        rig.Store.SetManualWeapon(1535, ListedWand, "Ethereal Wisp");
+        Check.Eq(rig.Store.GetPickedWeapon(1535, "Ethereal Wisp"), ListedWand, "its own wcid's pick comes first");
+        Check.Eq(rig.Store.GetPickedWeapon(990199, ""), 0u, "no name: nothing");
+        var unnamed = new MonsterDamageStore();
+        unnamed.SetManualWeapon(990100, FireWand);                         // saved before names were kept with a pick
+        Check.Eq(unnamed.GetPickedWeapon(1535, "ethereal wisp", w => w == 990100 ? "Ethereal Wisp" : null), FireWand, "named by the creature store");
+    }
+
+    private static void RuleGivenAWeapon()
+    {
+        MonsterRule R(string n, int w, string expr = "") => new() { Name = n, WeaponId = w, MatchExpression = expr };
+        var before = new List<MonsterRule> { R("Default", 1), R("Olthoi", 1), R("Drudge", 2), R("Wasp", 1, "range>5") };
+        var after = new List<MonsterRule> { R("Default", 2), R("Olthoi", 2), R("Drudge", 2), R("Wasp", 2, "range>5"), R("Olthoi Ripper", 2) };
+        Check.Eq(string.Join(",", LegacyDashboardRenderer.RulesGivenAWeapon(before, after)), "Olthoi",
+            "only the rule whose weapon was changed: not Default, unchanged, by expression, or a copy just made");
+        Check.Eq(LegacyDashboardRenderer.RulesGivenAWeapon(after, before.Select(r => R(r.Name, 0)).ToList()).Count, 0, "back to none: not a pick");
     }
 
     /// <summary>

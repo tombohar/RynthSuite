@@ -1039,6 +1039,63 @@ internal sealed class MonsterDamageStore
             return _byWcid.TryGetValue(wcid, out var p) ? p.WeaponManual : 0;
     }
 
+    /// <summary>
+    /// The player's weapon for a monster: its own wcid's (<see cref="GetManualWeapon"/>), else the one set on
+    /// another kind of the same name. The Monsters window has one row per name and shows a pick as set for all
+    /// of it, but a kind first met after the pick was made had none and was fought with the automatic choice
+    /// (2026-12-22). <paramref name="nameOf"/> names a wcid the store has no name for.
+    /// </summary>
+    public uint GetPickedWeapon(uint wcid, string? name, Func<uint, string?>? nameOf = null) =>
+        Picked(wcid, name, nameOf, p => p.WeaponManual);
+
+    /// <summary><see cref="GetPickedWeapon"/> for the off hand.</summary>
+    public uint GetPickedOffhand(uint wcid, string? name, Func<uint, string?>? nameOf = null) =>
+        Picked(wcid, name, nameOf, p => p.OffhandManual);
+
+    private uint Picked(uint wcid, string? name, Func<uint, string?>? nameOf, Func<WcidProfile, uint> pick)
+    {
+        string n = SafeName(name);
+        lock (_lock)
+        {
+            if (wcid != 0 && _byWcid.TryGetValue(wcid, out var own) && pick(own) != 0) return pick(own);
+            if (n.Length == 0) return 0;
+            uint found = 0, from = 0;
+            foreach (var kv in _byWcid)
+            {
+                if (pick(kv.Value) == 0 || (found != 0 && kv.Key > from)) continue;   // the lowest wcid: the same answer every time
+                if (!NamedLocked(kv.Key, kv.Value, n, nameOf)) continue;
+                found = pick(kv.Value);
+                from = kv.Key;
+            }
+            return found;
+        }
+    }
+
+    /// <summary>The wcids of monsters named <paramref name="name"/> that have a weapon or off hand set.</summary>
+    public List<uint> PickedWcidsNamed(string? name, Func<uint, string?>? nameOf = null)
+    {
+        var list = new List<uint>();
+        string n = SafeName(name);
+        if (n.Length == 0) return list;
+        lock (_lock)
+            foreach (var kv in _byWcid)
+                if ((kv.Value.WeaponManual != 0 || kv.Value.OffhandManual != 0) && NamedLocked(kv.Key, kv.Value, n, nameOf))
+                    list.Add(kv.Key);
+        return list;
+    }
+
+    /// <summary>The name learned for <paramref name="wcid"/> ("" = none).</summary>
+    public string NameOf(uint wcid)
+    {
+        lock (_lock) return _byWcid.TryGetValue(wcid, out var p) ? p.Name ?? "" : "";
+    }
+
+    private static bool NamedLocked(uint wcid, WcidProfile p, string name, Func<uint, string?>? nameOf)
+    {
+        string own = string.IsNullOrEmpty(p.Name) ? SafeName(nameOf?.Invoke(wcid)) : p.Name;
+        return own.Equals(name, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Set (0 clears) the per-monster weapon override. Persists on next save.</summary>
     public void SetManualWeapon(uint wcid, uint weaponId, string? name = null)
     {

@@ -70,7 +70,18 @@ internal static class LauncherSwapTests
     /// <summary>WeaponSwapMinHealthPct: no swap starts onto a target at 25% or less.</summary>
     private static void LowHealthKeepsLauncher()
     {
+        // The player's own pick goes in however low it is (R-20261222-235438-f4ab).
+        var pick = new Rig(CombatMode.Missile);
+        pick.Cache.OnUpdateHealth(Monster, 0.2f);
+        pick.Tick(0);
+        pick.Peace(50);
+        Check.True(FakeHost.Moves.Count == 1 && FakeHost.Moves[0].Id == Quarrels, "target at 20%, the bow picked for it: the swap starts");
+
+        // An automatic choice (here a rule's element) keeps the crossbow.
         var rig = new Rig(CombatMode.Missile);
+        rig.Store.SetManualWeapon(Wcid, 0);
+        rig.S.ItemRules[1].Element = "Fire"; rig.S.ItemRules[1].ElementSource = WeaponList.SourceSet;
+        rig.S.MonsterRules.Add(new MonsterRule { Name = "Test Dummy", DamageType = "Fire" });
         rig.Cache.OnUpdateHealth(Monster, 0.2f);
         Check.True(rig.Tick(0), "target at 20%: fight on with the crossbow");
         Check.Eq(FakeHost.Moves.Count, 0, "the quarrels stay on");

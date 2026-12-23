@@ -320,6 +320,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             return _creatureStore.TryGetByName(ruleName, out var p) ? p : null;
         };
         _dashboard.CreatureLookupForRules = lookup;
+        _dashboard.MonsterRuleWeaponPicked = OnMonsterRuleWeaponPicked;
         _initialized = true;
         _loginComplete = false;
         // ⚠ Wording matters: this says nothing about Decal. An older "Decal
@@ -3475,8 +3476,46 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     public void SetMonsterWeapon(uint wcid, uint weaponId)
     {
         if (_damageStore == null) return;
-        foreach (uint w in DamageGroupOf(wcid)) _damageStore.SetManualWeapon(w, weaponId);
+        string name = MonsterNameOf(wcid);
+        foreach (uint w in PickGroupOf(wcid, name)) _damageStore.SetManualWeapon(w, weaponId, name);
         _damageStore.SaveIfDirty();
+        Host.Log($"[RynthAi] weapon for '{name}' (wcid {wcid}) set in the Monsters window: {(weaponId == 0 ? "Auto" : $"0x{weaponId:X8} '{_objectCache?[unchecked((int)weaponId)]?.Name}'")}");
+    }
+
+    /// <summary>A monster's name by wcid: the damage store's, else the creature store's ("" = not known).</summary>
+    private string MonsterNameOf(uint wcid)
+    {
+        string name = _damageStore?.NameOf(wcid) ?? "";
+        return name.Length > 0 ? name
+            : _creatureStore != null && _creatureStore.TryGetByWcid(wcid, out var prof) && prof != null ? prof.Name ?? "" : "";
+    }
+
+    /// <summary>
+    /// Every wcid a weapon or off-hand pick on this monster's row is for: the row's own, and any other of the
+    /// name that has a pick. Combat takes a same-named kind's pick (MonsterDamageStore.GetPickedWeapon), so one
+    /// left behind on a kind that isn't on the row now would come back after "Auto".
+    /// </summary>
+    private HashSet<uint> PickGroupOf(uint wcid, string name)
+    {
+        var all = new HashSet<uint>(DamageGroupOf(wcid)) { wcid };
+        if (_damageStore != null)
+            foreach (uint w in _damageStore.PickedWcidsNamed(name, MonsterNameOf)) all.Add(w);
+        return all;
+    }
+
+    /// <summary>
+    /// The player gave the rule named exactly after a monster another weapon (the classic Monsters tab shows
+    /// only rules): the last pick wins, so an older one on the monster's own row, which beats the rule's, is cleared.
+    /// </summary>
+    private void OnMonsterRuleWeaponPicked(string monster)
+    {
+        if (_damageStore == null) return;
+        int cleared = 0;
+        foreach (uint w in _damageStore.PickedWcidsNamed(monster, MonsterNameOf))
+            if (_damageStore.GetManualWeapon(w) != 0) { _damageStore.SetManualWeapon(w, 0); cleared++; }
+        if (cleared == 0) return;
+        _damageStore.SaveIfDirty();
+        Host.Log($"[RynthAi] the rule '{monster}' was given a weapon: the older weapon set on the monster's own row is cleared");
     }
 
     /// <summary>Set (or clear, wid==0) the per-character DEFAULT weapon — the sweeping fallback every
@@ -3492,7 +3531,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     public void SetMonsterOffhand(uint wcid, uint offhandId)
     {
         if (_damageStore == null) return;
-        foreach (uint w in DamageGroupOf(wcid)) _damageStore.SetManualOffhand(w, offhandId);
+        foreach (uint w in PickGroupOf(wcid, MonsterNameOf(wcid))) _damageStore.SetManualOffhand(w, offhandId);
         _damageStore.SaveIfDirty();
     }
 

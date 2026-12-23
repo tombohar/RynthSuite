@@ -6139,11 +6139,27 @@ public partial class CombatManager : IDisposable
     /// A weapon set on the Monsters tab can't be used, so the next pick (often the monster's
     /// weakness) takes over: say once why (R-20261130-200251-9dff).
     /// </summary>
-    private void NoteFixedLeftOut(int id, string noteAs, string why)
+    private void NoteFixedLeftOut(int id, string noteAs, string why, bool chat = true)
     {
-        if (_fixedLeftOutNoted.Add($"{id}:{why}"))
-            _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' left out: {why}. The next weapon choice applies.");
+        if (!_fixedLeftOutNoted.Add($"{id}:{why}")) return;
+        _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' left out: {why}. The next weapon choice applies.");
+        // In chat too: a pick that can't be used, with nothing on screen to say so, reads as a pick ignored (R-20261222-235438-f4ab).
+        if (chat) _host.WriteToChat($"[RynthAi] The weapon you set{(WeaponName(id).Length > 0 ? $", {WeaponName(id)}," : "")} can't be used on this monster now: {why}. Using the next choice.", 1);
     }
+
+    /// <summary>The weapon the player picked for the fight at hand (WeaponPlan.PlayerPick; 0 = the choice is
+    /// automatic). The holds that keep another weapon in hand ask it (R-20261222-235438-f4ab).</summary>
+    private int _pickWeaponId;
+    private string _wantedFor = "";   // the plan's source, for the swap lines in the log
+    // A pick left out after its wields failed: this long, then it is tried again (longer when its requirement reads unmet).
+    internal const double PickSkipMin = 1, PickUnmetSkipMin = 10;
+    // Launcher picks with nothing to shoot, said in chat once until they have some again.
+    private readonly HashSet<int> _pickNoAmmoNoted = new();
+    // Monsters whose own row's weapon beat another on their rule (logged once each).
+    private readonly HashSet<(int, int)> _pickOverRuleNoted = new();
+
+    private string? CreatureNameOf(uint wcid) =>
+        _creatureStore != null && _creatureStore.TryGetByWcid(wcid, out var p) ? p?.Name : null;
     // Listed weapons found not to be ours (logged once each).
     private readonly HashSet<int> _notCarriedNoted = new();
     internal const double NotCarriedGraceMs = 5000;
@@ -6184,42 +6200,43 @@ public partial class CombatManager : IDisposable
         bool TryFixed(int id, string source, string noteAs, bool isDefault, bool listOnly)
         {
             if (fixedId != 0 || id == 0) return false;
-            // The weapon in hand is wielded already: its requirement was met when it went on (the
-            // same exemption CandidateFor makes). A buffed skill that reads short now no longer
-            // swaps the player's own pick away for the weakness pick.
-            if (id != InHandWeaponId() && !CanWieldNow(id))
+            // The player picked it, so it is wielded, no questions asked (owner, 2026-12-22,
+            // R-20261222-235438-f4ab): a wield requirement that reads unmet or isn't known yet no longer
+            // leaves it out (the read can be wrong, and the automatic pick took over). Only a wield that
+            // really failed does, for a minute (PickSkipMin). The one in hand is wielded already.
+            if (id != InHandWeaponId() && SkillTooLowFor(id))
             {
-                // R-20261130-200251-9dff: a Monsters rule's weapon left out here went unsaid, so the
-                // weakness pick took over with nothing in the log to say why.
-                if (!listOnly)
-                    NoteFixedLeftOut(id, noteAs, SkillTooLowFor(id)
-                        ? "the server refused it lately (left out for a while)"
-                        : ElementTracker.AwaitingAppraisal(id)
-                            ? "its wield requirements aren't known yet (it is being appraised)"
-                            : "its wield requirement isn't met: " + (WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) ?? "?"));
+                NoteFixedLeftOut(id, noteAs, "it didn't go into your hand (left out for a while)", chat: false);   // NoteSkillTooLow told the player
                 return false;
             }
             if (!listed.Any(c => c.Id == id))
             {
-                if (listOnly) { NoteUnlisted(id, noteAs); return false; }
-                var extra = CandidateFor(id, null, InHandWeaponId(), admitCasters: false, noteAs + " weapon", out bool caster);
+                var itemRule = _settings.ItemRules.Find(r => r.Id == id);
+                if (listOnly && itemRule == null) { NoteUnlisted(id, noteAs); return false; }
+                var extra = CandidateFor(id, itemRule?.Element, InHandWeaponId(), admitCasters: false, noteAs + " weapon", out bool caster, playerPick: true);
                 if (extra == null)
                 {
-                    if (caster && _unlistedNoted.Add(id))
-                        _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{WeaponName(id)}' is a caster and the character can't fight with magic: {CanMagicDiag()}");
+                    if (caster)
+                        NoteFixedLeftOut(id, noteAs, $"it is a caster and the character can't fight with magic ({CanMagicDiag()})");
                     else if (_worldFilter[id] == null)
-                        NoteFixedLeftOut(id, noteAs, "the game doesn't know that item (not carried, or its id changed: pick the weapon again on the Monsters tab)");
+                        NoteFixedLeftOut(id, noteAs, "the game doesn't know that item (not carried, or its id changed: pick the weapon again on the Monsters tab)",
+                            chat: _fixedLeftOutNoted.Add("unknown item, said in chat"));   // a profile shared between characters has many
+                    else if (_worldFilter.PlayerHas(id) == false)
+                        NoteFixedLeftOut(id, noteAs, "it isn't in your pack");
                     return false;
                 }
-                if (_unlistedNoted.Add(id))
+                if (itemRule == null && _unlistedNoted.Add(id))
                     _host.Log($"[EquipDiag] {noteAs} weapon 0x{(uint)id:X8} '{extra.Name}' isn't in the Items list — using it (set on the Monsters tab)");
                 listed.Add(extra);
             }
             fixedId = id; fixedSource = source; fixedIsDefault = isDefault;
             return true;
         }
-        if (wcid != 0 && _damageStore != null)
-            TryFixed((int)_damageStore.GetManualWeapon(wcid), "Damage tab", "Damage tab", false, listOnly: true);
+        // The row's pick covers every kind of the name, as the window shows it, listed in Items or not.
+        if (_damageStore != null
+            && TryFixed((int)_damageStore.GetPickedWeapon(wcid, target.Name, CreatureNameOf), "Damage tab", "Monsters window", false, listOnly: false)
+            && ownRule && rule!.WeaponId != 0 && rule.WeaponId != fixedId && _pickOverRuleNoted.Add((fixedId, rule.WeaponId)))
+            _host.Log($"[EquipDiag] '{target.Name}': the weapon on its own row, 0x{(uint)fixedId:X8} '{WeaponName(fixedId)}', is used instead of its rule '{rule.Name}' weapon 0x{(uint)rule.WeaponId:X8} '{WeaponName(rule.WeaponId)}'");
         if (ownRule)
             TryFixed(rule!.WeaponId, "Monsters rule weapon", $"Monsters rule '{rule.Name}'", false, listOnly: false);
         if (_damageStore != null)
@@ -6239,6 +6256,9 @@ public partial class CombatManager : IDisposable
         // (CombatManager.Ammo.cs). Lists without a launcher come back unchanged.
         var weak = WeaknessFor(target);
         listed = ApplyAmmo(listed, ruleElement, weak);
+        if (fixedId != 0 && listed.Any(c => c.Id == fixedId)) _pickNoAmmoNoted.Remove(fixedId);
+        else if (fixedId != 0 && _pickNoAmmoNoted.Add(fixedId))
+            _host.WriteToChat($"[RynthAi] {WeaponName(fixedId)} is the weapon you set for this monster, but you carry nothing it can shoot. Using the next choice until you do.", 1);
         // Slayers (PropertyInt 166 = the monster's PropertyInt 2) only when a listed weapon has one.
         int ctype = 0;
         if (listed.Any(c => c.SlayerType > 0))
@@ -6406,7 +6426,9 @@ public partial class CombatManager : IDisposable
     /// a requirement not met, ammo or a shield. <paramref name="what"/> names it in the log
     /// ("listed weapon", "Monsters rule 'X' weapon").
     /// </summary>
-    private WeaponCandidate? CandidateFor(int id, string? setElement, int inHand, bool admitCasters, string what, out bool casterLeftOut)
+    /// <param name="playerPick">The player picked it for the monster: its wield requirements aren't asked (TryFixed).</param>
+    private WeaponCandidate? CandidateFor(int id, string? setElement, int inHand, bool admitCasters, string what, out bool casterLeftOut,
+        bool playerPick = false)
     {
         casterLeftOut = false;
         var wo = _worldFilter[id];
@@ -6430,7 +6452,7 @@ public partial class CombatManager : IDisposable
         if (id != inHand && SkillTooLowFor(id)) return null;
         // A wield requirement the character doesn't meet: the client refuses the wield without
         // asking the server, so no "skill too low" answer ever comes (the Tetsubo, 2026-10-18).
-        if (id != inHand && WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) is string unmet)
+        if (id != inHand && !playerPick && WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id)) is string unmet)
         {
             if (_wieldReqNoted.Add(id))
             {
@@ -6441,7 +6463,7 @@ public partial class CombatManager : IDisposable
         }
         // Its requirements come with its appraisal (asked for within seconds of login): until then they
         // aren't known, so it waits rather than send a wield the client may refuse unasked.
-        if (id != inHand && ElementTracker.AwaitingAppraisal(id)) return null;
+        if (id != inHand && !playerPick && ElementTracker.AwaitingAppraisal(id)) return null;
         if (wo.ObjectClass == AcObjectClass.MissileWeapon && IsAmmoItem(wo)) return null;   // listed arrows are the ammo choice, never a weapon to wield
         if (IsShieldItem(wo)) return null;                                                  // listed shields are the off hand's (CombatManager.Offhand.cs)
         var info = ElementTracker.Read(id, wo.Name);
@@ -7004,13 +7026,20 @@ public partial class CombatManager : IDisposable
     {
         if (id == 0) return;
         bool first = !_skillTooLowUntil.ContainsKey(id) || RynthClock.Now >= _skillTooLowUntil[id];
+        string? unmet = null;
+        if (id == _pickWeaponId)   // the player's own pick is tried again soon
+        {
+            unmet = WieldRequirements.Unmet(_host, _charSkills, unchecked((uint)id));
+            minutes = Math.Min(minutes, unmet == null ? PickSkipMin : PickUnmetSkipMin);
+        }
         _skillTooLowUntil[id] = RynthClock.Now.AddMinutes(minutes);
         _planCache = null;
         if (first)
         {
-            string msg = $"0x{(uint)id:X8} '{WeaponName(id)}': {why ?? "the server says your skill is too low to wield it"} - left out of the weapon choice for {minutes:0} min";
+            string msg = $"0x{(uint)id:X8} '{WeaponName(id)}': {why ?? "the server says your skill is too low to wield it"}{(unmet == null ? "" : $" ({unmet})")} - left out of the weapon choice for {minutes:0} min";
             _host.Log($"[EquipDiag] {msg}");
-            _host.WriteToChat($"[RynthAi] {msg}.", 1);
+            // A pick is tried again every minute or so: said in chat once, logged each time.
+            if (id != _pickWeaponId || _fixedLeftOutNoted.Add($"{id}:said in chat")) _host.WriteToChat($"[RynthAi] {msg}.", 1);
         }
     }
 
@@ -7030,7 +7059,8 @@ public partial class CombatManager : IDisposable
         SwapTracker.MaxSwapsPerWindow = _settings.WeaponSwapsPerMinute > 0 ? _settings.WeaponSwapsPerMinute : int.MaxValue;
         DateTime now = RynthClock.Now;
         FoldServerAnswer(SwapTracker, now);
-        var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster, exempt: exempt);
+        var step = SwapTracker.Next(chosenId, inHandId, now, WeaponName, forKey: activeTargetId, forThisMonster: forThisMonster, exempt: exempt,
+            playerPick: chosenId != 0 && chosenId == _pickWeaponId);
         if (SwapTracker.Notice != null)
         {
             _host.Log($"[EquipDiag] {SwapTracker.Notice}");
@@ -7145,7 +7175,8 @@ public partial class CombatManager : IDisposable
             }
         }
 
-        int minHealth = _settings.WeaponSwapMinHealthPct;
+        // The player's own pick goes in however low the monster is (R-20261222-235438-f4ab).
+        int minHealth = chosenId == _pickWeaponId ? 0 : _settings.WeaponSwapMinHealthPct;
         if (minHealth > 0 && WeaponKind(inHand) != 0 && WeaponKind(inHand) == WeaponKind(chosenId))
         {
             float ratio = _worldFilter.GetHealthRatio(target.Id);
@@ -7187,11 +7218,11 @@ public partial class CombatManager : IDisposable
     private string WeaponName(int id) => id == 0 ? "" : (_worldFilter[id]?.Name ?? "");
 
     /// <summary>Send one combat wield of <paramref name="weaponId"/> and tell the swap tracker.</summary>
-    private void SendWield(int weaponId, int inHandId, string why)
+    private void SendWield(int weaponId, int inHandId, string why, string? source = null)
     {
         _host.UseFor((uint)weaponId, "Combat", $"wield: {why}");
         MarkWieldSent(weaponId, inHandId);
-        _host.Log($"[EquipDiag] {why}: 0x{(uint)inHandId:X8} '{WeaponName(inHandId)}' -> 0x{(uint)weaponId:X8} '{WeaponName(weaponId)}' (try {SwapTracker.TriesFor(weaponId)}/{SwapTracker.MaxTries})");
+        _host.Log($"[EquipDiag] {why}: 0x{(uint)inHandId:X8} '{WeaponName(inHandId)}' -> 0x{(uint)weaponId:X8} '{WeaponName(weaponId)}' (try {SwapTracker.TriesFor(weaponId)}/{SwapTracker.MaxTries}){(string.IsNullOrEmpty(source) ? "" : $"; wanted for: {source}")}");
     }
 
     /// <summary>A combat wield of <paramref name="weaponId"/> was just sent: the swap tracker
@@ -7330,7 +7361,7 @@ public partial class CombatManager : IDisposable
                     if (prep == AmmoPrep.Blocked) return false;   // fight on with the launcher in hand
                 }
                 if (_weaponSwapGate != null && !_weaponSwapGate.TryBeginSwap("combat-weapon-swap")) return false;
-                SendWield(weaponId, inHand, "swap");
+                SendWield(weaponId, inHand, "swap", source);
                 return true;
             default: return false;   // Hold / InHand: fight with what's in hand
         }
@@ -7421,6 +7452,8 @@ public partial class CombatManager : IDisposable
         // window cap lets it in for a new target. Only while it is still the plan's weapon (not a
         // dual-wield stand-in or the wand from FindWandInItems).
         var ownPlan = PlanFor(target, rule);
+        _pickWeaponId = ownPlan.PlayerPick ? ownPlan.WeaponId : 0;
+        _wantedFor = ownPlan.Source ?? "";
         bool ForThisMonster(int id) => ownPlan.ForThisMonster && ownPlan.WeaponId == id;
 
         // Dual wield: the chosen weapon already swings in the off hand, beside another listed
@@ -7834,7 +7867,7 @@ public partial class CombatManager : IDisposable
             && (desiredMode != CombatMode.Missile || PrepareAmmoFor(targetWeaponId) == AmmoPrep.Ready)
             && (_weaponSwapGate == null || _weaponSwapGate.TryBeginSwap("combat-equip")))
         {
-            if (_peaceSwapFor != targetWeaponId && diagNow) { _lastEquipDiagAt = RynthClock.Now; _host.Log($"[EquipDiag] wielded=FALSE UseObject(0x{targetWeaponId:X8} '{weaponObj.Name}') — equip attempt"); }
+            if (_peaceSwapFor != targetWeaponId && diagNow) { _lastEquipDiagAt = RynthClock.Now; _host.Log($"[EquipDiag] wielded=FALSE UseObject(0x{targetWeaponId:X8} '{weaponObj.Name}') — equip attempt; wanted for: {weaponSource}"); }
             _host.UseFor((uint)targetWeaponId, "Combat", "equip the weapon");
             MarkWieldSent(targetWeaponId, inHand);
             if (_peaceSwapFor == targetWeaponId)

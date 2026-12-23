@@ -251,6 +251,7 @@ internal static class AmmoTests
         rig.Store.SetManualWeapon(Wcid, Crossbow);
         var plan = rig.C.PlanFor(rig.Target, null);
         Check.Eq(unchecked((uint)plan.WeaponId), Bow, "no quarrels: the bow stays");
+        Check.Eq(FakeHost.Chat.Count(c => c.Contains("Heavy Crossbow") && c.Contains("nothing it can shoot")), 1, "the player is told why the pick isn't used");
         Check.True(rig.Tick(), "ready with the bow and its arrows");
         Check.Eq(FakeHost.Uses.Count, 0, "no wield");
         Check.Eq(FakeHost.Moves.Count, 0, "the arrows stay on");

@@ -37,6 +37,11 @@ namespace RynthCore.Plugin.RynthAi;
 ///     window cap don't hold them, and their landing is not recorded (not a swap to flip back from, not
 ///     counted toward the cap). DebuffWandDetour bounds them instead. One in flight, tries, rests and
 ///     'too busy' work as for any swap.
+///   * A weapon the player picked (2026-12-22, R-20261222-235438-f4ab: "Why can i not force a specific
+///     weapon for specific monsters"), asked about with <c>playerPick</c>: the window cap never holds it, the
+///     dwell only for <see cref="PickDwellMs"/> (a rule by range could flip every tick), and after failed
+///     tries it is tried again after <see cref="PickRestMs"/>. The 20 s dwell refused a weapon the player
+///     had just picked for the monster being fought.
 /// </summary>
 internal sealed class WeaponSwapTracker
 {
@@ -58,6 +63,10 @@ internal sealed class WeaponSwapTracker
     public double ResolveMs { get; set; } = 2500;
     public double GiveUpMs { get; set; } = 120_000;
     public double MinDwellMs { get; set; } = 20_000;
+    /// <summary>The dwell for a weapon the player picked (never longer than <see cref="MinDwellMs"/>).</summary>
+    public double PickDwellMs { get; set; } = 3000;
+    /// <summary>The longest rest after failed tries for a weapon the player picked.</summary>
+    public double PickRestMs { get; set; } = 15_000;
     public int MaxSwapsPerWindow { get; set; } = 4;
     public double SwapWindowMs { get; set; } = 60_000;
     public double BusyRetryMs { get; set; } = 1500;
@@ -69,6 +78,7 @@ internal sealed class WeaponSwapTracker
     private readonly Dictionary<int, int> _tries = new();
     private readonly Dictionary<int, int> _busyRefunds = new();
     private readonly Dictionary<int, DateTime> _restUntil = new();
+    private readonly Dictionary<int, DateTime> _restFrom = new();
     private readonly List<DateTime> _landed = new();
     private int _lastFrom, _lastTo;
     private DateTime _lastLandedAt = DateTime.MinValue;
@@ -165,9 +175,10 @@ internal sealed class WeaponSwapTracker
     /// chosen for (the target id; 0 = unknown, treated as the same fight as the last swap).
     /// <paramref name="forThisMonster"/>: the player set <paramref name="chosenId"/> for that
     /// target (WeaponPlan.ForThisMonster); for a new target the window cap doesn't hold it.
+    /// <paramref name="playerPick"/>: the player picked this very weapon (WeaponPlan.PlayerPick).
     /// </summary>
     public Step Next(int chosenId, int inHandId, DateTime now, Func<int, string>? nameOf = null, int forKey = 0,
-        bool forThisMonster = false, bool exempt = false)
+        bool forThisMonster = false, bool exempt = false, bool playerPick = false)
     {
         HoldReason = "";
         _askKey = forKey;
@@ -200,7 +211,8 @@ internal sealed class WeaponSwapTracker
 
         if (now < _busyUntil) return Step.Wait;
 
-        if (_restUntil.TryGetValue(chosenId, out DateTime rest) && now < rest)
+        if (_restUntil.TryGetValue(chosenId, out DateTime rest) && now < rest
+            && !(playerPick && _restFrom.TryGetValue(chosenId, out DateTime from) && (now - from).TotalMilliseconds >= PickRestMs))
         {
             HoldReason = "resting after failed tries";
             return Step.Hold;
@@ -212,7 +224,8 @@ internal sealed class WeaponSwapTracker
         if (inHandId != 0 && !exempt)
         {
             bool sameFight = forKey == 0 || _lastKey == 0 || forKey == _lastKey;
-            if (sameFight && chosenId == _lastFrom && inHandId == _lastTo && (now - _lastLandedAt).TotalMilliseconds < MinDwellMs)
+            double dwellMs = playerPick ? Math.Min(PickDwellMs, MinDwellMs) : MinDwellMs;
+            if (sameFight && chosenId == _lastFrom && inHandId == _lastTo && (now - _lastLandedAt).TotalMilliseconds < dwellMs)
             {
                 HoldReason = "just swapped away from it";
                 return Step.Hold;
@@ -222,7 +235,7 @@ internal sealed class WeaponSwapTracker
             // cap counted the swaps for the other kinds and kept it out (R-20261107-141028-b33e).
             // The same target (or no key) is still capped.
             bool newTargetsOwnPick = forThisMonster && forKey != 0 && forKey != _lastKey;
-            if (_landed.Count >= MaxSwapsPerWindow && !newTargetsOwnPick)
+            if (_landed.Count >= MaxSwapsPerWindow && !newTargetsOwnPick && !playerPick)
             {
                 HoldReason = $"{_landed.Count} swaps in {SwapWindowMs / 1000:0}s";
                 return Step.Hold;
@@ -361,6 +374,7 @@ internal sealed class WeaponSwapTracker
         _giveUps[id] = giveUps;
         double restMs = RestMsFor(giveUps);
         _restUntil[id] = now.AddMilliseconds(restMs);
+        _restFrom[id] = now;
         GaveUpId = id;
         string name = nameOf?.Invoke(id) ?? "";
         string rest = restMs >= 60_000 ? $"{restMs / 60000:0.#} min" : $"{restMs / 1000:0} s";

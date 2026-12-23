@@ -22,7 +22,10 @@ internal sealed record WeaponCandidate(int Id, string Name, int Kind, string Ele
 /// Not a weakness, slayer or DEFAULT row pick. The swap tracker's window cap lets such a weapon in
 /// for a new target (R-20261107-141028-b33e, WeaponSwapTracker).</param>
 /// <param name="Slayer">The weapon was chosen as a slayer of the monster (step 2).</param>
-internal readonly record struct WeaponPlan(int WeaponId, string Element, string Source, bool ForThisMonster = false, bool Slayer = false);
+/// <param name="PlayerPick">The player picked this very weapon (a monster's own row, its Monsters rule, or a
+/// DEFAULT row): no swap rule keeps another one in hand instead (R-20261222-235438-f4ab).</param>
+internal readonly record struct WeaponPlan(int WeaponId, string Element, string Source, bool ForThisMonster = false, bool Slayer = false,
+    bool PlayerPick = false);
 
 /// <summary>The kind of damage a character prefers to fight with (a Monsters rule's PreferredDamage).</summary>
 internal enum DamageStyle { Auto, Melee, Missile, War, Void }
@@ -501,7 +504,7 @@ internal static class WeaponPlanner
     private static WeaponPlan FixedPlan(WeaponCandidate f, string source, string rule, CreatureWeakness.Ranking? weak, Func<string, bool> canCast)
     {
         string elem = WandElement(f, canCast) ?? (rule.Length > 0 ? rule : ElementFor(f, weak, canCast));
-        return new WeaponPlan(f.Id, elem, source);
+        return new WeaponPlan(f.Id, elem, source, PlayerPick: true);
     }
 
     /// <summary>
