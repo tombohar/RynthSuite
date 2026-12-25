@@ -51,6 +51,7 @@ internal static class LootSalvageTests
         r.Add("salvage without the panel: setting off, or an engine without it -> the panel", DirectNotChosenWhenOffOrUnsupported);
         r.Add("salvage without the panel: batches of up to 50 items, the rest in the next request", DirectBatching);
         r.Add("salvage without the panel: worn, retained, Items-list items, the UST and Foolproof materials never go in", DirectFiltersStillApply);
+        r.Add("salvage: a tinkering material that is no bag (a material hammer) is kept, never sent to the UST; bags still merge", MaterialHammerNeverSalvaged);
         r.Add("salvage without the panel: matching under-full bags ride along and merge", DirectBagsRideAlong);
         r.Add("salvage without the panel: a request that changes nothing is tried once through the panel", DirectFallsBackToPanelOnce);
         r.Add("salvage without the panel: an unbound sender -> the panel, and off for the session", DirectUnboundSenderFallsBack);
@@ -560,6 +561,44 @@ internal static class LootSalvageTests
         Check.True(line.Contains("on the Items list: Favourite Sword", StringComparison.Ordinal), "the Items-list item and why");
         Check.True(line.Contains("it is the UST", StringComparison.Ordinal), "the UST and why");
         Check.True(w.SalvageLogs.Any(l => l.Contains("worn", StringComparison.Ordinal) && l.Contains("Gold Ring", StringComparison.Ordinal)), "the worn ring and why");
+    }
+
+    /// <summary>R-20261223-162522-f055: "Tourmaline Hammer", the salvage item type, matched "(Salv) Tourmaline".</summary>
+    private static void MaterialHammerNeverSalvaged()
+    {
+        const uint ItemTypeTinkeringMaterial = 0x40000000;
+        foreach (bool direct in new[] { true, false })
+        {
+            uint good = ItemBase + 1, hammer = ItemBase + 2, noted = ItemBase + 3, bagA = 0x80000D01, bagB = 0x80000D02;
+            var w = new World(new[] { good, hammer, noted }, direct: direct, beforeCreate: () =>
+            {
+                FakeHost.Names[good] = "Iron Breastplate";
+                foreach (uint id in new[] { hammer, noted })
+                {
+                    FakeHost.Names[id] = "Tourmaline Hammer";
+                    FakeHost.ItemTypes[id] = ItemTypeTinkeringMaterial;
+                }
+            });
+            w.AddBag(bagA, 30);
+            w.AddBag(bagB, 45);
+            w.Unsalvageable.Add(hammer);
+            w.Unsalvageable.Add(noted);
+            foreach (uint id in new[] { hammer, noted }) _ = w.Cache[unchecked((int)id)];
+            w.Mgr.NoteLootedForSalvage(noted, "Tourmaline Hammer");
+            w.Mgr.EnqueueItem(hammer);
+            Check.False(w.Mgr.IsBusy, "the hammer alone starts nothing");
+            Check.Eq(w.Mgr.GetStateSnapshot().TrackedItems, 0, "and neither hammer is tracked");
+            w.Mgr.EnqueueItem(good);
+            w.Run(5 * 60_000, step: 100);
+
+            var sent = FakeHost.SalvageDirects.SelectMany(r => r.Ids).Concat(FakeHost.SalvageExecutes.SelectMany(e => e)).Concat(FakeHost.SalvageAdds).ToList();
+            Check.False(sent.Contains(hammer) || sent.Contains(noted), "no hammer ever goes to the UST");
+            Check.True(w.InWorld(hammer) && w.InWorld(noted), "both stay in the pack");
+            Check.True(!w.InWorld(good), "the armour is salvaged");
+            Check.True(!w.InWorld(bagA) && !w.InWorld(bagB), "and the bags still merge");
+            Check.False(w.SalvageLogs.Any(l => l.Contains("trying again", StringComparison.Ordinal)), "no retries");
+            Check.True(w.SalvageLogs.Any(l => l.Contains("already a tinkering material", StringComparison.Ordinal)), "the log says why");
+        }
     }
 
     private static void DirectBagsRideAlong()

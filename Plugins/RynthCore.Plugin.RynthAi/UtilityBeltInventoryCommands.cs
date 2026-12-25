@@ -475,6 +475,7 @@ public sealed partial class RynthAiPlugin
             VTankLootVerdict v = job.Rules.Decide(wo, ctx, _charSkills, hasId, out InventoryRuleKind k, out _);
             if (v == VTankLootVerdict.NeedsId) { unidentified++; continue; }
             if (v != VTankLootVerdict.Match || k != InventoryRuleKind.Salvage) continue;
+            if (SalvageManager.IsFinishedMaterial(wo)) { left.Add(wo.Name + " (already a tinkering material)"); continue; }
             if (!hasId) { unidentified++; continue; }   // tinkered or imbued can't be told without it
             if (wo.Values(unchecked((int)NumTimesTinkeredInt), 0) > 0) { left.Add(wo.Name + " (tinkered)"); continue; }
             if (wo.Values(unchecked((int)ImbuedEffectInt), 0) != 0) { left.Add(wo.Name + " (imbued)"); continue; }

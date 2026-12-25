@@ -204,6 +204,15 @@ internal static class Program
         var vl = AutoVendorRules.Decide(new List<VTankLootRule> { salvageLoot }, JudgeFake(AppraisedSalvage, "Salvage (100)", steel));
         Check(!AutoVendorRules.JudgeSell(vl).Sell && AutoVendorRules.JudgeSell(vl, true).Sell, "salvage bag under a Salvage rule sells");
         Check(!AutoVendorRules.JudgeSell(v1, true).Sell, "salvage bag still held by a Keep rule");
+        // R-20261223-162522-f055: a server's crafting item has the salvage type but is no bag.
+        Check(AutoVendorRules.IsSalvageBag(AcObjectClass.Salvage, "Gold Salvage (91)")
+              && AutoVendorRules.IsSalvageBag(AcObjectClass.Salvage, "Salvage (Gold)")
+              && AutoVendorRules.IsSalvageBag(AcObjectClass.Salvage, "Salvaged Iron"), "salvage bags by name");
+        Check(!AutoVendorRules.IsSalvageBag(AcObjectClass.Salvage, "Tourmaline Hammer")
+              && !AutoVendorRules.IsSalvageBag(AcObjectClass.Salvage, "Foolproof Red Garnet")
+              && !AutoVendorRules.IsSalvageBag(AcObjectClass.Misc, "Salvage Crate"), "a material hammer, a Foolproof and another type are no bags");
+        Check(!AutoVendorRules.JudgeSell(vl, AutoVendorRules.IsSalvageBag(AcObjectClass.Salvage, "Tourmaline Hammer")).Sell,
+              "a material hammer under a loot-time Salvage rule is not sold");
 
         // A sell rule we can't judge never sells.
         var sellBuffed = Rule("S: Weak weapons", VTankLootAction.Sell, null, Cond(2003, "10", "160"));

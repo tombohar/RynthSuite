@@ -331,6 +331,14 @@ internal static class AutoVendorRules
     public static SellDecision JudgeSell(ProfileVerdict v) => JudgeSell(v, false);
 
     /// <summary>
+    /// A bag of salvage ("Gold Salvage (91)", "Salvage (Gold)", "Salvaged Iron"), by type and name. A server's
+    /// own crafting items share the type ("Tourmaline Hammer", R-20261223-162522-f055): not sold as salvage.
+    /// </summary>
+    public static bool IsSalvageBag(AcObjectClass cls, string? name)
+        => cls == AcObjectClass.Salvage && name != null && name.Contains("Salvage", StringComparison.OrdinalIgnoreCase)
+           && !name.Contains("Foolproof", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// <paramref name="isSalvageBag"/>: salvage is farmed for pyreals, so a bag is sold unless a Keep /
     /// Keep # rule could match it: a profile with no rule for it, or only the loot-time Salvage rule
     /// (which loots the item to be salvaged, not to be kept), no longer holds it back.

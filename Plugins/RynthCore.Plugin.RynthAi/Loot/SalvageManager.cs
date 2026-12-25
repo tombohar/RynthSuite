@@ -291,8 +291,9 @@ public sealed class SalvageManager
     public void NoteLootedForSalvage(uint itemId, string? name = null)
     {
         if (itemId == 0) return;
-        string? noted = name ?? _cache?[unchecked((int)itemId)]?.Name;
-        if (IsSalvageBag(noted) || IsFoolproof(noted)) return;
+        WorldObject? wo = _cache?[unchecked((int)itemId)];
+        string? noted = name ?? wo?.Name;
+        if (IsSalvageBag(noted) || IsFoolproof(noted) || IsFinishedMaterial(wo)) return;
         Track(itemId, name);
     }
 
@@ -308,7 +309,8 @@ public sealed class SalvageManager
         // "keeps salvaging bags by themselves" behaviour. Bags are consolidated
         // by the combine sweep (grouped, never solo); they must never enter the
         // single-item queue.
-        string? name = _cache?[unchecked((int)itemId)]?.Name;
+        WorldObject? wo = _cache?[unchecked((int)itemId)];
+        string? name = wo?.Name;
         if (IsSalvageBag(name))
         {
             Log($"[Salvage] Ignoring enqueue of salvage bag 0x{itemId:X8} ({name}) — bags are combined by the sweep, not salvaged solo.");
@@ -318,6 +320,11 @@ public sealed class SalvageManager
         if (IsFoolproof(name))
         {
             Log($"[Salvage] Not salvaging 0x{itemId:X8} ({name}): {SkipFoolproof}.");
+            return;
+        }
+        if (IsFinishedMaterial(wo))
+        {
+            Log($"[Salvage] Not salvaging 0x{itemId:X8} ({name}): {SkipMaterial}.");
             return;
         }
 
@@ -657,6 +664,7 @@ public sealed class SalvageManager
     internal const string SkipUst = "it is the UST";
     internal const string SkipBag = "already a salvage bag (the combine sweep handles bags)";
     internal const string SkipFoolproof = "a Foolproof tinkering material (salvaging it would turn it into plain salvage)";
+    internal const string SkipMaterial = "already a tinkering material, not something the UST can break down";
     internal const string SkipGaveUp = "salvage failed too often";
 
     /// <summary>Why <paramref name="wo"/> (in the pack) must not be salvaged, or null.</summary>
@@ -664,6 +672,7 @@ public sealed class SalvageManager
     {
         if (IsSalvageBag(wo.Name)) return SkipBag;
         if (IsFoolproof(wo.Name)) return SkipFoolproof;
+        if (IsFinishedMaterial(wo)) return SkipMaterial;
         if (IsWornByPlayer(wo)) return SkipWorn;
         if (wo.ObjectClass == AcObjectClass.Ust || IsUst(wo.Name)
             || (_host.HasGetObjectWcid && _host.TryGetObjectWcid(id, out uint wcid) && wcid == UstWcid))
@@ -1719,6 +1728,14 @@ public sealed class SalvageManager
     /// </summary>
     internal static bool IsFoolproof(string? name)
         => !string.IsNullOrEmpty(name) && name.IndexOf("Foolproof", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    /// <summary>
+    /// A tinkering material that isn't a salvage bag. R-20261223-162522-f055: a server's own "Tourmaline
+    /// Hammer" has the salvage item type and a material, so the profile's "(Salv) Tourmaline" rule matched
+    /// it, and the salvager sent it to the UST over and over. Nothing of this type can be broken down.
+    /// </summary>
+    internal static bool IsFinishedMaterial(WorldObject? wo)
+        => wo != null && wo.ObjectClass == AcObjectClass.Salvage && !string.IsNullOrEmpty(wo.Name) && !IsSalvageBag(wo.Name);
 
     private static bool IsSalvageBag(string? name)
     {
