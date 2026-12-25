@@ -3704,7 +3704,7 @@ internal sealed partial class ExpressionEngine
             ["EnableLooting"]       = (() => B(s.EnableLooting),       v => s.EnableLooting       = ToDouble(v) != 0),
             ["EnableMeta"]          = (() => B(s.EnableMeta),          v => s.EnableMeta          = ToDouble(v) != 0),
             ["EnableRaycasting"]    = (() => B(s.EnableRaycasting),    v => s.EnableRaycasting    = ToDouble(v) != 0),
-            ["UseArcs"]             = (() => B(s.UseArcs),             v => s.UseArcs             = ToDouble(v) != 0),
+            ["UseArcs"]             = (() => B(true),                  _ => { }),   // no setting any more: missiles always fly their arc
             ["LosDebugLog"]         = (() => B(s.LosDebugLog),         v => s.LosDebugLog         = ToDouble(v) != 0),
             ["ShowLosLine"]         = (() => B(s.ShowLosLine),         v => s.ShowLosLine         = ToDouble(v) != 0),
             ["BowArcVelocity"]      = (() => F(s.BowArcVelocity),      v => { if (float.TryParse(v, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out float f) && float.IsFinite(f)) s.BowArcVelocity      = Math.Clamp(f, 10f, 60f); }),

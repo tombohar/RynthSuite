@@ -166,6 +166,7 @@ internal static class BuffChainTests
     private static void KitWaitEndsOnVitals()
     {
         Check.Eq(BuffManager.KitLineAmount("you heal yourself for 52 health points."), 52, "a heal line's amount");
+        Check.Eq(BuffManager.KitLineAmount("you heal yourself for 12.5k health points."), 12500, "a shortened one");
         Check.Eq(BuffManager.KitLineAmount("you expertly heal yourself for 1,093 stamina points. your greater stamina kit has 26 uses left."), 1093, "expertly, a comma, stamina");
         Check.Eq(BuffManager.KitLineAmount("you fail to heal yourself."), 0, "a failed kit names none");
 

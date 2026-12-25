@@ -26,6 +26,7 @@
 
 using System;
 using System.Collections.Generic;
+using RynthCore.Plugin.RynthAi.Raycasting;
 
 namespace RynthCore.Plugin.RynthAi;
 
@@ -47,7 +48,10 @@ public partial class CombatManager
         public uint Id;
         public double X, Y;   // global metres (landblock * 192 + local)
         public float Z;
+        public DoorSpan Span;
     }
+
+    private readonly Dictionary<uint, DoorSpan> _doorSpans = new();   // doors stay where they are
 
     private readonly List<uint> _knownDoorIds = new();
     private DateTime _knownDoorIdsAt = DateTime.MinValue;
@@ -88,10 +92,11 @@ public partial class CombatManager
         foreach (var d in _scanClosedDoors)
         {
             double t = ((d.X - ax) * dx + (d.Y - ay) * dy) / len2;
+            double ex = ax + dx * t - d.X, ey = ay + dy * t - d.Y;
+            if (ex * ex + ey * ey > DoorLineLateralM * DoorLineLateralM                       // off to the side of its middle
+                && !d.Span.Crosses(d.X - ax, d.Y - ay, dx, dy, out t)) continue;         // and past a wide one's end
             double along = t * len;
             if (along <= DoorLineEndClearM || along >= len - DoorLineEndClearM) continue;   // behind either end, or at it
-            double ex = ax + dx * t - d.X, ey = ay + dy * t - d.Y;
-            if (ex * ex + ey * ey > DoorLineLateralM * DoorLineLateralM) continue;            // off to the side
             double lineZ = meZ + (mz - meZ) * t;
             if (Math.Abs(d.Z - lineZ) > DoorLineHeightM) continue;                           // another floor
             doorId = d.Id;
@@ -115,8 +120,31 @@ public partial class CombatManager
             if (!_host.TryGetObjectPosition(id, out uint cell, out float x, out float y, out float z) || cell == 0) continue;
             double gx = Gx(cell, x), gy = Gy(cell, y);
             if ((gx - ax) * (gx - ax) + (gy - ay) * (gy - ay) > reach2) continue;
-            _scanClosedDoors.Add(new ClosedDoor { Id = id, X = gx, Y = gy, Z = z });
+            _scanClosedDoors.Add(new ClosedDoor { Id = id, X = gx, Y = gy, Z = z, Span = DoorSpanOf(id, cell, (float)gx, (float)gy, z) });
         }
+    }
+
+    private DoorSpan DoorSpanOf(uint id, uint cell, float x, float y, float z)
+    {
+        if (_doorSpans.TryGetValue(id, out var span)) return span;
+        var geo = _raycastSystem?.GeometryLoader;
+        if (geo is not { IsInitialized: true } || !_host.HasGetObjectHeading || !_host.TryGetObjectHeading(id, out float heading)) return default;
+        if (_doorSpans.Count >= 512) _doorSpans.Clear();
+        // A door in a house: the outdoor list, which has its rooms too. Asking for the room's would drop that one,
+        // and the next line-of-sight check would load nine landblocks again.
+        if (geo.RoomSeesOutside(cell)) cell = (cell & 0xFFFF0000u) | 1u;
+        return _doorSpans[id] = DoorSpan.Measure(geo.GetLandblockGeometry(cell), x, y, z, heading, DoorLineLateralM);
+    }
+
+    /// <summary>For /ra lostest: a closed door between the character and a target.</summary>
+    internal bool ClosedDoorInTheWay(uint targetId, out uint doorId)
+    {
+        doorId = 0;
+        if (_playerId == 0 || !_host.TryGetObjectPosition(_playerId, out uint cell, out float x, out float y, out float z)) return false;
+        BeginDoorScan();
+        bool closed = ClosedDoorBetween(cell, x, y, z, unchecked((int)targetId), Math.Max(_settings.MonsterRange, DisengageDistance) + DoorSpan.HalfWidthMaxM, out doorId);
+        BeginDoorScan();   // the next scan reads its own
+        return closed;
     }
 
     /// <summary>The door ids on the landscape: walked again every DoorIdsRefreshMs, and at once on a new landblock.</summary>

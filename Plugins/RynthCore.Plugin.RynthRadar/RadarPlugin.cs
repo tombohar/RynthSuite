@@ -73,6 +73,7 @@ namespace RynthRadar
         public override void OnTick()
         {
             Things.Refresh(Host);
+            FollowRynthNavArrow();
             _set.SaveIfDue();
             _reply?.Flush();
         }
@@ -92,8 +93,54 @@ namespace RynthRadar
             if (Math.Abs(ns) > 102 || Math.Abs(ew) > 102) return false;
             _view.GoalX = (float)((ew * 10 + 1019.5) * 24); _view.GoalY = (float)((ns * 10 + 1019.5) * 24);
             _view.GoalText = m.Value; _view.GoalOn = true;
+            _goalFromNav = false;
             if (say) _reply.Ok("Arrow to " + m.Value + ".");
             return true;
+        }
+
+        // RynthNav's arrow (2026-12-23): while RynthNav points somewhere on the
+        // map (its status JSON's "arrow": the current step, a place or the portal a route takes next), the gold arrow points
+        // there too, and goes when RynthNav's arrow does. A goal set here (/radar arrow, my own coordinates) stays until
+        // RynthNav's arrow changes. Read twice a second, through the host (GetPluginExportJson, API 66).
+        private long _navPolledMs;
+        private string _navArrowKey = "";
+        private bool _goalFromNav;
+
+        private void FollowRynthNavArrow()
+        {
+            long now = Environment.TickCount64;
+            if (now - _navPolledMs < 500 || !Host.HasGetPluginExportJson) return;
+            _navPolledMs = now;
+            string? json = Host.GetPluginExportJson("RynthNav", "RynthNavGetStatusJson");
+            string key = "", name = "";
+            double ns = 0, ew = 0;
+            if (!string.IsNullOrEmpty(json))
+            {
+                try
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("arrow", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.Object
+                        && a.TryGetProperty("onMap", out var onMap) && onMap.GetInt32() != 0
+                        && a.TryGetProperty("ns", out var n) && a.TryGetProperty("ew", out var e))
+                    {
+                        ns = n.GetDouble();
+                        ew = e.GetDouble();
+                        name = a.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+                        key = name + "|" + ns.ToString("F3", CultureInfo.InvariantCulture) + "|" + ew.ToString("F3", CultureInfo.InvariantCulture);
+                    }
+                }
+                catch { return; }   // a bad read: the arrow stays as it is
+            }
+            if (key == _navArrowKey) return;
+            _navArrowKey = key;
+            if (key.Length == 0)
+            {
+                if (_goalFromNav) { _view.GoalOn = false; _goalFromNav = false; }   // RynthNav's arrow went: so does ours
+                return;
+            }
+            _view.GoalX = (float)((ew * 10 + 1019.5) * 24); _view.GoalY = (float)((ns * 10 + 1019.5) * 24);
+            _view.GoalText = name; _view.GoalOn = true;
+            _goalFromNav = true;
         }
 
         /// <summary>On Mattekar only /commands reach the plugin from the chat bar, so my own line is caught as the server

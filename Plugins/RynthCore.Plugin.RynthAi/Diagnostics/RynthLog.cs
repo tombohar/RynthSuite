@@ -813,7 +813,7 @@ internal static class RynthLog
     }
 
     /// <summary>Queues a chat echo line for the pump thread (WriteToChat is not render-thread safe).</summary>
-    private static void QueueChat(string line)
+    internal static void QueueChat(string line)
     {
         if (ChatQueue.Count < MaxQueuedChatLines) ChatQueue.Enqueue(line);
     }

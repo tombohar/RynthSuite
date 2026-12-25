@@ -32,6 +32,7 @@
 // ============================================================================
 using System;
 using System.Text.RegularExpressions;
+using RynthCore.Plugin.Shared;
 
 namespace RynthCore.Plugin.RynthAi.MonsterStats;
 
@@ -61,7 +62,7 @@ internal static class CombatLines
     private const RegexOptions Opt = RegexOptions.CultureInvariant;
     // "Critical hit! ", "Overpower! ", "Sneak Attack! " in front of a damage line (SpellProjectile.cs critMsg etc.).
     private const string Prefix = "(?:(?:Critical hit|Overpower|Sneak Attack)! )*";
-    private const string Num = @"(?<n>\d[\d,]*)";
+    private const string Num = @"(?<n>\d[\d,.]*[KMBT]?)";
     private const string Vital = "(?<vital>health|stamina|mana)";
     // What follows an enchantment that met one already there (WorldObject_Magic.cs suffix).
     private const string EnchantTail = ", (?:refreshing|surpassing|but it is surpassed by) .+";
@@ -156,17 +157,6 @@ internal static class CombatLines
         return true;
     }
 
-    /// <summary>"1,234" as 1234; 0 for anything that isn't a number up to a million.</summary>
-    internal static int ParseAmount(string s)
-    {
-        long v = 0;
-        foreach (char c in s)
-        {
-            if (c == ',') continue;
-            if (c < '0' || c > '9') return 0;
-            v = v * 10 + (c - '0');
-            if (v > 1_000_000) return 0;
-        }
-        return (int)v;
-    }
+    /// <summary>"1,234" as 1234, "48.7K" as 48700; 0 for anything that isn't a number.</summary>
+    internal static int ParseAmount(string s) => CombatText.TryParseAmount(s, out int v) ? v : 0;
 }

@@ -1895,8 +1895,8 @@ internal sealed partial class MetaManager
     /// <summary>
     /// The VTank options whose value means something else in RynthAi:
     /// DefaultMeleeAttackHeight 1-3 (low/medium/high) is RynthAi's 0-2; LootFellowCorpses /
-    /// LootAllCorpses pick the loot-ownership mode (my kills / fellowship / all); UseArcs is a VTank
-    /// mode number (2, 3 in the metas) for RynthAi's on/off; MinimumHealKitSuccessChance is a
+    /// LootAllCorpses pick the loot-ownership mode (my kills / fellowship / all); UseArcs is taken
+    /// and does nothing (RynthAi has no such setting); MinimumHealKitSuccessChance is a
     /// percent (a fraction up to 1 is scaled). False when <paramref name="vtName"/> isn't one of them.
     /// </summary>
     private bool TrySetSpecialVtOption(string vtName, string value)
@@ -1920,9 +1920,7 @@ internal sealed partial class MetaManager
                 else if (_settings.LootOwnership == 2) _settings.LootOwnership = 0;
                 return true;
             case "usearcs":
-                if (!num) return true;
-                _settings.UseArcs = n != 0;
-                return true;
+                return true;   // taken and ignored: missiles always fly their arc (no setting since 2026-12-23)
             case "minimumhealkitsuccesschance":
                 if (!num) return true;
                 _settings.KitMinSuccessPct = Math.Clamp((int)Math.Round(n > 0 && n <= 1 ? n * 100 : n), 0, 100);
@@ -1970,7 +1968,7 @@ internal sealed partial class MetaManager
         "defaultmeleeattackheight" => (_settings.MeleeAttackHeight + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
         "lootfellowcorpses" => _settings.LootOwnership >= 1 ? "true" : "false",
         "lootallcorpses" => _settings.LootOwnership == 2 ? "true" : "false",
-        "usearcs" => _settings.UseArcs ? "true" : "false",
+        "usearcs" => "true",
         "minimumhealkitsuccesschance" => _settings.KitMinSuccessPct.ToString(System.Globalization.CultureInfo.InvariantCulture),
         "autoattackpower" => _settings.MeleeAttackPower < 0 ? "true" : "false",
         // RynthAi's Targeting as VTank's number; another RynthAi choice reads the value a meta last set.

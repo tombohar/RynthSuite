@@ -401,6 +401,37 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             return result;
         }
 
+        // Cache: room -> whether it sees the landscape
+        private readonly Dictionary<uint, bool> _seesOutside = new Dictionary<uint, bool>();
+
+        /// <summary>Whether a room sees the landscape (AC's SeenOutside, the first bit of the cell's flags): a
+        /// building's room, or a cave mouth. No room of a landblock without buildings (a dungeon) has it.</summary>
+        internal bool RoomSeesOutside(uint cellId)
+        {
+            if (_cellDat == null || (cellId & 0xFFFF) < 0x0100) return false;
+            lock (_cacheGate)
+                if (_seesOutside.TryGetValue(cellId, out bool known)) return known;
+            byte[] data = _cellDat.GetFileData(cellId);
+            bool sees = data != null && data.Length >= 8 && (BitConverter.ToUInt32(data, 4) & 1) != 0;
+            lock (_cacheGate)
+            {
+                if (_seesOutside.Count >= 1024) _seesOutside.Clear();
+                _seesOutside[cellId] = sees;
+            }
+            return sees;
+        }
+
+        /// <summary>Whether a spot (global metres) lies in the box of one of its landblock's rooms.</summary>
+        internal bool InRoom(float x, float y, float z)
+        {
+            int bx = (int)(x / 192f), by = (int)(y / 192f);
+            if (x < 0 || y < 0 || bx > 255 || by > 255) return false;
+            foreach (var room in GetDungeonWalls((uint)((bx << 8) | by)))
+                if (x >= room.Min.X && x <= room.Max.X && y >= room.Min.Y && y <= room.Max.Y && z >= room.Min.Z && z <= room.Max.Z)
+                    return true;
+            return false;
+        }
+
         private List<MapPolygon> LoadDungeonMapPolygons(uint landblockKey)
         {
             var result = new List<MapPolygon>();
@@ -472,12 +503,12 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                     var envCell = ParseEnvCellHeader(cellData);
                     if (envCell == null) continue;
 
-                    // Use rendering polygons (not physics) — physics polygons are a
-                    // smaller subset that can miss wall surfaces at corners. Rendering
-                    // polygons match what the dungeon map draws, with portal openings
-                    // tagged so we can skip them below.
+                    // Rendering polygons: physics polygons are a smaller subset that can
+                    // miss wall surfaces at corners. Rendering polygons match what the
+                    // dungeon map draws, with portal openings tagged so we can skip them
+                    // below. The physics polygons they don't cover are added after them.
                     var cellGeo = GetCellRenderGeometry(envCell.EnvironmentId, envCell.CellStructureIndex);
-                    if (cellGeo == null || cellGeo.Polygons.Count == 0) continue;
+                    if (cellGeo == null || cellGeo.Polygons.Count + cellGeo.Undrawn.Count == 0) continue;
 
                     // Collect all wall triangles for this cell
                     var cellTriangles = new List<Vector3>();
@@ -566,6 +597,24 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                         }
                     }
 
+                    // Walls that are only in the collision set, as they are (no widening, one layer).
+                    foreach (var poly in cellGeo.Undrawn)
+                    {
+                        var v = new Vector3[poly.Vertices.Count];
+                        for (int i = 0; i < v.Length; i++)
+                        {
+                            v[i] = TransformVertex(poly.Vertices[i], envCell, globalOffsetX, globalOffsetY);
+                            min = Vector3.Min(min, v[i]);
+                            max = Vector3.Max(max, v[i]);
+                        }
+                        for (int i = 1; i < v.Length - 1; i++)
+                        {
+                            cellTriangles.Add(v[0]);
+                            cellTriangles.Add(v[i]);
+                            cellTriangles.Add(v[i + 1]);
+                        }
+                    }
+
                     if (cellTriangles.Count >= 3)
                     {
                         totalTriangles += cellTriangles.Count / 3;
@@ -582,7 +631,11 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                         });
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    RoomsUnread++;   // its walls are missing: said, not swallowed
+                    RynthLog.Exception(LogCat.Raycast, ex, $"reading the walls of room 0x{cellId:X8}");
+                }
             }
 
             if (volumes.Count > 0)
@@ -590,6 +643,9 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
 
             return volumes;
         }
+
+        /// <summary>Rooms whose walls couldn't be read this session.</summary>
+        internal int RoomsUnread { get; private set; }
 
         private Vector3 TransformVertex(Vector3 local, EnvCellHeader cell, float gx, float gy)
         {
@@ -678,6 +734,8 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         private class CellGeometry
         {
             public List<CellPolygon> Polygons = new List<CellPolygon>();
+            // Render-only geometry: the physics polygons with no wall among Polygons (LoadDungeonWalls).
+            public List<CellPolygon> Undrawn = new List<CellPolygon>();
         }
 
         private class CellPolygon
@@ -879,7 +937,23 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                 if (canContinue && numPhysicsPolygons > 0)
                 {
                     var physicsPolys = ParsePolygons(reader, ms, numPhysicsPolygons);
-                    if (!renderOnly && physicsPolys != null && physicsPolys.Count > 0)
+                    if (renderOnly && physicsPolys != null)
+                    {
+                        // What AC collides with but doesn't draw as a wall: a polygon with no render one over it,
+                        // or one the render set lists as a portal that is in fact solid (a floor over a cell).
+                        var drawn = new HashSet<string>();
+                        foreach (var p in renderPolygons)
+                            if (p.VertexIds != null && !portalIndices.Contains(p.Key)) drawn.Add(VertexSet(p.VertexIds));
+                        foreach (var poly in physicsPolys)
+                        {
+                            if (poly.VertexIds == null || poly.VertexIds.Count < 3 || drawn.Contains(VertexSet(poly.VertexIds))) continue;
+                            var cellPoly = new CellPolygon { Key = poly.Key };
+                            foreach (var vid in poly.VertexIds)
+                                if (vertices.ContainsKey(vid)) cellPoly.Vertices.Add(vertices[vid]);
+                            if (cellPoly.Vertices.Count >= 3) geo.Undrawn.Add(cellPoly);
+                        }
+                    }
+                    else if (!renderOnly && physicsPolys != null && physicsPolys.Count > 0)
                     {
                         // Replace rendering fallback with precise physics collision surfaces
                         geo.Polygons.Clear();
@@ -927,6 +1001,13 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             {
                 return geo.Polygons.Count > 0 ? geo : null;
             }
+        }
+
+        private static string VertexSet(List<ushort> ids)
+        {
+            var sorted = ids.ToArray();
+            Array.Sort(sorted);
+            return string.Join(",", sorted);
         }
 
         // ===================================================================

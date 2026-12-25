@@ -347,7 +347,10 @@ internal static class MonsterStatsTests
             Check.True(seen.Contains(row.Id), "every row of the table has a sample: " + row.Id);
         Check.Eq(CombatLines.Rows.Select(r => r.Id).Distinct().Count(), CombatLines.Rows.Length, "row ids are unique");
         Check.Eq(CombatLines.ParseAmount("1,234"), 1234, "thousands");
-        Check.Eq(CombatLines.ParseAmount("2000000"), 0, "past a million: not a hit");
+        Check.Eq(CombatLines.ParseAmount("2000000"), 2000000, "past a million");
+        Check.Eq(CombatLines.ParseAmount("48.7K"), 48700, "the short form");
+        Check.True(CombatLines.TryParse("You graze The Blighted Battlemage for 44.8K points with Incantation of Shock Wave Streak.", out CombatLine big)
+            && big.Damage == 44800 && big.Name == "The Blighted Battlemage", "a shortened hit is read, with its name");
     }
 
     private static readonly string?[] NearMisses =

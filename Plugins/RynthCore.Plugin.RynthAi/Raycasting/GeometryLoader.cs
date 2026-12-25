@@ -224,7 +224,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
 
             lock (_cacheGate)
             {
-                if (_landblockCache.TryGetValue(cacheKey, out var cached))
+                if (_landblockCache.TryGetValue(cacheKey, out var cached) && !RetryUnread(cacheKey))
                     return cached;
 
                 // Evict the opposite entry if it exists — same landblock, different mode
@@ -273,6 +273,55 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             return volumes;
         }
 
+        // Landblocks whose walls couldn't be read (a load that threw keeps what it had got to): when it was
+        // tried last. Read again every UnreadRetryMs; until then nothing there is known to be clear.
+        private readonly Dictionary<uint, long> _unread = new();
+        internal static long UnreadRetryMs = 5000;   // tests set it
+
+        /// <summary>Tests: a landblock's load fails.</summary>
+        internal Func<uint, bool>? FailLoad { get; set; }
+
+        /// <summary>Under _cacheGate: a cached list with a landblock that couldn't be read is due another try.</summary>
+        private bool RetryUnread(uint cacheKey)
+        {
+            if (_unread.Count == 0) return false;
+            int x = (int)(cacheKey >> 8) & 0xFF, y = (int)cacheKey & 0xFF;
+            int around = (cacheKey & 0x80000000u) != 0 ? 0 : 1;   // a dungeon's list is its own landblock only
+            long now = Environment.TickCount64;
+            foreach (var (key, at) in _unread)
+                if (Math.Abs((int)(key >> 8) - x) <= around && Math.Abs((int)(key & 0xFF) - y) <= around && now - at >= UnreadRetryMs)
+                    return true;
+            return false;
+        }
+
+        /// <summary>The walls of <paramref name="landcell"/>'s landblock (a dungeon's coordinates run outside it) or,
+        /// outdoors, of one a path (global metres) crosses couldn't be read.</summary>
+        internal bool WallsUnread(uint landcell, bool outdoors, Vector3 from, Vector3 to)
+        {
+            lock (_cacheGate)
+            {
+                if (_unread.Count == 0) return false;
+                if (_unread.ContainsKey(landcell >> 16)) return true;
+                if (!outdoors) return false;
+                foreach (uint key in _unread.Keys)
+                {
+                    float x = (key >> 8) * 192f, y = (key & 0xFF) * 192f;
+                    if (Math.Max(from.X, to.X) >= x && Math.Min(from.X, to.X) < x + 192f && Math.Max(from.Y, to.Y) >= y && Math.Min(from.Y, to.Y) < y + 192f)
+                        return true;
+                }
+                return false;
+            }
+        }
+
+        private readonly HashSet<uint> _saidNoWalls = new();
+
+        /// <summary>Said once for each: a dungeon the files have no walls for, where combat holds its attacks.</summary>
+        internal void SayNoWalls(uint landblockKey)
+        {
+            lock (_cacheGate) if (!_saidNoWalls.Add(landblockKey)) return;
+            RynthLog.QueueChat($"[RynthAi] No walls found in the game's files for dungeon 0x{landblockKey:X4}, so nothing there is attacked. To fight there without the wall check, turn off Enable Raycasting.");
+        }
+
         /// <summary>
         /// Loads collision geometry for a landblock from cell.dat and portal.dat.
         /// </summary>
@@ -289,6 +338,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             try
             {
                 Log($"--- Loading landblock 0x{landblockKey:X4} ---");
+                if (FailLoad?.Invoke(landblockKey) == true) throw new IOException("test");
 
                 // Dump sample IDs from cell.dat root to understand the ID format (first time only)
                 bool dumpSample;
@@ -350,10 +400,17 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                 }
 
                 Log($"Landblock 0x{landblockKey:X4}: TOTAL {volumes.Count} collision volumes");
+                lock (_cacheGate)
+                    if (_unread.Remove(landblockKey)) _landblockCache.Clear();   // its neighbours' lists have the partial one
             }
             catch (Exception ex)
             {
                 Log($"Error loading landblock 0x{landblockKey:X4}: {ex.Message}");
+                RynthLog.Exception(LogCat.Raycast, ex, $"loading the walls of landblock 0x{landblockKey:X4}");   // some are missing now
+                bool first;
+                lock (_cacheGate) { first = !_unread.ContainsKey(landblockKey); _unread[landblockKey] = Environment.TickCount64; }
+                if (first)
+                    RynthLog.QueueChat($"[RynthAi] The walls of landblock 0x{landblockKey:X4} couldn't be read, so nothing there is attacked (tried again every {UnreadRetryMs / 1000} s). To fight there without the wall check, turn off Enable Raycasting.");
             }
 
             return volumes;
@@ -812,6 +869,12 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             if (lb == null) return float.NaN;
             return lb.GetTerrainZWorld(worldX, worldY);
         }
+
+        /// <summary>Whether a room (0xXXYY0100 and up) sees the landscape: a building's, not a dungeon's.</summary>
+        internal bool RoomSeesOutside(uint cellId) => _dungeonLOS?.RoomSeesOutside(cellId) ?? false;
+
+        /// <summary>Whether a spot (global metres) lies in a room of its landblock.</summary>
+        internal bool InRoom(float x, float y, float z) => _dungeonLOS?.InRoom(x, y, z) ?? false;
 
         /// <summary>
         /// World-space ray vs. landscape. Walks landblocks along the ray (192 m DDA) and

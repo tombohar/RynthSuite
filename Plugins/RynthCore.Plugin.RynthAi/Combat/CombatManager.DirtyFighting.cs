@@ -93,6 +93,18 @@ public partial class CombatManager
         return h;
     }
 
+    /// <summary>The height a missile at this target is aimed at (as <see cref="AttackHeightForTarget"/>, without its log
+    /// line), or -1 when no missile weapon is up: the line of sight goes to where the shot goes.</summary>
+    private int MissileAimForLos(uint targetId)
+    {
+        int mode = CurrentCombatMode;
+        bool missile = mode == CombatMode.Missile || (mode == CombatMode.NonCombat && _equippedWeaponId != 0
+                       && _worldFilter[_equippedWeaponId]?.ObjectClass == AcObjectClass.MissileWeapon);
+        if (!missile) return -1;
+        return DirtyFightingHeights.Choose(_settings.DfHeightRotation, DirtyFightingTrained, _settings.MissileAttackHeight,
+            _settings.DfHeightOrder, _settings.DfDefaultHeight, _dfTracker.Get(unchecked((int)targetId)), RynthClock.Now);
+    }
+
     /// <summary>
     /// The server's chance per damaging hit for this character: 25%, less when Dirty Fighting is
     /// below the best weapon skill for the current stance (an estimate: the server uses the

@@ -86,6 +86,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     // gate both the init thread and the session setup take to hand it to the CombatManager.
     private MainLogic? _raycastReady;
     private readonly object _raycastWireGate = new();
+    private volatile bool _wallsLoading;   // the raycast init is running: combat holds its attacks (CombatManager.WallsLoading)
     private WorldObjectCache? _objectCache;
     private CharacterSkills? _charSkills;
     private SpellManager? _spellManager;
@@ -704,6 +705,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         // Init raycast on background thread — .dat parsing takes ~700ms and blocks the client
         _raycast = new MainLogic();
         var raycastRef = _raycast;
+        _wallsLoading = true;
         ThreadPool.QueueUserWorkItem(_ =>
         {
             try
@@ -713,6 +715,8 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
                 bool rayOk = raycastRef.Initialize(acDir);
                 long rayMs = Environment.TickCount64 - rayT0;
                 Log($"RynthAi: raycast init={rayOk} in {rayMs}ms acDir={acDir ?? "(auto)"} status={raycastRef.StatusMessage}");
+                if (!rayOk)   // it said so in the log only, and every shot went out untested
+                    RynthLog.QueueChat($"[RynthAi] Line of sight is OFF this session: the game's data files couldn't be read ({raycastRef.StatusMessage}).");
                 if (rayOk)
                 {
                     lock (_raycastWireGate)
@@ -739,7 +743,9 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
             catch (Exception ex)
             {
                 Log($"RynthAi: raycast init error: {ex.Message}");
+                RynthLog.QueueChat($"[RynthAi] Line of sight is OFF this session: reading the game's data files failed ({ex.Message}).");
             }
+            finally { if (_raycast == null || ReferenceEquals(raycastRef, _raycast)) _wallsLoading = false; }
         });
 
         // Cache player ID so we can filter self out of creature tracking and update vitals
@@ -835,6 +841,7 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
         _combatManager.NoComponentsWarning = (spell, next) => _castWarning?.Post(spell, next);
         _combatManager.SetWeaponSwapGate(_weaponSwapGate);
         _combatManager.Vitals = _vitals;   // the script hook's request carries the player's vitals
+        _combatManager.WallsLoading = () => _wallsLoading;
         _combatManager.HoldIdlePeace = LootHoldsIdlePeace;
         _combatManager.StanceHold = _stanceHold;   // the player's own combat stance holds idle peace (2026-12-09)
         _combatManager.OursInFlight = LootActionInFlight;   // the Magic 'too busy' recovery waits for it
@@ -1107,12 +1114,16 @@ public sealed partial class RynthAiPlugin : RynthPluginBase
     /// CombatManager.OnHeartbeat, which is what refreshes the target scan. A frozen scan
     /// kept BuffManager's "in combat" test (HasCloseThreat) on its pre-hold answer, so a
     /// mob that walked up during a top-off never switched the vitals to the combat
-    /// thresholds. The scan sends no game commands; this is the same call OnHeartbeat makes.
+    /// thresholds. The scan sends no game commands; these are the same calls OnHeartbeat makes.
     /// </summary>
     private void KeepThreatScanFresh(LegacyUiSettings s)
     {
-        if (!s.IsMacroRunning || !s.EnableCombat || _combatManager == null) return;
-        try { _combatManager.ScanNearbyTargets(); }
+        if (!s.IsMacroRunning || _combatManager == null) return;
+        try
+        {
+            _combatManager.StopShotsIntoWalls();   // a bow left shooting, combat on or off
+            if (s.EnableCombat) _combatManager.ScanNearbyTargets();
+        }
         catch (Exception ex) { Host.Log($"[RynthAi] ScanNearbyTargets (hold) CRASH: {ex.Message}"); }
     }
 

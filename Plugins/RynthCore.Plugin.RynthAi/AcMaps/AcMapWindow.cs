@@ -13,7 +13,9 @@
 //  Clear floor, the scale - / +.
 //
 //  AC's render thread. Decoding is on a thread of its own (WicImage); the
-//  textures are made here (AcMapTexture). Looks: Shared/RynthUi.
+//  textures are made here (AcMapTexture): D3D9 on the client's device, or in
+//  rynth-host, which has none, pictures the host makes and sends to the client.
+//  Looks: Shared/RynthUi.
 // ============================================================================
 using System;
 using System.Collections.Generic;
@@ -44,6 +46,10 @@ internal interface IAcMapsHost
     /// <summary>The player's cell and landblock position, compass heading (0 north, clockwise).</summary>
     bool TryPose(out uint cell, out float x, out float y, out float z, out float heading);
     IntPtr Device { get; }
+    /// <summary>rynth-host (no D3D device): the host makes pictures from RGBA (plugin API v104 CreateTexture).</summary>
+    bool CanMakePictures { get; }
+    IntPtr MakePicture(ReadOnlySpan<byte> rgba, int width, int height);
+    void FreePicture(IntPtr texture);
 }
 
 internal sealed class AcMapWindow
@@ -200,7 +206,7 @@ internal sealed class AcMapWindow
                 });
             }
         }
-        _tex?.Upload(_host.Device);
+        _tex?.Upload(_host.Device, _host);
         if (_tex is { NeedsReload: true })
         {
             // A new D3D device after the pixels were let go: read the file again.

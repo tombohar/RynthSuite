@@ -268,6 +268,7 @@ internal static class Program
         CallStateRepairTests.Register(runner);
         ProfileButtonTests.Register(runner);
         MonsterProfileTests.Register(runner);
+        ProfileLockTests.Register(runner);
         ServerFolderTests.Register(runner);
         ProfileStartTests.Register(runner);
         NamedLayoutRowTests.Register(runner);
@@ -296,6 +297,8 @@ AmmoAutoPluginTests.Register(runner);
         WieldBanTests.Register(runner);
         ActiveGearTests.Register(runner);
         TradeShopPluginTests.Register(runner);
+        LosWallTests.Register(runner);
+        LastLookTests.Register(runner);
         BuffBotTests.Register(runner);
         FeatureSearchTests.Register(runner);
         FeatureCatalogTests.Register(runner);

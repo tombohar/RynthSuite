@@ -38,6 +38,7 @@ internal static class ShieldBuffTests
         r.Add("shield buffs: a shield worn in the off hand (no wand) is buffed; a self-cast line naming it counts for it", WornShieldBuffed);
         r.Add("shield buffs: no shield listed, an unlisted shield, a listed one already in a pack, or the switch off: nothing goes on a shield", NothingForOtherShields);
         r.Add("shield buffs: put away for the wand, back in the off hand, then into a pack by combat: no longer the one in use", StowedForgottenWhenBackOn);
+        r.Add("shield buffs (R-20261224-162608-8cac): a listed shield in a pack that combat will put on is buffed with the rest", PackShieldCombatWears);
         r.Add("shield buffs: a shield being moved is not cast at until the move settles", MidSwapWaits);
         r.Add("shield buffs: renewed on the armor's timers (Rebuff With, Also Refresh Under, Force Rebuff)", RenewedLikeArmor);
         r.Add("shield buffs: a fizzle, a refusal or a late armor line at the shield leaves the armor alone", RefusalsLeaveArmor);
@@ -331,9 +332,39 @@ internal static class ShieldBuffTests
         SetFld(rig.B, "_stowedShieldAt", DateTime.Now.AddSeconds(-30));
         Check.Eq(rig.B.ShieldToBuff(out _), unchecked((int)Kite), "back in the off hand for a while");
         Unwear(Kite);                                                 // combat took it off for a two-hander
-        Check.Eq(rig.B.ShieldToBuff(out where), 0, "then in a pack by combat's hand: not the one in use (" + where + ")");
+        Check.Eq(rig.B.ShieldToBuff(out where), unchecked((int)Kite), "then in a pack by combat's hand: still buffed, it goes back on for the sword (" + where + ")");
+        rig.S.OffhandDefault = "None";
+        Check.Eq(rig.B.ShieldToBuff(out where), 0, "with Off hand None nothing puts it back on: not the one in use (" + where + ")");
         rig.PutAwayForWand();
         Check.Eq(rig.B.ShieldToBuff(out _), unchecked((int)Kite), "put away for the wand again: buffed again");
+    }
+
+    private static void PackShieldCombatWears()
+    {
+        // The report: Auto off hand, a sword and the shield listed, nothing worn while buffing.
+        var rig = new Rig();
+        Check.Eq(rig.B.ShieldToBuff(out string where), unchecked((int)Kite), "the shield to buff: " + where);
+        Check.True(rig.B.NeedsAnyBuff(), "due");
+        rig.B.ForceFullRebuff();
+        var sent = rig.CastAll();
+        Check.Eq(string.Join(", ", At(sent, "Kite Shield")), ArmorAtPlayer, "a forced rebuff buffs it in the pack");
+        Check.False(rig.B.NeedsAnyBuff(), "nothing due after");
+        Wear(Kite);                                                   // the fight: combat puts it on
+        Check.Eq(rig.B.ShieldToBuff(out where), unchecked((int)Kite), where);
+        Check.False(rig.B.NeedsAnyBuff(), "worn in the fight: nothing due, no rebuff there");
+
+        int Pick(Action<Rig> set) { var r = new Rig(); set(r); return r.B.ShieldToBuff(out where); }
+        MonsterRule Rule(string name, int offhand) => new() { Name = name, OffhandId = offhand };
+        int kite = unchecked((int)Kite), round = unchecked((int)Round);
+
+        Check.Eq(Pick(r => r.S.OffhandDefault = "None"), 0, "Off hand None: left alone");
+        Check.Eq(Pick(r => r.S.MonsterRules = new List<MonsterRule> { Rule("Default", OffhandRules.RuleNone) }), 0, "the Default row's None");
+        Check.Eq(Pick(r => r.S.MonsterRules = new List<MonsterRule> { Rule("Default", OffhandRules.RuleNone), Rule("Tormenter", OffhandRules.RuleShield) }), kite, "one monster's rule asks for a shield");
+        Check.Eq(Pick(r => { r.List(Sword, Kite, Round); r.S.MonsterRules = new List<MonsterRule> { Rule("Default", OffhandRules.RuleNone), Rule("Tormenter", round) }; }), round, "the shield a rule names, not the first listed");
+        Check.Eq(Pick(r => r.List(Kite)), 0, "no one-handed weapon listed (an archer, a mage): it never goes on");
+        Check.Eq(Pick(r => r.S.BuffShield = false), 0, "Buff the shield off");
+        Check.Eq(Pick(r => r.S.ItemRules.Find(x => x.Id == kite)!.KeepBuffed = false), 0, "marked No buff");
+        Check.Eq(Pick(r => Wear(Round)), 0, "another shield worn: " + where);
     }
 
     private static void MidSwapWaits()

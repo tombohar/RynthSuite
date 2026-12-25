@@ -30,6 +30,7 @@ internal static class CastNoDamageTests
         r.Add("cast refused (R-20261206-211001-26f2): 'X cannot be cast on <the target>.' drops it and sets it aside; another name doesn't", CastRefusedOnTarget);
         r.Add("no-damage casts (flight 63260): 3 magic casts landing nothing -> one short real sidestep, no cast meanwhile; a hit resets; 30 s apart", ResyncSidestep);
         r.Add("no-damage casts (R-20261021 c788): a corpse selected mid-fight stops the target's health; its chat hits still count, it is not blacklisted", SelectionElsewhereChatHitsCount);
+        r.Add("no-damage casts (R-20261224-221459-4613, 221932-c752): '48.7K points' is damage; so is a hit on 'The Blighted Battlemage'", ShortNumbersAndTheNames);
         r.Add("kill shot (R-20261025 727b): cast #37 of ~37 is no kill with ~155k of a 450k boss left", KillShotVetoedByHpPool);
         r.Add("kill shot (R-20261025 727b): fresh server health vetoes it; stale health doesn't", KillShotVetoedByFreshHealth);
         r.Add("kill shot (R-20261025 727b): a normal 3-cast mob is still predicted on its last cast", KillShotNormalMobStillPredicted);
@@ -208,7 +209,7 @@ internal static class CastNoDamageTests
     private const uint CuratorWcid = 40001, MarionetteWcid = 40002;
     private const string CuratorHit = "You singe Curator of Torment for 7190 points with Incantation of Flame Bolt.";
 
-    private static CombatManager CorpseRig(LegacyUiSettings s)
+    private static CombatManager CorpseRig(LegacyUiSettings s, string name = "Curator of Torment")
     {
         FakeHost.Reset();
         FakeHost.WeaponCalls = true;   // installs GetCurrentCombatMode
@@ -223,7 +224,7 @@ internal static class CastNoDamageTests
             FakeHost.ItemTypes[id] = 0x10;
             FakeHost.Wcids[id] = wcid;
         }
-        Mob(Curator, "Curator of Torment", CuratorWcid, 1.9f);
+        Mob(Curator, name, CuratorWcid, 1.9f);
         Mob(Marionette, "Tormented Marionette", MarionetteWcid, 3f);
         FakeHost.Names[Corpse] = "Corpse of Qosmos, Guardian of Torment";
         FakeHost.Positions[Corpse] = (Lb | 0x0141, 97f, 96f, 0f);
@@ -288,6 +289,27 @@ internal static class CastNoDamageTests
         c = CorpseRig(new LegacyUiSettings());
         CastFive(c, "You singe Curator of Torment for 0 points with Incantation of Flame Bolt.");
         Check.Eq(c.activeTargetId, 0, "a 0-point hit is no damage");
+    }
+
+    private static void ShortNumbersAndTheNames()
+    {
+        // The lines from the players' logs; only the monster's name differs between the cases.
+        foreach (var (name, line) in new[]
+        {
+            ("Ironclaw", "Sneak Attack! You nick Ironclaw for 49.2K points with Incantation of Force Streak."),
+            ("The Blighted Battlemage", "You graze The Blighted Battlemage for 44.8K points with Incantation of Shock Wave Streak."),
+            ("The Blighted Battlemage", "You graze The Blighted Battlemage for 448 points with Incantation of Shock Wave Streak."),
+        })
+        {
+            var c = CorpseRig(new LegacyUiSettings(), name);
+            CastFive(c, line);
+            Check.Eq(unchecked((uint)c.activeTargetId), Curator, $"still fought after five hits: '{line}'");
+            Check.False(FakeHost.Chat.Any(l => l.Contains("with no damage", StringComparison.Ordinal)), "and not called no damage");
+        }
+        // A line that starts with the name can't say whose "The" it is: a resist still counts.
+        var r = CorpseRig(new LegacyUiSettings(), "The Blighted Battlemage");
+        CastFive(r, "The Blighted Battlemage resists your spell");
+        Check.Eq(unchecked((uint)r.activeTargetId), Curator, "five resists: still the target");
     }
 
     private sealed class Rig

@@ -394,6 +394,7 @@ internal sealed partial class LegacyDashboardRenderer
             return ProfileResult.Failed($"Settings profile '{name}' already exists. Pick it under PROFILE, or use another name.");
 
         CheckAndSave();   // the profile left keeps its last changes (and nothing of the reset below)
+        using var exchanging = ExchangingSettings();
         var monsters = _settings.MonsterRules;
         var items = _settings.ItemRules;
         var consumables = _settings.ConsumableRules;
@@ -505,6 +506,7 @@ internal sealed partial class LegacyDashboardRenderer
 
         string target = Path.Combine(Path.GetDirectoryName(current) ?? ProfileFolder(k), name + Path.GetExtension(current));
         string oldName = Path.GetFileName(current);
+        using var exchanging = ExchangingSettings();   // an autosave now would bring the old name back
         if (!ProfileFileOps.Rename(current, target, out string error))
             return ProfileResult.Failed($"Couldn't rename {oldName} to {Path.GetFileName(target)}: {error}.");
 
@@ -558,7 +560,8 @@ internal sealed partial class LegacyDashboardRenderer
         {
             if (string.Equals(_settings.SelectedProfile, DefaultProfileName, StringComparison.OrdinalIgnoreCase))
                 return ProfileResult.Failed("The Default settings profile can't be moved to Deleted; it is the one every character falls back to.");
-            SwitchProfile(DefaultProfileName);   // saves this profile's last changes first
+            if (!SwitchProfile(DefaultProfileName, say: false))   // saves this profile's last changes first
+                return ProfileResult.Failed("The Default settings profile is in use by another program, so nothing was moved; try again.");
             after = "the settings are the Default profile now";
         }
         else after = $"no {KindWord(k)} is in use now";

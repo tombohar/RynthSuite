@@ -29,7 +29,7 @@ internal static class MissileAmmoSwapTests
     private const uint Monster = 0x80001F01;
     private const uint Wcid = 515151;
     private const uint Bow = 0x80000F01, Crossbow = 0x80000F02, Axe = 0x80000F03, Wand = 0x80000F04, Bow2 = 0x80000F05, Sword = 0x80000F06;
-    private const uint InfArrows = 0x80000F11, InfQuarrels = 0x80000F12, DeadlyQuarrels = 0x80000F13, Arrows = 0x80000F14;
+    private const uint InfArrows = 0x80000F11, InfQuarrels = 0x80000F12, DeadlyQuarrels = 0x80000F13, Arrows = 0x80000F14, Charm = 0x80000F15, Quiver = 0x80000F16;
     private const int MeleeSlot = 0x00100000, ShieldSlot = 0x00200000, MissileSlot = 0x00400000, AmmoSlot = 0x00800000,
                       HeldSlot = 0x01000000, TwoHandedSlot = 0x02000000;
     private const int MainSlots = MeleeSlot | MissileSlot | HeldSlot | TwoHandedSlot;
@@ -41,6 +41,7 @@ internal static class MissileAmmoSwapTests
         r.Add("missile ammo: the owner's report - bow + infinite arrows -> crossbow: arrows off, crossbow on, infinite quarrels on, then Missile", OwnersReport);
         r.Add("missile ammo: infinite ammo of no AmmoType and an odd name: off before the crossbow, the crossbow's own goes on (not the bow's)", UntypedInfinite);
         r.Add("missile ammo: UnlimitedUse on a stack (read after the appraisal) beats a better finite stack", UnlimitedUseWins);
+        r.Add("missile ammo (R-20261224-121613-cd9f): a Split Arrow Charm is never used as arrows; the infinite arrows go on", CharmIsNoAmmo);
         r.Add("missile ammo: a crossbow in hand with an empty quiver that combat didn't swap gets its quarrels (was left to crafting)", EmptyQuiverNotOurSwap);
         r.Add("missile ammo: the ammo still goes on when the crossbow lands after the 30 s swap window", AfterTheWindow);
         r.Add("missile ammo: arrows on with a crossbow in hand - no shot; the arrows off, then quarrels", WrongAmmoInHand);
@@ -301,7 +302,7 @@ internal static class MissileAmmoSwapTests
             S = new LegacyUiSettings { IsMacroRunning = true, FastWeaponSwap = fastSwap, PeaceModeWhenIdle = false, WieldUnlistedWandWhenNoneListed = false };
             S.ItemRules = listed.Select(i => new ItemRule { Id = I(i), Name = FakeHost.Names[i], Element = "", ElementSource = "", Action = "Weapon" }).ToList();
             var host = FakeHost.Create(Player);
-            var ids = new[] { Bow, Crossbow, Axe, Wand, Bow2, Sword, InfArrows, InfQuarrels, DeadlyQuarrels, Arrows }.Where(FakeHost.Names.ContainsKey).ToList();
+            var ids = new[] { Bow, Crossbow, Axe, Wand, Bow2, Sword, Charm, Quiver, InfArrows, InfQuarrels, DeadlyQuarrels, Arrows }.Where(FakeHost.Names.ContainsKey).ToList();
             var cache = FakeHost.MakeCache(host, Player, ids);
             C = new CombatManager(host, S, cache);
             C.SetPlayerId(Player);
@@ -465,6 +466,31 @@ internal static class MissileAmmoSwapTests
         Check.Eq(sim.Sv.Refusals.Count, 0, "nothing refused: " + string.Join("; ", sim.Sv.Refusals));
         Check.Eq(sim.DryReady, 0, "no dry fire");
         Check.True(FakeHost.Logs.Any(l => l.Contains("none it can shoot was on")), "the log says why");
+    }
+
+    private static void CharmIsNoAmmo()
+    {
+        // The charm reads no equip slot; whatever type the server gave it, its name isn't ammo's.
+        foreach (uint type in new uint[] { 0x80, 0x800, 0x100, 0 })
+        {
+            using var sim = new Sim(() =>
+            {
+                CustomInfinite();
+                Sim.Item(Charm, "Split Arrow Charm", type, 0);
+                Sim.Item(Quiver, "Universal Quiver Charm", type, 0);
+                Wield(Crossbow, MissileSlot);
+                Wield(InfQuarrels, AmmoSlot);
+            }, new[] { Bow, Crossbow });
+            sim.Wants(Bow);
+            Check.True(sim.RunUntilShooting(6000), $"type 0x{type:X}: shooting:" + sim.Why());
+            Check.Eq(FakeHost.Uses.Count(u => u == Charm || u == Quiver), 0, $"type 0x{type:X}: the charms are never used");
+            Check.True(On(InfArrows, AmmoSlot), $"type 0x{type:X}: the infinite arrows went on");
+            Check.Eq(FakeHost.Logs.Count(l => l.Contains("quiver item") && l.Contains("Universal Quiver Charm") && l.Contains("ammo=no")), 1, "what the quiver charm is, logged once");
+        }
+        // A name alone still counts for real ammo whose slot can't be read.
+        Check.True(WorldObjectCache.IsAmmo(new WorldObject(1, "Deadly Arrow", AcObjectClass.MissileWeapon)), "arrows by name");
+        Check.True(WorldObjectCache.IsAmmo(new WorldObject(1, "Deadly Arrow", AcObjectClass.Unknown)), "arrows not typed yet");
+        Check.False(WorldObjectCache.IsAmmo(new WorldObject(1, "Token of the Broken Arrow", AcObjectClass.Misc)), "a token named for one is not");
     }
 
     private static void AfterTheWindow()

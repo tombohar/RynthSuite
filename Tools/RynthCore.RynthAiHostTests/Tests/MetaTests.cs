@@ -1042,9 +1042,7 @@ internal static class MetaTests
         RunAction(rig, A.ChatCommand, "/vt opt set lootallcorpses false");
         Check.Eq(rig.S.LootOwnership, 0, "lootallcorpses false -> my kills");
         RunAction(rig, A.ChatCommand, "/vt opt set usearcs 3");
-        Check.True(rig.S.UseArcs, "usearcs 3 -> on");
-        RunAction(rig, A.ChatCommand, "/vt opt set usearcs 0");
-        Check.False(rig.S.UseArcs, "usearcs 0 -> off");
+        RunAction(rig, A.ChatCommand, "/vt opt set usearcs 0");   // taken, and nothing to turn off (LosWallTests)
         RunAction(rig, A.ChatCommand, "/vt opt set minimumhealkitsuccesschance 55");
         Check.Eq(rig.S.KitMinSuccessPct, 55, "minimumhealkitsuccesschance 55 %");
         RunAction(rig, A.ChatCommand, "/vt opt set minimumhealkitsuccesschance 0.8");

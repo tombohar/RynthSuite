@@ -195,6 +195,8 @@ public partial class CombatManager
         if (id == 0) return false;
         if (!PassDebuffFor(id, out string key, out int spellId, out int tier, out bool renewal)) return false;
         if (ManaHoldsCast(spellId)) return true;   // mana reserve: Stamina to Mana first, or regenerate
+        // Behind a wall now: not this one, and the fight target's attack goes on (its own look comes later).
+        if (WallStopsAttack(id, Raycasting.TargetingFSM.AttackType.Linear)) { _heldAtWall = false; return false; }
         var wo = _worldFilter[id];
         double dist = DistanceInScan(id);
         _host.Log($"[DebuffPass] {(renewal ? "renewing" : "casting")} {key} (T{tier}) on 0x{(uint)id:X8} '{wo?.Name}' at {dist:0.0} yd" +

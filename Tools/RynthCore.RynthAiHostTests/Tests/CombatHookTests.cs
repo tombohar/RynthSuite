@@ -39,6 +39,7 @@ internal static class CombatHookTests
         r.Add("combat hook: Think ends a mana-held tick on the mana hold (Wait.Cast, no attack stamp), then casts the kept answer", ManaHoldThinkOrdering);
         r.Add("combat hook: a mana hold past the deadline + 1 s drops the answer and asks again (no cast, no timeout)", ManaHoldGoesStale);
         r.Add("combat hook: unknown spell, unscanned or unattackable target, and stale seqs are rejected", InvalidAnswersRejected);
+        r.Add("combat hook: a script's arc a wall stops, or a spell at another monster behind one, is rejected", WalledAnswersRejected);
         r.Add("combat hook: another scanned monster or an area flag is cast without the pending-offensive judgement", OffTargetAndArea);
         r.Add("combat hook: Think holds the tick without stamping the attack time; the answer's cast stamps it", ThinkHoldsWithoutStamp);
         r.Add("combat hook: the heal handler is asked before kits; a drain at a monster goes through CastVital", HealBeforeKit);
@@ -574,6 +575,27 @@ internal static class CombatHookTests
         Case("a monster outside the scan", (uint)Id("Drain Health Other V"), (uint)Stranger, "the target is not");
         Case("an unattackable scanned monster", (uint)Id("Drain Health Other V"), (uint)Other, "the target is not attackable",
             () => FakeHost.NotAttackable.Add((uint)Other));
+    });
+
+    private static void WalledAnswersRejected() => Guard(() =>
+    {
+        void Case(string what, string spell, int target, Action<CombatManager> wall, string cast)
+        {
+            _now += 10_000;   // past the reject log's 5 s throttle
+            var rig = new AttackRig(setup: () => { foreach (var row in SpellTable.Named("Flame Arc VI")) FakeHost.Spellbook.Add((uint)row.Id); });
+            Claim(Atk);
+            rig.Attack();
+            wall(rig.C);   // after the scan
+            CombatHook.Decide(OpenSeq(Atk), Atk, (uint)Id(spell), (uint)target, 0);
+            rig.Attack();
+            Check.Eq(rig.LastCast, cast, what);
+            if (cast != spell) Check.True(FakeHost.Logs.Any(l => l.Contains("rejected (out of sight")), what + ": logged");
+        }
+        Case("nothing between: the arc goes", "Flame Arc VI", Target, c => c.LosBlockedOverride = _ => false, "Flame Arc VI");
+        Case("the arc meets a wall, the bolt doesn't: RynthAi's bolt", "Flame Arc VI", Target,
+            c => { c.LosBlockedOverride = _ => false; c.ArcBlockedOverride = _ => true; }, "Flame Bolt VI");
+        Case("the other monster is behind one: RynthAi's bolt at its own", "Drain Health Other V", Other,
+            c => c.LosBlockedOverride = id => id == Other, "Flame Bolt VI");
     });
 
     private static void OffTargetAndArea() => Guard(() =>

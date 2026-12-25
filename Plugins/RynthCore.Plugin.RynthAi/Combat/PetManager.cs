@@ -1031,6 +1031,8 @@ internal sealed class PetManager
     private bool MonstersNearby()
     {
         if (_combat == null) return false;
+        // An old scan (Combat or the bot was off, or a portal since) says nothing about here and now.
+        if (!_combat.ScanIsFresh) return false;
         int    need  = Math.Max(1, _settings.PetMinMonsters);
         double range = Math.Max(1, _settings.CustomPetRange);
         // Counted by the scan out to Pet Range, past Monster Range too (CombatManager.MonstersInPetRange).

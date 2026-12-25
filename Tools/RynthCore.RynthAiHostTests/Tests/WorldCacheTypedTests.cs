@@ -35,6 +35,7 @@ internal static class WorldCacheTypedTests
         r.Add("world cache: ground gear is landscape; unreadable ownership keeps the old filing", GroundGearAndUnknownOwnership);
         r.Add("world cache: hazards still register (dynamic Misc, static, untyped); lava-named gear does not", Hazards);
         r.Add("world cache: corpses: named at once, and a Container-typed one named late is rescued", Corpses);
+        r.Add("world cache: a living creature named like a corpse is a monster, now or once its type is read (R-20261224-152344-cd49)", LivingCorpseNames);
         r.Add("world cache: an Unknown whose type arrives late is filed as the item it is", LateType);
         r.Add("world cache: scrolls, slot-typed weapons, chests, lifestones; signs stay scenery", LootClasses);
         r.Add("world cache: a chest created before its position was known lands on the landscape once it has one", LooseChestWithoutPosition);
@@ -223,6 +224,46 @@ internal static class WorldCacheTypedTests
         FakeHost.Bitfields[flagged] = 0x2000;
         var c2 = Classify(flagged);
         Where(c2, flagged, AcObjectClass.Corpse, false, true, "a corpse by its weenie flag");
+    }
+
+    private static void LivingCorpseNames()
+    {
+        World();
+        const uint TCreature = 0x10;
+        uint live = Obj("Desert Corpse", TCreature);
+        uint late = Obj("Desert Corpse", 0);
+        uint decor = Obj("Desert Corpse", 0);
+        uint real = Obj("Desert Corpse", TContainer);
+        uint flagged = Obj("Desert Corpse", TCreature);
+        uint kill = Obj("Corpse of Drudge Skulker", TCreature);   // a real one can keep the creature type
+        uint unread = Obj("Desert Corpse", TCreature);            // its flags can't be read
+        FakeHost.Bitfields[kill] = 0x10;
+        FakeHost.NotAttackable.Remove(live);
+        FakeHost.NotAttackable.Remove(late);
+        FakeHost.Bitfields[live] = 0x10;
+        FakeHost.Bitfields[late] = 0x10;
+        FakeHost.Bitfields[decor] = 0x4;     // stuck, not attackable
+        FakeHost.Bitfields[flagged] = 0x2000;
+        var c = Classify(live, late, decor, real, flagged, kill, unread);
+        Check.Eq(ClassOf(c, live), AcObjectClass.Monster, "its type says creature: a monster");
+        Check.Eq(ClassOf(c, late), AcObjectClass.Corpse, "no type yet: its name decides, as before");
+        Check.Eq(ClassOf(c, real), AcObjectClass.Corpse, "a container of that name is a corpse");
+        Check.Eq(ClassOf(c, flagged), AcObjectClass.Corpse, "the server's corpse flag wins over the type");
+
+        FakeHost.ItemTypes[late] = TCreature;
+        FakeHost.ItemTypes[decor] = TCreature;
+        c.OnUpdateHealth(late, 1f);
+        Reclassify(c);
+        Where(c, late, AcObjectClass.Monster, false, true, "type read later: a monster");
+        Where(c, decor, AcObjectClass.Npc, false, true, "one nobody can attack: not a corpse either");
+        Reclassify(c);
+        c.OnUpdateHealth(late, 0.5f);
+        Check.Eq(ClassOf(c, late), AcObjectClass.Monster, "and it stays one");
+        Check.Eq(ClassOf(c, live), AcObjectClass.Monster, "both do");
+        Check.Eq(ClassOf(c, real), AcObjectClass.Corpse, "the real corpse stays a corpse");
+        Check.Eq(ClassOf(c, flagged), AcObjectClass.Corpse, "and the flagged one");
+        Check.Eq(ClassOf(c, kill), AcObjectClass.Corpse, "Corpse of X always counts, whatever its type reads");
+        Check.Eq(ClassOf(c, unread), AcObjectClass.Corpse, "flags unreadable: its name decides, as before");
     }
 
     private static void LateType()

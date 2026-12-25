@@ -97,6 +97,9 @@ public partial class CombatManager
         if (!listed) return "the target is not the fight target, a scanned monster or the player";
         // The same veto as RynthAi's own casts: never offensive magic at something AC says isn't attackable.
         if (_host.HasObjectIsAttackable && !_host.ObjectIsAttackable(castTarget)) return "the target is not attackable";
+        // And the same last look for a wall, along the path this spell flies: the script may name an arc or another monster.
+        if (WallBetween((int)castTarget, IsArcSpell((int)spell) ? Raycasting.TargetingFSM.AttackType.MagicArc : Raycasting.TargetingFSM.AttackType.Linear, out string wall))
+            return wall;
         return null;
     }
 

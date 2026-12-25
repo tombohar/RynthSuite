@@ -128,9 +128,8 @@ public sealed class TerrainSampler : IDisposable
 
     /// <summary>
     /// Terrain Z at landblock-local (lx, ly) in [0, 192], on the triangle AC
-    /// actually uses for that cell (<see cref="SwToNeCut"/>). Unlike
-    /// LandblockData.GetTerrainZLocal, which always splits SW→NE, this matches
-    /// the rendered ground on every cell. Coordinates are clamped to the block.
+    /// actually uses for that cell (<see cref="SwToNeCut"/>): the rendered ground,
+    /// which is also the ground it collides with. Coordinates are clamped to the block.
     /// </summary>
     public static float GetTerrainZ(LandblockData lb, float lx, float ly)
     {

@@ -458,7 +458,7 @@ public sealed partial class RynthAiPlugin
             case "bow":      isArc = true;  arcVelocity = settings?.BowArcVelocity      ?? 25.0f; modeLabel = $"Bow arc (v={arcVelocity:F1})"; break;
             case "crossbow": isArc = true;  arcVelocity = settings?.CrossbowArcVelocity ?? 40.0f; modeLabel = $"Crossbow arc (v={arcVelocity:F1})"; break;
             case "atlatl":   isArc = true;  arcVelocity = settings?.AtlatlArcVelocity   ?? 22.0f; modeLabel = $"Atlatl arc (v={arcVelocity:F1})"; break;
-            case "magic":    isArc = true;  arcVelocity = settings?.MagicArcVelocity    ?? 40.0f; modeLabel = $"Magic arc (horizontal v={arcVelocity:F1}, from head height)"; break;
+            case "magic":    isArc = true;  arcVelocity = LegacyUiSettings.EffectiveMagicArcVelocity(settings?.MagicArcVelocity ?? 40.0f); modeLabel = $"Magic arc (horizontal v={arcVelocity:F1}, from head height)"; break;
             default:
                 ReplyFail($"[RynthAi LOS] Unknown mode '{modeArg}'. Use: linear | bow | crossbow | atlatl | magic");
                 return;
@@ -503,9 +503,20 @@ public sealed partial class RynthAiPlugin
         float dist = (float)Math.Sqrt(dx * dx + dy * dy);
         ChatLine($"[RynthAi LOS] Distance: {dist:F1}m, Delta=({dx:F1},{dy:F1})");
 
-        // Eye-to-eye endpoints.
-        var origin = new Raycasting.Vector3(playerGX, playerGY, pz + 1.0f);
-        var targetPos = new Raycasting.Vector3(targetGX, targetGY, tz + 1.0f);
+        // From where the shot leaves to where it lands, by the two bodies' heights (1 m up when the host doesn't know them).
+        var shot = modeArg switch
+        {
+            "bow" => TargetingFSM.AttackType.BowArc, "crossbow" => TargetingFSM.AttackType.CrossbowArc,
+            "atlatl" => TargetingFSM.AttackType.AtlatlArc, "magic" => TargetingFSM.AttackType.MagicArc,
+            _ => TargetingFSM.AttackType.Linear,
+        };
+        var heights = _raycast.TargetingFSM?.HeightsFor(Host, _currentTargetId) ?? default;
+        var (launchUp, aimUp) = TargetingFSM.ShotHeights(shot, modeArg == "magic", in heights);
+        ChatLine(heights is { Shooter: > 0f, Target: > 0f }
+            ? $"[RynthAi LOS] Heights: you {heights.Shooter:F2}m, target {heights.Target:F2}m; the shot leaves {launchUp:F2}m up and lands {aimUp:F2}m up"
+            : $"[RynthAi LOS] Heights: not known, using {launchUp:F1}m and {aimUp:F1}m up");
+        var origin = new Raycasting.Vector3(playerGX, playerGY, pz + launchUp);
+        var targetPos = new Raycasting.Vector3(targetGX, targetGY, tz + aimUp);
         var rayDir = targetPos - origin;
         float rayLen = rayDir.Length();
         if (rayLen > 0.001f) rayDir = rayDir / rayLen;
@@ -549,8 +560,8 @@ public sealed partial class RynthAiPlugin
                 RaycastEngine.ArcLosResult arc;
                 if (modeArg == "magic")
                 {
-                    var magicPath = TargetingFSM.MagicArcPath(origin, targetPos, arcVelocity, out var launch);
-                    arcBlocked = RaycastEngine.IsBallisticArcBlocked(launch, targetPos, in magicPath, clearance, geometry, out arc);
+                    var magicPath = TargetingFSM.MagicArcPath(origin, targetPos, arcVelocity);
+                    arcBlocked = RaycastEngine.IsBallisticArcBlocked(origin, targetPos, in magicPath, clearance, geometry, out arc);
                 }
                 else
                     arcBlocked = RaycastEngine.IsBallisticArcBlocked(origin, targetPos, arcVelocity, clearance, geometry, out arc);
@@ -617,16 +628,34 @@ public sealed partial class RynthAiPlugin
             }
         }
 
-        string verdict;
-        if (terrainBlocked && staticBlocked)
-            verdict = $"BLOCKED (terrain @ {terrainHitDist:F1}m + static)";
-        else if (terrainBlocked)
-            verdict = $"BLOCKED by terrain @ {terrainHitDist:F1}m";
-        else if (staticBlocked)
-            verdict = "BLOCKED by static geometry";
-        else
-            verdict = "CLEAR";
-        ChatLine($"[RynthAi LOS] Combined LoS ({modeLabel}): {verdict}");
+        string lines = terrainBlocked && staticBlocked ? $"blocked (terrain @ {terrainHitDist:F1}m + static)"
+            : terrainBlocked ? $"blocked by terrain @ {terrainHitDist:F1}m"
+            : staticBlocked ? "blocked by static geometry" : "clear";
+        ChatLine($"[RynthAi LOS] The lines above ({modeLabel}): {lines}");
+        ChatLine($"[RynthAi LOS] Combat's own check ({modeArg}): {CombatLosVerdict(modeArg, _currentTargetId)}");
+    }
+
+    /// <summary>
+    /// What combat decides for this target: the lines /ra lostest draws are one ray against the dats, without the
+    /// shot's width, the walls the server places, the wielded weapon's speed or closed doors.
+    /// </summary>
+    internal string CombatLosVerdict(string mode, uint targetId)
+    {
+        if (_raycast?.TargetingFSM is not { } fsm) return "not ready";
+        TargetingFSM.LosDetail d;
+        bool blocked = mode switch
+        {
+            "magic"    => fsm.IsMagicArcBlocked(Host, targetId, out d),
+            "bow"      => fsm.IsTargetBlocked(Host, targetId, TargetingFSM.AttackType.BowArc, out d),
+            "crossbow" => fsm.IsTargetBlocked(Host, targetId, TargetingFSM.AttackType.CrossbowArc, out d),
+            "atlatl"   => fsm.IsTargetBlocked(Host, targetId, TargetingFSM.AttackType.AtlatlArc, out d),
+            _          => fsm.IsTargetBlocked(Host, targetId, TargetingFSM.AttackType.Linear, out d),
+        };
+        string speed = d.Velocity > 0 ? $" (v={d.Velocity:F1})" : "";
+        if (blocked) return $"BLOCKED: {CombatManager.DescribeArcBlock(in d)}{speed}";
+        if (_combatManager != null && _combatManager.ClosedDoorInTheWay(targetId, out uint door)) return $"BLOCKED: closed door 0x{door:X8}";
+        if (d.Unknown) return "CAN'T TELL: the walls or a position couldn't be read, so combat holds its attack";
+        return "CLEAR" + speed + (_dashboard?.Settings.EnableRaycasting == false ? ", but Enable Raycasting is off: combat doesn't look" : "");
     }
 
     // Samples the missile's arc from origin→target at the given launch speed and returns

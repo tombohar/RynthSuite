@@ -569,7 +569,7 @@ public class WorldObjectCache
         // never saw them while older corpses of other players' kills were found
         // (2026-10-03, Dargoth Hera: "Loot All" didn't loot either). Nothing carried
         // in a pack is named "Corpse of X", and the weenie's corpse flag says so too.
-        bool looksLikeCorpse = IsCorpseName(name) || HasCorpseFlag(uid);
+        bool looksLikeCorpse = LooksLikeCorpse(uid, name);
         if (looksLikeCorpse)
         {
             FileAsCorpse(id, uid, name);
@@ -870,6 +870,22 @@ public class WorldObjectCache
            && _host.TryGetObjectBitfield(uid, out uint bf)
            && (bf & BfCorpse) != 0;
 
+    /// <summary>
+    /// A corpse by the server's flag, or by its name. "Corpse of X" is the server's own name for one and
+    /// always counts. Living monsters can have the other names ("Desert Corpse", 588 health: looting kept
+    /// trying to open them and combat never saw them, R-20261224-152344-cd49): one of those is no corpse
+    /// when its flags can be read, don't say corpse, and its type says creature. The type alone isn't
+    /// enough: a real corpse can keep the creature type.
+    /// </summary>
+    private bool LooksLikeCorpse(uint uid, string? name)
+    {
+        if (HasCorpseFlag(uid)) return true;
+        if (!IsCorpseName(name ?? string.Empty)) return false;
+        if (name!.StartsWith("corpse of ", StringComparison.OrdinalIgnoreCase)) return true;
+        return !(_host.HasGetObjectBitfield && _host.TryGetObjectBitfield(uid, out uint bf) && bf != 0   // 0: not readable yet
+                 && _host.TryGetItemType(uid, out uint type) && (type & ItemTypeCreature) != 0);
+    }
+
     /// <summary>Files <paramref name="id"/> as a landscape Corpse (caller holds _gate).</summary>
     private void FileAsCorpse(int id, uint uid, string? name)
     {
@@ -944,7 +960,13 @@ public class WorldObjectCache
                 continue;
             }
             if (!_byId.TryGetValue(id, out var wo)) continue;
-            if (wo.ObjectClass == AcObjectClass.Corpse) continue; // already correct
+            if (wo.ObjectClass == AcObjectClass.Corpse)
+            {
+                // Filed by its name before its type was readable, and it is a creature: a monster.
+                if (IsCorpseName(wo.Name) && !LooksLikeCorpse(uid, wo.Name))
+                    (toPromote ??= new List<int>()).Add(id);
+                continue;
+            }
 
             // Corpse rescue: a dead creature whose corpse name/position wasn't
             // readable at OnCreateObject gets bucketed as Monster (or Unknown).
@@ -953,15 +975,13 @@ public class WorldObjectCache
             // Corpse — without it those corpses are permanently invisible to
             // looting (corpse exists with a valid name, but classed as Monster).
             // Bounded to Monster/Unknown so we don't name-query every ground
-            // item each pass; IsCorpseName is specific ("X corpse"/"Corpse of X")
-            // so a live mob cannot be misread as a corpse.
+            // item each pass; a live monster named like one is left alone (LooksLikeCorpse).
             // Container too: a corpse typed before its name or flag was readable is filed as a
             // landscape Container by FileTypedObject (it used to go to the inventory, which the
             // inventory pass below re-checks).
             if ((wo.ObjectClass == AcObjectClass.Monster || wo.ObjectClass == AcObjectClass.Unknown
                  || wo.ObjectClass == AcObjectClass.Container)
-                && ((_host.TryGetObjectName(uid, out string maybeCorpse) && IsCorpseName(maybeCorpse))
-                    || HasCorpseFlag(uid)))
+                && LooksLikeCorpse(uid, _host.TryGetObjectName(uid, out string maybeCorpse) ? maybeCorpse : null))
             {
                 toCorpse ??= new List<int>();
                 toCorpse.Add(id);
@@ -1167,7 +1187,7 @@ public class WorldObjectCache
                 if (wo.Name.Length == 0 && _host.TryGetObjectName(unchecked((uint)id), out string n) && n.Length > 0)
                 {
                     // A corpse stored before its name was readable becomes a Corpse here.
-                    if (wo.ObjectClass != AcObjectClass.Corpse && IsCorpseName(n))
+                    if (wo.ObjectClass != AcObjectClass.Corpse && LooksLikeCorpse(unchecked((uint)id), n))
                     {
                         AcObjectClass was = wo.ObjectClass;
                         FileAsCorpse(id, unchecked((uint)id), n);
@@ -1188,7 +1208,7 @@ public class WorldObjectCache
                 return null;
 
             bool isPackItemGuid = uid >= 0xC0000000u;
-            bool looksLikeCorpse = IsCorpseName(name) || HasCorpseFlag(uid); // position not needed (see TryClassify)
+            bool looksLikeCorpse = LooksLikeCorpse(uid, name); // position not needed (see TryClassify)
             AcObjectClass cls;
             if (looksLikeCorpse)
             {
@@ -1746,6 +1766,9 @@ public class WorldObjectCache
         string n = wo.Name ?? "";
         if (n.IndexOf("crossbow", StringComparison.OrdinalIgnoreCase) >= 0
             || n.TrimEnd().EndsWith("bow", StringComparison.OrdinalIgnoreCase)) return false;
+        // By name only for what the game files as a missile weapon, or an item not typed yet: a server's
+        // "Split Arrow Charm" is no arrow (R-20261224-121613-cd9f).
+        if (wo.ObjectClass != AcObjectClass.MissileWeapon && wo.ObjectClass != AcObjectClass.Unknown) return false;
         return AmmoRecipes.IsLooseAmmoName(n, WeaponCategory.Bow)
             || AmmoRecipes.IsLooseAmmoName(n, WeaponCategory.Crossbow)
             || AmmoRecipes.IsLooseAmmoName(n, WeaponCategory.Atlatl);

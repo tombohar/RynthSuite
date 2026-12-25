@@ -1053,10 +1053,9 @@ public sealed class LegacyUiSettings
     /// <summary>The height once all three are on: 0 Low, 1 Medium, 2 High, -1 the Attack Height setting.</summary>
     public int DfDefaultHeight = DirtyFightingHeights.DefaultIsFixedHeight;
 
-    // Projectile arc velocities for missile-weapon LoS checks.
-    // Lower velocity = higher arc. Must approximate the AC client trajectory
-    // so dungeon-ceiling hits are detected.
-    public bool  UseArcs              = true;
+    // Launch speeds for missile-weapon LoS checks while the wielded weapon's own isn't known (not appraised yet).
+    // Lower = higher arc. Arrows always fly an arc, so there is no switch for it (UseArcs until 2026-12-23;
+    // the key in an older profile is ignored).
     public float BowArcVelocity       = 25.0f;
     public float CrossbowArcVelocity  = 40.0f;
     public float AtlatlArcVelocity    = 22.0f;
@@ -1075,6 +1074,12 @@ public sealed class LegacyUiSettings
     public static float MigrateMagicArcVelocity(float saved)
         => float.IsFinite(saved) && saved > 0f && saved != 25.0f ? saved : Raycasting.MissileBallistics.AceArcSpellSpeed;
 
+    /// <summary>The arc-spell speed the sight test flies. A setting of 25 or less is no ACE arc (they all fly at 40;
+    /// 10, the slider's floor, models a shot 20 m off rising 4.9 m instead of 0.3 m), so 40 is used. The saved
+    /// setting is left as it is.</summary>
+    public static float EffectiveMagicArcVelocity(float saved)
+        => float.IsFinite(saved) && saved > 25.0f ? saved : Raycasting.MissileBallistics.AceArcSpellSpeed;
+
     /// <summary>A saved DunPatrolWallDistance of 1.0 m, the old default (before 2026-12-14, when the patrol hugged corners at
     /// ramps and steps), is taken as never set and moves to the new default, so players don't have to change it by hand;
     /// any other value stays. Nonsense becomes the default. A profile with DunPatrolWallOneMetre chose 1.0 m: not asked.</summary>
@@ -1085,7 +1090,7 @@ public sealed class LegacyUiSettings
     /// on top of the modelled flight path (launch speed above, AC gravity 9.8). Covers
     /// what the model can't know exactly: launch height, the real launch speed, the
     /// projectile's size. Raise it if shots still hit ceilings, lower it if targets
-    /// under a ceiling the arrows clear are skipped. Only used with UseArcs.
+    /// under a ceiling the arrows clear are skipped.
     /// </summary>
     public float MissileArcClearance  = 0.5f;
     /// <summary>
@@ -1761,7 +1766,7 @@ public sealed class SettingsBridgePayload
     // Absent from an older engine's payload: must not read as off.
     public bool YieldToVTank { get; set; } = true;
     public bool EnableRaycasting { get; set; } = true;   // on unless the player turns it off (2026-11-05)
-    public bool UseArcs { get; set; }
+    public bool UseArcs => true;   // no setting any more; an older engine's page shows the speeds only when it is on
     public float BowArcVelocity { get; set; }
     public float CrossbowArcVelocity { get; set; }
     public float AtlatlArcVelocity { get; set; }

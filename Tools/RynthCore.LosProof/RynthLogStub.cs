@@ -5,6 +5,8 @@ namespace RynthCore.Plugin.RynthAi
     internal enum LogCat { Raycast }
     internal static class RynthLog
     {
+        public static void QueueChat(string line) => System.Console.WriteLine("  chat: " + line);
         public static void Trace(LogCat cat, string message) { }
+        public static void Exception(LogCat cat, System.Exception ex, string context = "") => System.Console.WriteLine($"[{cat}] {context}: {ex}");
     }
 }

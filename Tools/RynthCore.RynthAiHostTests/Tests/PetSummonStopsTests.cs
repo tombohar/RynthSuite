@@ -53,6 +53,8 @@ internal static unsafe class PetSummonStopsTests
         r.Add("pets: an essence the client no longer has is not used; its same-named successor is", VanishedEssenceReplaced);
         r.Add("pets: back-to-back attacks (only the animation busy) don't hold the summon: it goes at once between attacks, logged", SummonBetweenAttacks);
         r.Add("pets: a monster within Pet Range but past Monster Range brings the pet out; past both, none", PetRangePastMonsterRange);
+        r.Add("pets: Combat turned off with monsters near: no new pet when the last one expires (R-20261224-030341-c63d)", CombatOffSummonsNothing);
+        r.Add("pets: a scan from before the bot was off or a portal brings no pet out; the next scan does", OldScanSummonsNothing);
         r.Add("pets: a dry listed essence (server: not enough charges) hands over to another copy of it in the pack", DryEssenceNextCopy);
         r.Add("pets: a pet named with part of its essence's name ('Moar' for 'Fire Moar Essence') is yours: no second summon", PetNamedForPartOfEssence);
         r.Add("pets: an unanswered action of ours (busy, not the animation) still holds the summon", UnansweredActionHoldsSummon);
@@ -66,6 +68,7 @@ internal static unsafe class PetSummonStopsTests
         public readonly LegacyUiSettings S = new() { SummonPets = true, MonsterRange = 20, CustomPetRange = 5, PetAutoRefill = true };
         public readonly PetManager Pets;
         public readonly WorldObjectCache Cache;
+        public readonly CombatManager Combat;
 
         public Rig(bool gates = false, bool serverAge = false, bool pet = false, bool spirit = false, bool replacement = false, int charges = 50,
             int monsterRange = 20, int petRange = 5, string petName = PetName)
@@ -102,7 +105,7 @@ internal static unsafe class PetSummonStopsTests
             S.IsMacroRunning = true;
             S.ConsumableRules.Add(new ConsumableRule { Id = unchecked((int)Essence), Name = "Fire Moar Essence (50)", Type = "Pet" });
             S.MonsterRange = monsterRange; S.CustomPetRange = petRange;
-            var combat = new CombatManager(host, S, Cache);
+            var combat = Combat = new CombatManager(host, S, Cache);
             combat.SetPlayerId(Player);
             combat.ScanNearbyTargets();
             Check.True(combat.ScannedTargets.Count == (monsterRange >= 3 ? 1 : 0), "rig: the monster (3 m off) is scanned when in Monster Range");
@@ -382,6 +385,39 @@ internal static unsafe class PetSummonStopsTests
             rig.Run(1_500);
             Check.Eq(rig.Summons, 0, "outside both: no summon");
         }
+    }
+
+    // Both ways the monster was counted: inside Monster Range (the target list too) and past it (Pet Range only).
+    private static void CombatOffSummonsNothing()
+    {
+        foreach (int monsterRange in new[] { 20, 2 })
+        {
+            using var rig = new Rig(monsterRange: monsterRange, petRange: 5);
+            Check.Eq(rig.Combat.MonstersInPetRange, 1, "rig: the monster is counted while Combat is on");
+            rig.S.EnableCombat = false;
+            rig.Combat.OnHeartbeat();
+            Check.Eq(rig.Combat.MonstersInPetRange, 0, $"Monster Range {monsterRange}: Combat off drops the count (before: kept for good)");
+            rig.Run(120_000);
+            Check.Eq(rig.Summons, 0, $"Monster Range {monsterRange}: no pet in two minutes (before: one every 45 s)");
+        }
+    }
+
+    private static void OldScanSummonsNothing()
+    {
+        DateTime at = new(2026, 12, 24, 3, 0, 0);
+        var clockBefore = RynthClock.TestNow;
+        RynthClock.TestNow = () => at;
+        try
+        {
+            using var rig = new Rig();
+            at = at.AddMilliseconds(CombatManager.ScanFreshMs + 1);
+            rig.Run(5_000);
+            Check.Eq(rig.Summons, 0, "the scan is old: no pet");
+            rig.Combat.ScanNearbyTargets();
+            rig.Run(1_500);
+            Check.Eq(rig.Summons, 1, "scanned again, the monster is still there: summoned");
+        }
+        finally { RynthClock.TestNow = clockBefore; }
     }
 
     // 2026-12-18: the listed Sandstone Golem Essence ran dry and Rynth waited for a spirit with five more in the pack.

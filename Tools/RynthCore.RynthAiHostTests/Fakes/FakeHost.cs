@@ -91,6 +91,10 @@ internal static unsafe class FakeHost
     /// <summary>The player's facing, 0 = north, clockwise (read back through the pose quaternion).</summary>
     public static double HeadingDeg;
     public static readonly Dictionary<uint, uint> Wcids = new();
+    /// <summary>An object's height in metres (v105 GetObjectBody); an id not in it isn't known.</summary>
+    public static readonly Dictionary<uint, float> Heights = new();
+    /// <summary>The character's second option word (v105 GetCharacterOptions), or null: the engine doesn't know.</summary>
+    public static uint? Options2;
     /// <summary>The character's spellbook as ReadKnownSpells returns it (empty = snapshot cold).</summary>
     public static readonly List<uint> Spellbook = new();
     /// <summary>Only used when Create(playerId: ...) installs GetPlayerId (see the class note).</summary>
@@ -328,7 +332,7 @@ internal static unsafe class FakeHost
         Containers.Clear(); ContentsExtra.Clear(); Wielders.Clear(); Bitfields.Clear();
         ServerTime = 0; Vitae = 1.0f; Portaling = false; PlayerPose = default; HasPose = true;
         Vitals = default; BaseVitals = default; WorldName = ""; AccountName = "";
-        HeadingDeg = 0; Wcids.Clear(); Spellbook.Clear(); PlayerIdValue = 0;
+        HeadingDeg = 0; Wcids.Clear(); Heights.Clear(); Options2 = null; Spellbook.Clear(); PlayerIdValue = 0;
         Logs.Clear(); Chat.Clear(); ChatTypes.Clear(); ChatCommands.Clear(); AfterCastSpell = null;
         AutoRunCalls.Clear(); AutoRun = false; NoTurnOrAutoRun = false; Jumps = 0; TapJumpCalls = false; TapJumps = 0; TapJumpRefuse = false; Order.Clear(); Turns = 0; Casts.Clear(); CastRefused = false; CastsRefused = 0; StopCalls = false; Stops = 0; SetMotionCalls = false; MotionCalls.Clear(); AttackSendCalls = false; AttackCalls.Clear(); NativeAttackCalls = false; CancelAttackCalls = false; CancelAttacks = 0; Sent.Clear(); GiveCalls = false; Gives.Clear(); GiveLands = true; GiveHandler = null;
         Uses.Clear(); IdRequests.Clear(); TargetCalls = false; HealthQueries.Clear(); IdTimes.Clear(); Moves.Clear(); Appraised.Clear(); WeaponCalls = false; ContentsCalls = false; CombatModeValue = 1;
@@ -507,6 +511,8 @@ internal static unsafe class FakeHost
             api.PutItemInContainerFn = (IntPtr)(delegate* unmanaged[Cdecl]<uint, uint, int, int>)&PutItemInContainer;
         }
         api.GetObjectWcidFn         = (IntPtr)(delegate* unmanaged[Cdecl]<uint, uint>)&GetObjectWcid;
+        api.GetObjectBodyFn         = (IntPtr)(delegate* unmanaged[Cdecl]<uint, uint*, float*, float*, int>)&GetObjectBody;
+        api.GetCharacterOptionsFn   = (IntPtr)(delegate* unmanaged[Cdecl]<uint*, uint*, int>)&GetCharacterOptions;
         api.GetSelectedItemIdFn     = (IntPtr)(delegate* unmanaged[Cdecl]<uint>)&GetSelectedItemId;
         api.GetObjectHeadingFn      = (IntPtr)(delegate* unmanaged[Cdecl]<uint, float*, int>)&GetObjectHeading;
         api.ReadKnownSpellsFn       = (IntPtr)(delegate* unmanaged[Cdecl]<uint*, int, int>)&ReadKnownSpells;
@@ -1125,6 +1131,16 @@ internal static unsafe class FakeHost
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static uint GetObjectWcid(uint id) => Wcids.TryGetValue(id, out uint w) ? w : 0;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static int GetObjectBody(uint id, uint* setup, float* height, float* radius)
+    {
+        *setup = 0; *radius = 0;
+        return Heights.TryGetValue(id, out *height) ? 1 : 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static int GetCharacterOptions(uint* one, uint* two) { *one = 0; *two = Options2 ?? 0; return Options2 != null ? 1 : 0; }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static int ReadKnownSpells(uint* buf, int max)

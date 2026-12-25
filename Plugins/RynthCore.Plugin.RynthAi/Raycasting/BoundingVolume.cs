@@ -54,7 +54,11 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// Returns true if collision detected
         /// </summary>
         /// <param name="inBox">Whether a ray that starts and ends inside a mesh's box is tested against its triangles.</param>
-        public bool RayIntersect(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist, bool inBox = true)
+        /// <param name="minDist">A mesh's triangles nearer than this are passed over, so the hit is the nearest one
+        /// beyond it. A mesh is one volume (a whole building, a whole room): when only its nearest hit came back and
+        /// the caller ignored it for being at the shooter, every wall behind it in the same mesh read as clear.</param>
+        public bool RayIntersect(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist, bool inBox = true,
+                                 float minDist = 0f)
         {
             hitDist = float.MaxValue;
 
@@ -72,7 +76,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                         return RayIntersectPolygon(rayStart, rayDir, maxDist, out hitDist);
                     case VolumeType.TriangleMesh:
                         if (MeshTriangles != null && MeshTriangles.Length >= 3)
-                            return RayIntersectTriangleMesh(rayStart, rayDir, maxDist, out hitDist, inBox);
+                            return RayIntersectTriangleMesh(rayStart, rayDir, maxDist, out hitDist, inBox, minDist);
                         return RayIntersectAABB(rayStart, rayDir, maxDist, out hitDist);
                     default:
                         return false;
@@ -321,7 +325,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// Uses AABB as a pre-filter, then tests each triangle (Möller-Trumbore).
         /// MeshTriangles stores groups of 3 consecutive vertices per triangle.
         /// </summary>
-        private bool RayIntersectTriangleMesh(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist, bool inBox)
+        private bool RayIntersectTriangleMesh(Vector3 rayStart, Vector3 rayDir, float maxDist, out float hitDist, bool inBox, float minDist)
         {
             hitDist = float.MaxValue;
 
@@ -338,7 +342,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             {
                 if (RayIntersectTriangle(rayStart, rayDir, MeshTriangles[i], MeshTriangles[i + 1], MeshTriangles[i + 2], out float t))
                 {
-                    if (t >= 0 && t < maxDist && t < hitDist)
+                    if (t >= minDist && t < maxDist && t < hitDist)
                         hitDist = t;
                 }
             }

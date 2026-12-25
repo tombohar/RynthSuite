@@ -5450,18 +5450,23 @@ public sealed partial class RynthAiPlugin
         if (objectId == 0)
             return false;
 
-        if ((_objectCache?[objectId]?.ObjectClass ?? AcObjectClass.Unknown) == AcObjectClass.Corpse)
+        AcObjectClass known = _objectCache?[objectId]?.ObjectClass ?? AcObjectClass.Unknown;
+        if (known == AcObjectClass.Corpse)
             return true;
 
         if (_targetCorpseId != 0 && objectId == _targetCorpseId)
             return true;
 
+
         if (!Host.TryGetObjectName(unchecked((uint)objectId), out string name) || string.IsNullOrWhiteSpace(name))
             return false;
 
+        if (name.StartsWith("corpse of ", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (known is AcObjectClass.Monster or AcObjectClass.Npc)
+            return false;   // a living monster named like a corpse ("Desert Corpse")
         return name.EndsWith(" corpse", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("'s corpse", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("corpse of ", StringComparison.OrdinalIgnoreCase);
+            || name.Contains("'s corpse", StringComparison.OrdinalIgnoreCase);
     }
 
     private bool TryGetHeadingToObject(int targetId, out double desiredDeg, out double absError, out double signedError)

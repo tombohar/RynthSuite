@@ -3253,13 +3253,13 @@ public partial class BuffManager : IDisposable
     }
 
     private static readonly System.Text.RegularExpressions.Regex KitAmountRx =
-        new(@"heal yourself for ([\d,]+) (health|stamina) point", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"heal yourself for (\d[\d,.]*[kmbt]?) (health|stamina) point", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>The amount a kit's result line says it healed ("You heal yourself for 52 Health points."), 0 if none.</summary>
     internal static int KitLineAmount(string lower)
     {
         var m = KitAmountRx.Match(lower);
-        return m.Success && int.TryParse(m.Groups[1].Value.Replace(",", ""), out int n) ? n : 0;
+        return m.Success && RynthCore.Plugin.Shared.CombatText.TryParseAmount(m.Groups[1].ValueSpan, out int n) ? n : 0;
     }
 
     /// <summary>The vitals already show the heal the kit's line named: its vital at or over what it was

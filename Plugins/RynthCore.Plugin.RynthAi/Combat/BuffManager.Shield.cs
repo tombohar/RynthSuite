@@ -15,8 +15,10 @@ namespace RynthCore.Plugin.RynthAi;
 ///
 ///   * Which shield: one in the Items list (the Shield action, or a shield filed as a weapon) that
 ///     is in use: in the off hand, or put into a pack by buffing's own wand swap (combat puts it
-///     back). A listed shield that was in a pack before (not worn) is left alone, as armor in a
-///     pack is; an unlisted shield is never a target. No listed shield: nothing here runs.
+///     back). With no shield worn, the listed shield in a pack that combat will put on for some
+///     monster (<see cref="PackShieldCombatWears"/>), so it isn't first buffed in the middle of that
+///     fight (R-20261224-162608-8cac). Any other listed shield in a pack is left alone; an unlisted
+///     shield is never a target. No listed shield: nothing here runs.
 ///   * Which spells: the armor's, Impenetrability and the Banes still in the buff list (the
 ///     Protections and Banes ticks, or a buff profile), at the level the armor gets. Weapon
 ///     enchantments never go on the shield. Buff the shield (LegacyUiSettings.BuffShield, on by
@@ -238,7 +240,60 @@ public partial class BuffManager
             where = "put into a pack for the wand";
             return _stowedShieldId;
         }
-        where = "the listed shield is in a pack, not worn";
+        int packed = PackShieldCombatWears(listed);
+        where = packed != 0 ? "in a pack, combat wears it" : "the listed shield is in a pack, not worn";
+        return packed;
+    }
+
+    /// <summary>
+    /// The listed shield in a pack that combat puts on for some monster, 0 = none: one a Monsters rule
+    /// names, else the first listed when the off hand is Auto or Shield (a rule's, or the default) and a
+    /// weapon that goes with a shield is listed. 0 too while another shield is worn.
+    /// </summary>
+    private int PackShieldCombatWears(List<int> listed)
+    {
+        var cache = _worldObjectCache;
+        if (cache == null) return 0;
+        var carried = new HashSet<int>();
+        foreach (var wo in cache.GetDirectInventory())
+        {
+            carried.Add(wo.Id);
+            if (CombatManager.IsShieldItem(wo) && WorldObjectCache.IsWieldedByPlayer(_host, wo)) return 0;
+        }
+        try
+        {
+            OffhandMode? defaultRow = null;
+            bool shieldMode = false, autoMode = false;
+            foreach (var r in _settings.MonsterRules)
+            {
+                if (OffhandRules.IsRuleItem(r.OffhandId) && listed.Contains(r.OffhandId) && carried.Contains(r.OffhandId))
+                    return r.OffhandId;
+                var mode = OffhandRules.RuleMode(r.OffhandId);
+                if (r.Name.Equals("Default", StringComparison.OrdinalIgnoreCase)) defaultRow = mode;
+                shieldMode |= mode == OffhandMode.Shield;
+                autoMode |= mode == OffhandMode.Auto;
+            }
+            var usual = defaultRow ?? OffhandRules.Parse(_settings.OffhandDefault, OffhandMode.Auto);
+            shieldMode |= usual == OffhandMode.Shield;
+            autoMode |= usual == OffhandMode.Auto;
+            if (!shieldMode && !autoMode) return 0;
+
+            int oneHanded = 0;
+            bool thrown = false;
+            foreach (var r in _settings.ItemRules)
+            {
+                if (r.Id == 0 || !carried.Contains(r.Id) || cache[r.Id] is not { } wo) continue;
+                var kind = CombatManager.MainKindOf(wo);
+                if (kind == MainHandKind.OneHandedMelee) oneHanded++;
+                thrown |= kind == MainHandKind.Thrown;
+            }
+            if (oneHanded == 0 && !thrown) return 0;
+            // Auto with Prefer dual wield and two weapons for it takes the second weapon, not the shield.
+            if (!shieldMode && !thrown && _settings.PreferDualWield && oneHanded > 1) return 0;
+        }
+        catch (InvalidOperationException) { return 0; }   // a list edited mid-walk: next read
+        foreach (int id in listed)
+            if (carried.Contains(id)) return id;
         return 0;
     }
 

@@ -468,32 +468,23 @@ internal sealed class LegacyAdvancedSettingsUi
                 ImGui.Spacing();
                 ImGui.Text("Missile Arc Velocities (m/s)");
                 if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("Per-weapon launch speed used for line-of-sight arc checks.\n" +
-                                     "Lower velocity = higher arc. Tune until LoS matches in-game hits\n" +
-                                     "(/ra lostest bow on a selected mob shows the arc and where it hits).\n" +
-                                     "Indoors the arc is checked against ceilings too.");
-                ImGui.Checkbox("Use Arcs for Missile LoS", ref _settings.UseArcs);
+                    ImGui.SetTooltip("Only used until the wielded weapon is appraised: then its own launch speed is,\n" +
+                                     "a fifth faster with the client's Use Fast Missiles on. Lower = higher arc\n" +
+                                     "(/ra lostest bow on a selected mob shows the arc and where it hits).");
+                ImGui.Indent();
+                ImGui.SetNextItemWidth(150);
+                ImGui.SliderFloat("Bow",      ref _settings.BowArcVelocity,      10.0f, 60.0f, "%.1f");
+                ImGui.SetNextItemWidth(150);
+                ImGui.SliderFloat("Crossbow", ref _settings.CrossbowArcVelocity, 10.0f, 80.0f, "%.1f");
+                ImGui.SetNextItemWidth(150);
+                ImGui.SliderFloat("Atlatl",   ref _settings.AtlatlArcVelocity,   10.0f, 60.0f, "%.1f");
+                ImGui.SetNextItemWidth(150);
+                ImGui.SliderFloat("Arc Clearance (m)", ref _settings.MissileArcClearance, 0.0f, 3.0f, "%.1f");
                 if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("On: a missile target must pass the straight line AND the arc the\n" +
-                                     "missile flies (checked against ceilings in dungeons).\n" +
-                                     "Off: all missile LoS checks are a straight line (eye-to-eye).");
-                if (_settings.UseArcs)
-                {
-                    ImGui.Indent();
-                    ImGui.SetNextItemWidth(150);
-                    ImGui.SliderFloat("Bow",      ref _settings.BowArcVelocity,      10.0f, 60.0f, "%.1f");
-                    ImGui.SetNextItemWidth(150);
-                    ImGui.SliderFloat("Crossbow", ref _settings.CrossbowArcVelocity, 10.0f, 80.0f, "%.1f");
-                    ImGui.SetNextItemWidth(150);
-                    ImGui.SliderFloat("Atlatl",   ref _settings.AtlatlArcVelocity,   10.0f, 60.0f, "%.1f");
-                    ImGui.SetNextItemWidth(150);
-                    ImGui.SliderFloat("Arc Clearance (m)", ref _settings.MissileArcClearance, 0.0f, 3.0f, "%.1f");
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip("Extra headroom the arc must have at mid-flight. Raise it if shots\n" +
-                                         "still hit ceilings; lower it if mobs the arrows can reach are skipped.\n" +
-                                         "Default 0.5.");
-                    ImGui.Unindent();
-                }
+                    ImGui.SetTooltip("Extra headroom the arc must have at mid-flight. Raise it if shots\n" +
+                                     "still hit ceilings; lower it if mobs the arrows can reach are skipped.\n" +
+                                     "Default 0.5.");
+                ImGui.Unindent();
                 ImGui.SetNextItemWidth(150);
                 ImGui.SliderFloat("Magic Arc", ref _settings.MagicArcVelocity, 10.0f, 60.0f, "%.1f");
                 if (ImGui.IsItemHovered())

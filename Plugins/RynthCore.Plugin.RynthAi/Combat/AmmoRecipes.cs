@@ -172,6 +172,7 @@ public static partial class AmmoRecipes
         if (string.IsNullOrEmpty(name)) return false;
         string n = Normalize(name);
         if (n.Contains("bundle") || n.Contains("wrapped")) return false;
+        if (n.Contains("charm")) return false;   // "Split Arrow Charm": a switch, using it turned it on and off (cd9f)
         if (n.Contains("arrowhead") || n.Contains("arrowshaft")) return false;
         if (n.Contains("quarrelhead") || n.Contains("quarrelshaft")) return false;
         if (n.Contains("darthead") || n.Contains("dartshaft")) return false;

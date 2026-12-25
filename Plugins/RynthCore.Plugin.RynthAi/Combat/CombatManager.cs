@@ -271,6 +271,7 @@ public partial class CombatManager : IDisposable
     // (R-20261119-114214-b9ed: "scan grace expired" didn't say it was line of sight).
     private DateTime _engagedLosBlockedAt = DateTime.MinValue;
     private const double TARGET_SCAN_GRACE_MS = 1500.0;
+    private const double WalledCancelMs = 400.0;   // out of sight this long: end the server's repeating attack
 
     // The locked target (see HandleCombatTrigger: with Target Lock on it is held until it dies,
     // leaves Monster Range or a higher-priority monster shows up). Prevents spinning caused by
@@ -711,6 +712,12 @@ public partial class CombatManager : IDisposable
     public int MonstersInPetRange { get; private set; }
     /// <summary>The Pet Range <see cref="MonstersInPetRange"/> was counted with (-1: not counted). After the setting changes, the count is an answer to the old one until the next scan.</summary>
     public double PetRangeCounted { get; private set; } = -1;
+    /// <summary>
+    /// The last scan is recent, so what it counted is still there. It stops while Combat or the bot is off and in
+    /// portal space; its last answer must not be acted on after that.
+    /// </summary>
+    public bool ScanIsFresh => (RynthClock.Now - _lastScanTime).TotalMilliseconds <= ScanFreshMs;
+    internal const int ScanFreshMs = 2_000;
 
     private bool CountsForPets(WorldObject wo)
     {
@@ -1095,7 +1102,7 @@ public partial class CombatManager : IDisposable
             for (int i = 0; i < _scannedTargets.Count; i++)
             {
                 string? name = _scannedTargets[i].Name;
-                if (!string.IsNullOrEmpty(name) && _hitTakenAt.TryGetValue(name, out DateTime at)
+                if (!string.IsNullOrEmpty(name) && _hitTakenAt.TryGetValue(CombatText.WithoutThe(name), out DateTime at)
                     && (now - at).TotalMilliseconds <= HitTakenRecentMs)
                     return true;
             }
@@ -1139,7 +1146,7 @@ public partial class CombatManager : IDisposable
                 if ((now - kv.Value).TotalMilliseconds > HitTakenRecentMs) _hitTakenPruneScratch.Add(kv.Key);
             foreach (string k in _hitTakenPruneScratch) _hitTakenAt.Remove(k);
         }
-        _hitTakenAt[name] = now;
+        _hitTakenAt[CombatText.WithoutThe(name)] = now;
         _lastHitTakenAt = now;   // any monster: the swap to peace waits (PeaceBlockedBy)
     }
     private readonly List<string> _hitTakenPruneScratch = new();
@@ -1548,6 +1555,7 @@ public partial class CombatManager : IDisposable
             {
                 RaycastCheckCount++;
                 losBlocked = _raycastSystem.TargetingFSM.IsTargetBlocked(_host, (uint)wo.Id, attackType, out losDetail);
+                losBlocked |= losDetail.Unknown;   // no answer isn't "clear"
                 losTested = losDetail.Checked;
                 if (losBlocked) RaycastBlockCount++;
                 if (losDebug) LogLosDebug(wo, losBlocked, losDetail);
@@ -1576,6 +1584,7 @@ public partial class CombatManager : IDisposable
                 if (noteLos) NoteLosMeleeThrough(wo.Id);
                 losBlocked = false;
             }
+            losBlocked |= HeldAtWall(wo.Id);   // the last look before each attack keeps finding a wall (CombatManager.LastLook.cs)
 
             // Through a window (2026-11-17: "it tries to run through windows as if they are openings"): one of
             // the two in a building's rooms and the other outside, the line clear (a window, an opening the raycast
@@ -1606,7 +1615,7 @@ public partial class CombatManager : IDisposable
             if (hasPlayerPos
                 && !(_settings.MeleeThroughWalls && dist <= MeleeIgnoresLosWithin && MeleeIsTheAttackOn(wo, attackType)))
             {
-                if (ClosedDoorBetween(meCell, meX, meY, meZ, wo.Id, Math.Max(maxDist, DisengageDistance) + DoorLineLateralM, out uint doorId))
+                if (ClosedDoorBetween(meCell, meX, meY, meZ, wo.Id, Math.Max(maxDist, DisengageDistance) + DoorSpan.HalfWidthMaxM, out uint doorId))
                 {
                     if (isEngaged) _engagedDoorBlockedAt = RynthClock.Now;
                     if (notePassed) NotePassedOver(wo.Id, dist, PassedOverClosedDoor);
@@ -2006,7 +2015,7 @@ public partial class CombatManager : IDisposable
     /// </summary>
     // "Olthoi Swarm Harvester blisters your lower leg for 12 points of acid damage!"
     internal static readonly System.Text.RegularExpressions.Regex IncomingDamage = new(
-        @"^(?:Critical hit!\s*)?(?:The )?(?<name>.+?) \S+ (?:you|your [a-z ]+?) for (?<n>\d+) points? of (?<type>[a-z]+) damage",
+        @"^(?:Critical hit!\s*)?(?:The )?(?<name>.+?) \S+ (?:you|your [a-z ]+?) for (?<n>\d[\d,.]*[KMBT]?) points? of (?<type>[a-z]+) damage",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     internal static string ElementFromWord(string w) => w.ToLowerInvariant() switch
@@ -2026,7 +2035,8 @@ public partial class CombatManager : IDisposable
     private uint WcidForName(string name)
     {
         if (_seenMonsterNameToWcid.TryGetValue(name, out uint w)) return w;
-        if (_fightTargetWcid != 0 && name.Equals(_fightTargetName, StringComparison.OrdinalIgnoreCase)) return _fightTargetWcid;
+        if (_seenMonsterNameToWcid.TryGetValue("The " + name, out w)) return w;   // "The Blighted Battlemage", its "The" taken for an article
+        if (_fightTargetWcid != 0 && CombatText.SameName(name, _fightTargetName)) return _fightTargetWcid;
         return 0;
     }
 
@@ -2059,7 +2069,7 @@ public partial class CombatManager : IDisposable
         NoteHitOnMe(name);   // "on you" for the debuff pass
         uint src = WcidForName(name);
         if (src == 0) return;
-        if (int.TryParse(m.Groups["n"].Value, out int amount))
+        if (CombatText.TryParseAmount(m.Groups["n"].ValueSpan, out int amount))
         {
             _damageStore!.RecordTaken(src, name, ElementFromWord(m.Groups["type"].Value), amount);
             LearnTakenSplit(src, name, amount);   // by shield and facing (CombatManager.ShieldFacing.cs)
@@ -2940,7 +2950,7 @@ public partial class CombatManager : IDisposable
         {
             if (wo.Id == a || wo.Id == b || wo.Id == me) continue;
             if ((int)wo.ObjectClass != (int)AcObjectClass.Monster) continue;
-            if (!string.Equals(wo.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!CombatText.SameName(wo.Name, name)) continue;
             if (_worldFilter.GetHealthRatio(wo.Id) == 0f) continue;
             if (_worldFilter.Distance(me, wo.Id) <= reach) return true;
         }
@@ -2948,7 +2958,7 @@ public partial class CombatManager : IDisposable
     }
 
     private bool NameIs(int id, string name)
-        => id != 0 && string.Equals(_worldFilter[id]?.Name, name, StringComparison.OrdinalIgnoreCase);
+        => id != 0 && CombatText.SameName(_worldFilter[id]?.Name, name);
 
     private void NoteSwingEvidence(string kind)
     {
@@ -4288,13 +4298,15 @@ public partial class CombatManager : IDisposable
         if (_raycastSystem?.TargetingFSM != null)
         {
             var fsm = _raycastSystem.TargetingFSM;
-            fsm.MaxScanDistanceMeters = _settings.MonsterRange + 40.0f;
-            fsm.UseArcs               = _settings.UseArcs;
+            fsm.MaxScanDistanceMeters = (float)Math.Max(_settings.MonsterRange, DisengageDistance) + 40.0f;
             fsm.BowArcVelocity        = _settings.BowArcVelocity;
             fsm.CrossbowArcVelocity   = _settings.CrossbowArcVelocity;
             fsm.AtlatlArcVelocity     = _settings.AtlatlArcVelocity;
-            fsm.MagicArcVelocity      = _settings.MagicArcVelocity;
+            fsm.MagicArcVelocity      = LegacyUiSettings.EffectiveMagicArcVelocity(_settings.MagicArcVelocity);
             fsm.MissileArcClearance   = _settings.MissileArcClearance;
+            UseWeaponLaunchSpeed(fsm);
+            fsm.MissileAimFor = MissileAimForLos;
+            fsm.LiveWalls = LiveWallsFor;
         }
 
         // Deferred predicted kill-shot swap: a cast that armed it is confirmed
@@ -4472,6 +4484,15 @@ public partial class CombatManager : IDisposable
             // hand control to navigation mid-fight.
             if (_targetLostScanTime == DateTime.MinValue)
                 _targetLostScanTime = RynthClock.Now;
+
+            // Behind a wall or a closed door: the server repeats an attack with no sight check until it is cancelled.
+            // A bow's is cancelled at the first blocked look (StopShotsIntoWalls); this is melee's, which a door
+            // jamb passing between doesn't stop.
+            if (_serverAttackTargetId == activeTargetId
+                && (RynthClock.Now - _targetLostScanTime).TotalMilliseconds >= WalledCancelMs
+                && ((RynthClock.Now - _engagedLosBlockedAt).TotalMilliseconds < WalledCancelMs
+                    || (RynthClock.Now - _engagedDoorBlockedAt).TotalMilliseconds < WalledCancelMs))
+                ReleaseServerAttack("out of sight behind a wall or door", log: true);
 
             if ((RynthClock.Now - _targetLostScanTime).TotalMilliseconds > TARGET_SCAN_GRACE_MS)
                 DropTarget((RynthClock.Now - _engagedLosBlockedAt).TotalMilliseconds <= TARGET_SCAN_GRACE_MS
@@ -4783,6 +4804,14 @@ public partial class CombatManager : IDisposable
 
                 AttackWithMagic(targetObj);
 
+                // Held at the last look (a wall between, or it couldn't tell): nothing was sent, so the attack
+                // interval doesn't start, and the next tick looks again.
+                if (_heldAtWall)
+                {
+                    _tickWait = CombatLatencyTracker.Wait.Other;
+                    return true;
+                }
+
                 // A wall held for its turn (2026-10-08): nothing was sent but a heading snap. End
                 // the tick here so it doesn't count as an attack: the attack interval doesn't start
                 // and the wall goes the first tick after the settle (HoldForWallFacing).
@@ -4892,6 +4921,11 @@ public partial class CombatManager : IDisposable
                 // Physical combat always attacks — spell shape flags (UseArc/Bolt/Ring/Streak)
                 // are only relevant in magic mode and must not gate melee/missile attacks.
                 physicalSent = AttackTarget();
+                if (_heldAtWall)   // as above
+                {
+                    _tickWait = CombatLatencyTracker.Wait.Other;
+                    return true;
+                }
                 if (physicalSent) { _attackedThisTick = true; NotePassAttack(); }
             }
 
@@ -4993,6 +5027,22 @@ public partial class CombatManager : IDisposable
     private const double StallReselectSuppressMs = 3000;   // step 2: skip the stuck mob this long if another is in reach
     private const double StallToggleHoldMs       = 5000;   // step 3: peace→back window that still counts as eligible
 
+    // The engine sends nothing in portal space and for 1 s after it (WorldTransitionState), a little more here.
+    private const double PortalSettleMs = 1200;
+    private DateTime _inPortalAt = DateTime.MinValue;
+
+    /// <summary>
+    /// No attack can leave now: portal space, or just out of it. Those seconds without a swing are no stall. Counted as
+    /// one (2026-12-24, 6.7 s of a hop in mid-fight), the re-issue went out as the portal ended and four monsters in
+    /// plain view, standing still, were ghosts 1.5 s later: skipped for 3 minutes.
+    /// </summary>
+    private bool AttacksHeldByPortal(DateTime now)
+    {
+        try { if (_host.HasIsPortaling && _host.IsPortaling()) _inPortalAt = now; }
+        catch { /* not known: as before */ }
+        return _inPortalAt != DateTime.MinValue && (now - _inPortalAt).TotalMilliseconds < PortalSettleMs;
+    }
+
     /// <summary>
     /// Called from Think once a live target is validated and within disengage distance.
     /// Returns true when this tick's attack must be held (a recovery step was just sent).
@@ -5008,8 +5058,11 @@ public partial class CombatManager : IDisposable
                         && (now - _stallToggleAt).TotalMilliseconds < StallToggleHoldMs;
         bool rewielding = _stallRewieldId != 0;
         double range = Math.Max(2.0, _settings.MonsterRange);
+        bool portal = AttacksHeldByPortal(now);
+        if (portal) _ghostCheck.Disarm();
 
         bool eligible = _settings.BotAction == "Combat"
+                        && !portal
                         && activeTargetId != 0
                         && (physical || toggling)
                         && currentDist <= range
@@ -5513,6 +5566,8 @@ public partial class CombatManager : IDisposable
             if (m != CombatMode.Melee && m != CombatMode.Missile) _serverAttackTargetId = 0;
         }
 
+        StopShotsIntoWalls();
+
         // Always run the scan and BotAction state update, even when combat can't
         // take actions. ScanNearbyTargets has no side-effects (no game commands)
         // and must stay fresh so HasTargets is accurate for nav-blocking decisions.
@@ -5550,6 +5605,13 @@ public partial class CombatManager : IDisposable
             _scannedTargets.Clear();
             _nearbyNoLos = 0;
             DropTarget("combat disabled");
+        }
+        // The Pet Range count is the scan's too (R-20261224-030341-c63d: Combat was turned off with
+        // monsters near, the count stayed, and a new pet came out in town every time the last one expired).
+        if (!_settings.EnableCombat)
+        {
+            MonstersInPetRange = 0;
+            PetRangeCounted = -1;
         }
 
         // Boost Nav Priority (owner's corrected rule, 2026-11-02, R-20261103-000159-a65e): while a
@@ -8232,6 +8294,37 @@ public partial class CombatManager : IDisposable
         _host.Log($"[LOS] 0x{(uint)wo.Id:X8} '{wo.Name}' {verdict} | {det.Type}{(det.Dungeon ? " dungeon" : "")}{arcInfo} | {DescribeTargetPos(wo.Id)}");
     }
 
+    // The character's Use Fast Missiles option (the second option word), and what the server makes of it.
+    private const uint UseFastMissilesOption = 0x10000;
+    private const float FastMissileFactor = 1.2f;
+    // A weapon without a speed of its own is appraised as 1 (ACE's WeaponProfile) and flown at 20 (DefaultProjectileSpeed).
+    private const float NoSpeedOfItsOwn = 1f, DefaultMissileSpeed = 20f;
+
+    /// <summary>ACE launches a missile at the weapon's MaximumVelocity, a fifth faster with the character's Use Fast
+    /// Missiles option on (a lower arc), so when the client knows it (the weapon has been appraised) it replaces the
+    /// fixed bow / crossbow / atlatl setting.</summary>
+    private void UseWeaponLaunchSpeed(TargetingFSM fsm)
+    {
+        fsm.WeaponSpeedKnown = false;
+        int wid = _equippedWeaponId;
+        if (wid == 0) return;
+        var weapon = _worldFilter[wid];
+        if (weapon == null || weapon.ObjectClass != AcObjectClass.MissileWeapon) return;
+        float speed = (float)_worldFilter.GetDoubleProperty(wid, (uint)DoubleValueKey.MaximumVelocity, 0);
+        if (!(speed > 0f)) return;
+        if (speed <= NoSpeedOfItsOwn) speed = DefaultMissileSpeed;
+        if (_host.TryGetCharacterOptions(out _, out uint options2) && (options2 & UseFastMissilesOption) != 0)
+            speed *= FastMissileFactor;
+        speed = Math.Min(speed, 50f);   // the physics engine's cap: a faster weapon launches at that
+        fsm.WeaponSpeedKnown = true;
+        switch (fsm.DetermineAttackType(CombatMode.Missile, weapon.Name ?? ""))
+        {
+            case TargetingFSM.AttackType.BowArc:      fsm.BowArcVelocity      = speed; break;
+            case TargetingFSM.AttackType.CrossbowArc: fsm.CrossbowArcVelocity = speed; break;
+            case TargetingFSM.AttackType.AtlatlArc:   fsm.AtlatlArcVelocity   = speed; break;
+        }
+    }
+
     /// <summary>LOS debug: once per missile weapon, what the client knows of its launch speed.</summary>
     private void LogLosDebugWeapon()
     {
@@ -8555,6 +8648,7 @@ public partial class CombatManager : IDisposable
         {
             bool isMissile = CurrentCombatMode == CombatMode.Missile;
             uint targetId  = (uint)activeTargetId;
+            _heldAtWall = false;
 
             // Don't fire in missile mode without ammo — let crafting manager handle it
             if (isMissile && !HasWieldedAmmo())
@@ -8573,6 +8667,8 @@ public partial class CombatManager : IDisposable
                 LastCombatSkipReason = "attack-rebind";
                 return false;
             }
+
+            if (WallStopsAttack(activeTargetId, isMissile ? DetermineAttackTypeForLOS() : TargetingFSM.AttackType.Melee)) return false;
 
             // Power: the monster rule's Attack Power (High / Reckless / Variable / Reckless +
             // Variable), else the global Melee/Missile Power (AttackPowerPlanner.cs).
@@ -8765,6 +8861,7 @@ public partial class CombatManager : IDisposable
     {
         _wallFaceHeld = false;
         _manaCastHeld = false;
+        _heldAtWall = false;
         _scriptHeld = false;
         _equipGateHeld = false;
         if (_spellManager == null || target == null) return;
@@ -8918,6 +9015,11 @@ public partial class CombatManager : IDisposable
             int castAt = activeTargetId;
             ObserveOffensiveAnswer();
             if (activeTargetId != castAt || activeTargetId == 0) return;
+        }
+        if (offensiveSpellId != 0 && WallStopsAttack(activeTargetId, castShape == ShapeArc ? TargetingFSM.AttackType.MagicArc : TargetingFSM.AttackType.Linear))
+        {
+            ForgetArcVerdict();   // an arc judged up to 300 ms ago: the next pick judges it again and gives way
+            return;
         }
         if (offensiveSpellId != 0)
         {
@@ -9140,6 +9242,13 @@ public partial class CombatManager : IDisposable
     private bool CastDebuffAt(int targetId, string targetName, string debuffKey, int spellId, int castTier, bool renewal)
     {
         if (targetId == 0) return false;   // target 0 = the client's own selection: never (R-20261201-190034-03c5)
+        if (WallStopsAttack(targetId, TargetingFSM.AttackType.Linear))
+        {
+            // A melee fight's wand out at a monster melee reaches through the wall: back to the weapon.
+            if (_detourFromMelee && targetId == activeTargetId)
+                _detourState?.Abort(RynthClock.Now, "a wall stands between, which no spell passes");
+            return false;
+        }
         try
         {
             // Not sent: no result is waited for. It used to time out as landed, so the monster counted

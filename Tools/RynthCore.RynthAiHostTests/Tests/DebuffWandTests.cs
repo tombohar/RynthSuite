@@ -34,6 +34,7 @@ internal static class DebuffWandTests
         r.Add("debuff wand (combat): no attack spell while the detour runs; the target's debuffs still go out", CombatHoldsAttack);
         r.Add("debuff wand (combat): the weapon choice returns the wand until the casting is done, then the fight's weapon", CombatChoosesWand);
         r.Add("debuff wand (combat): with the setting off nothing is started, chosen or held", CombatOffUnchanged);
+        r.Add("debuff wand (combat): a monster melee reaches through the wall - no wand comes out; a wall mid-detour sends the weapons back, no debuff is cast", CombatBehindWall);
         r.Add("debuff wand: the swap and the hit check on, the defense wand off by default, saved, copied, sent and set like the others", Settings);
     }
 
@@ -420,7 +421,7 @@ internal static class DebuffWandTests
 
     private const uint Player = 0x50000E41;
     private const uint Lb = 0xA9B40000;
-    private const uint A = 0x80000511, B = 0x80000512, WandObj = 0x80000519;
+    private const uint A = 0x80000511, B = 0x80000512, WandObj = 0x80000519, Blade = 0x8000051A;
 
     private sealed class Rig
     {
@@ -452,7 +453,7 @@ internal static class DebuffWandTests
             FakeHost.CombatModeValue = CombatMode.Magic;
             FakeHost.WeaponCalls = true;
             var host = FakeHost.Create(Player);
-            var cache = FakeHost.MakeCache(host, Player, new[] { A, B, WandObj });
+            var cache = FakeHost.MakeCache(host, Player, new[] { A, B, WandObj, Blade });
             Cm = new CombatManager(host, S, cache);
             Cm.SetPlayerId(Player);
             Cm.SetDamageStores(null, new RynthCore.Plugin.RynthAi.CreatureData.MonsterDamageStore());
@@ -527,6 +528,38 @@ internal static class DebuffWandTests
         pick = r.Cm.ChooseWeapon(r.Target, null, ref desired, out string back);
         Check.Eq(pick, normal, "casting done: the fight's own choice again");
         Check.Eq(back, normalSource, "with its own source");
+    }
+
+    private static void CombatBehindWall()
+    {
+        var start = typeof(CombatManager).GetMethod("TryStartDebuffDetour", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Rig Melee(bool wall)
+        {
+            var r = new Rig(on: true);
+            r.S.MeleeThroughWalls = true;
+            r.S.WieldUnlistedWandWhenNoneListed = true;
+            r.S.DebuffWandSkipWhenHit = false;
+            FakeHost.Names[Blade] = "Iron Sword"; FakeHost.ItemTypes[Blade] = 0x1;
+            FakeHost.Equipped[Blade] = 0x100000;
+            FakeHost.CombatModeValue = CombatMode.Melee;
+            EquippedState.Invalidate();
+            r.Cm.InHandOverride = () => unchecked((int)Blade);
+            r.Cm.LosBlockedOverride = _ => wall;
+            return r;
+        }
+        bool Start(Rig r) => (bool)start.Invoke(r.Cm, new object[] { r.Target, r.S.MonsterRules[0], "Fire" })!;
+
+        var behind = Melee(wall: true);
+        Check.False(Start(behind), "behind the wall: no detour");
+        Check.False(behind.Cm.DebuffDetour.Active, "none under way");
+        Check.True(FakeHost.Logs.Any(l => l.Contains("no detour") && l.Contains("a wall stands between")), "the log says why: " + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains("[DebuffWand]"))));
+
+        var open = Melee(wall: false);
+        Check.True(Start(open), "in the open: the detour starts: " + string.Join(" | ", FakeHost.Logs.Where(l => l.Contains("[DebuffWand]"))));
+        FakeHost.CombatModeValue = CombatMode.Magic;
+        open.Cm.LosBlockedOverride = _ => true;
+        Check.Eq(open.Step().Spell, "", "a wall by the time the wand is out: no debuff is cast");
+        Check.Eq(open.Cm.DebuffDetour.Phase, DebuffWandDetour.Stage.ToWeapons, "and the weapons go back: " + open.Cm.DebuffDetourStatus());
     }
 
     private static void CombatOffUnchanged()

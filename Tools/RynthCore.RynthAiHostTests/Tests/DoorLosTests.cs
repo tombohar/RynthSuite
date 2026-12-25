@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using RynthCore.Plugin.RynthAi;
 using RynthCore.Plugin.RynthAi.LegacyUi;
+using RynthCore.Plugin.RynthAi.Raycasting;
 using RynthCore.RynthAiHostTests.Fakes;
 using RynthCore.RynthAiTests.Harness;
 
@@ -29,6 +30,8 @@ internal static class DoorLosTests
         r.Add("door LOS: a closed door between the character and the monster - not the target, not counted as out of sight", ClosedDoorBetween);
         r.Add("door LOS: the same door open - the target", OpenDoor);
         r.Add("door LOS: a closed door off to the side of the line - the target", DoorOffToTheSide);
+        r.Add("door LOS: a closed double door - its outer half counts too, past its end doesn't", DoubleDoor);
+        r.Add("door LOS: a doorway is measured to its walls; none near means a double door", DoorwayMeasured);
         r.Add("door LOS: a closed door behind the monster or behind the character - the target", DoorBehind);
         r.Add("door LOS: a closed door on another floor, or a door state the engine can't read - the target", DoorOtherFloorOrUnknown);
         r.Add("door LOS: melee within reach through walls is left as it was; magic at the same spot is stopped", MeleeWithinReach);
@@ -140,6 +143,50 @@ internal static class DoorLosTests
         s.Mob(A, north: 45);
         s.AddDoor(Door, north: 20, east: 3.0);   // the next doorway along a wall, 3 m off the line
         Check.Eq(s.Tick(), A, "a closed door 3 m beside the line: the target");
+    }
+
+    /// <summary>A door 20 m up the line, its middle <paramref name="east"/> m to the side, its doorway already measured.</summary>
+    private static Scan Beside(double east, double half)
+    {
+        var s = new Scan();
+        s.Mob(A, north: 45);
+        s.AddDoor(Door, north: 20);
+        Check.Eq(s.Tick(), 0u, "the door across the line: nothing locked yet (a locked target is kept through the scan grace)");
+        s.AddDoor(Door, north: 20, east: east);
+        var spans = (Dictionary<uint, DoorSpan>)typeof(CombatManager).GetField("_doorSpans", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(s.C)!;
+        spans[Door] = new DoorSpan(1, 0, half, half);
+        return s;
+    }
+
+    private static void DoubleDoor()
+    {
+        var wide = Beside(2.3, 2.7);
+        Check.Eq(wide.Tick(), 0u, "2.3 m from the middle of a 5.4 m door: into the door");
+        Check.True(wide.C.ClosedDoorInTheWay(A, out uint at) && at == Door, "/ra lostest names it");
+        Check.Eq(Beside(-2.3, 2.7).Tick(), 0u, "the other half");
+        Check.Eq(Beside(2.9, 2.7).Tick(), A, "past its end: the target");
+        Check.Eq(Beside(2.3, 1.6).Tick(), A, "past a single door: the target");
+    }
+
+    private static void DoorwayMeasured()
+    {
+        // A wall along y = 0 with a doorway from x = -2.7 to 2.7, and one with single door's.
+        List<BoundingVolume> Opening(float half)
+        {
+            var t = new List<Vector3>();
+            foreach (float way in new[] { -1f, 1f })
+            {
+                var a = new Vector3(half * way, 0, 0); var b = new Vector3(20 * way, 0, 0); var up = new Vector3(0, 0, 4);
+                t.AddRange(new[] { a, b, b + up, a, b + up, a + up });
+            }
+            return new() { new() { Type = BoundingVolume.VolumeType.TriangleMesh, MeshTriangles = t.ToArray(), NoAabbFallback = true,
+                                   Min = new Vector3(-20, 0, 0), Max = new Vector3(20, 0, 4) } };
+        }
+        var wide = DoorSpan.Measure(Opening(2.7f), 0, 0, 0, 0, 1.6);
+        Check.Near(wide.Back, 2.7, 0.11, "double, one side");
+        Check.Near(wide.Ahead, 2.7, 0.11, "double, the other");
+        Check.Near(DoorSpan.Measure(Opening(1.6f), 0, 0, 0, 0, 1.6).Ahead, 1.6, 0.01, "single");
+        Check.Near(DoorSpan.Measure(Opening(8f), 0, 0, 0, 0, 1.6).Ahead, 2.7, 0.01, "an opening too wide to measure");
     }
 
     private static void DoorBehind()

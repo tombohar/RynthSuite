@@ -106,6 +106,42 @@ internal sealed partial class LegacyDashboardRenderer
     public bool ProfileLoaded => _profileLoaded;
     private string _lastSavedJson = string.Empty;
 
+    // Commands typed in chat run on the game's thread, the autosave on the plugin's (2026-12-24). Two saves at once took
+    // each other's temporary file, so one failed, or the profile was gone until the next; an autosave in the middle of a
+    // profile switch wrote the settings of the profile left into the file of the new one, in the middle of a New profile
+    // the empty lists into the one left. So: one write at a time, together with what it says is on disk
+    // (_settingsFilePath, _lastSavedJson, the active-profile marker), and no save by another thread while the settings in
+    // memory are being exchanged, nor of settings read before that.
+    private readonly object _saveLock = new();
+    private int _exchanging, _exchanges, _exchangeThread;   // under _saveLock
+
+    /// <summary>The settings in memory are being exchanged for another profile's, until disposed.</summary>
+    private ExchangeScope ExchangingSettings() => new(this);
+
+    private readonly struct ExchangeScope : IDisposable
+    {
+        private readonly LegacyDashboardRenderer _of;
+        public ExchangeScope(LegacyDashboardRenderer of)
+        {
+            _of = of;
+            lock (of._saveLock) { of._exchanging++; of._exchanges++; of._exchangeThread = Environment.CurrentManagedThreadId; }
+        }
+        public void Dispose() { lock (_of._saveLock) { _of._exchanging--; _of._exchanges++; } }
+    }
+
+    /// <summary>The settings may be read for a save now; <paramref name="exchanges"/> is for <see cref="StillTheSame"/> at the write.</summary>
+    private bool MayReadForSave(out int exchanges)
+    {
+        lock (_saveLock)
+        {
+            exchanges = _exchanges;
+            return _exchanging == 0 || _exchangeThread == Environment.CurrentManagedThreadId;
+        }
+    }
+
+    /// <summary>Under _saveLock: no other profile came in since <see cref="MayReadForSave"/>.</summary>
+    private bool StillTheSame(int exchanges) => exchanges == _exchanges;
+
     private Vector2 _expandedSize = new(430, 452);
     private string _targetLabel = "NO TARGET";
     private float _targetHealthPercent;
@@ -400,6 +436,7 @@ internal sealed partial class LegacyDashboardRenderer
     public void LoadSettings(string charName)
     {
         if (string.IsNullOrWhiteSpace(charName)) return;
+        using var exchanging = ExchangingSettings();
 
         string safeChar = SanitizeFileName(charName);
         _charName = charName.Trim();
@@ -432,18 +469,32 @@ internal sealed partial class LegacyDashboardRenderer
         // new character kept the previous character's weapons and consumables,
         // and autosave then wrote them into its Default.json.
         bool freshProfile = !File.Exists(_settingsFilePath);
-        bool holdUnreadable = false;
+        bool holdUnreadable = false, holdInUse = false;
         if (freshProfile)
         {
             CopySettings(new LegacyUiSettings(), _settings);
             _lastSavedJson = string.Empty;
         }
-        else if (TryReadProfile(_settingsFilePath, out LegacyUiSettings? loaded, out string loadedJson, out string readError))
+        else if (TryReadProfile(_settingsFilePath, out LegacyUiSettings? loaded, out string loadedJson, out string readError, out bool inUse,
+                                wait: _profileInUseSince == 0))
         {
             CopySettings(loaded!, _settings);
             _lastSavedJson = loadedJson;
         }
-        else if (TryReadProfile(_settingsFilePath + BackupSuffix, out LegacyUiSettings? fromBak, out string bakJson, out _))
+        else if (inUse && WaitForProfileInUse(readError))
+            return;
+        else if (inUse)
+        {
+            // Still open in another program after the wait: play on with the copy from the save before (or the
+            // defaults), and leave the file alone; the baseline is re-taken below, as for an unreadable one.
+            bool bak = TryReadProfile(_settingsFilePath + BackupSuffix, out LegacyUiSettings? older, out _, out _, out _);
+            CopySettings(bak ? older! : new LegacyUiSettings(), _settings);
+            holdInUse = true;
+            holdUnreadable = !bak;
+            _host.Log($"[RynthAi] Settings: {_settingsFilePath} is still in use by another program ({readError}); using {(bak ? "the copy from the save before" : "defaults")} without saving over it.");
+            _host.WriteToChat($"[RynthAi] Your settings file is still in use by another program: {(bak ? "the copy from the save before is" : "defaults are")} running, and nothing is saved over the file until you change a setting.", 1);
+        }
+        else if (TryReadProfile(_settingsFilePath + BackupSuffix, out LegacyUiSettings? fromBak, out string bakJson, out _, out _))
         {
             // The profile didn't read (cut off by a client that died mid-save, say): the copy
             // kept by the last good save is used. The broken file is set aside and the backup put
@@ -467,8 +518,10 @@ internal sealed partial class LegacyDashboardRenderer
             _host.Log($"[RynthAi] Settings: {_settingsFilePath} didn't read ({readError}) and there's no good backup; using defaults without saving over it.");
             _host.WriteToChat($"[RynthAi] Your settings file didn't read ({readError}). A copy was kept next to it (.unreadable); defaults are in use until you change something.", 1);
         }
+        _profileInUseSince = 0;
+        _fileIsNewer = holdInUse;
         _packSetup = freshProfile ? PackSetup.FillNew
-                   : holdUnreadable || _settings.ProfileItemsChecked ? PackSetup.None : PackSetup.CheckExisting;
+                   : holdUnreadable || holdInUse || _settings.ProfileItemsChecked ? PackSetup.None : PackSetup.CheckExisting;
         _packSetupStart = 0;
         _packLastCount = -1;
 
@@ -540,7 +593,7 @@ internal sealed partial class LegacyDashboardRenderer
             WriteMonstersOwner();
         SetupMonsterWatcher();
 
-        if (holdUnreadable)
+        if (holdUnreadable || holdInUse)
         {
             // The defaults now in memory (and the monster rules just loaded) are not a change: take
             // them as the saved state, so the autosave leaves the unreadable file alone until the
@@ -560,7 +613,10 @@ internal sealed partial class LegacyDashboardRenderer
     /// </summary>
     public void ResetCharacterSession()
     {
+        using var exchanging = ExchangingSettings();
         _profileLoaded    = false;
+        _profileInUseSince = 0;
+        _fileIsNewer = false;
         _settingChanges?.Reset();
         _charFolder       = string.Empty;
         _settingsFilePath = string.Empty;
@@ -641,6 +697,8 @@ internal sealed partial class LegacyDashboardRenderer
     {
         reason = string.Empty;
         if (string.IsNullOrEmpty(_settingsFilePath)) { reason = "not logged in"; return false; }
+        const string exchanging = "another settings profile is being loaded; save again in a moment";
+        if (!MayReadForSave(out int exchanges)) { reason = exchanging; return false; }
         string json;
         try
         {
@@ -648,10 +706,16 @@ internal sealed partial class LegacyDashboardRenderer
             json = SerializeLiveSettings();
         }
         catch (Exception ex) { reason = ex.Message; return false; }
-        if (!WriteSettingsFile(_settingsFilePath, json, out reason, callerShows)) return false;
-        _lastSavedJson = json;
-        WriteActiveProfile(_settings.SelectedProfile);
-        return true;
+        lock (_saveLock)
+        {
+            if (!StillTheSame(exchanges)) { reason = exchanging; return false; }
+            if (_fileIsNewer && !callerShows && json == _lastSavedJson) return true;
+            if (!WriteSettingsFile(_settingsFilePath, json, out reason, callerShows)) return false;
+            _fileIsNewer = false;
+            _lastSavedJson = json;
+            WriteActiveProfile(_settings.SelectedProfile);
+            return true;
+        }
     }
 
     /// <summary>
@@ -659,7 +723,7 @@ internal sealed partial class LegacyDashboardRenderer
     /// is reported in chat once per folder and logged (DataWriteGuard); it used to be
     /// swallowed, so settings that never reached the disk looked saved (2026-10-13).
     /// </summary>
-    private static bool WriteSettingsFile(string path, string json, out string reason, bool callerShows = false) =>
+    private static bool WriteSettingsFile(string path, string json, out string reason, bool callerShows = false, bool wait = true) =>
         DataWriteGuard.TrySave("the settings profile", path, () =>
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -672,8 +736,11 @@ internal sealed partial class LegacyDashboardRenderer
             try
             {
                 File.WriteAllText(tmp, json);
-                if (File.Exists(path)) File.Replace(tmp, path, path + BackupSuffix, ignoreMetadataErrors: true);
-                else File.Move(tmp, path);
+                RetryInUse(() =>
+                {
+                    if (File.Exists(path)) File.Replace(tmp, path, path + BackupSuffix, ignoreMetadataErrors: true);
+                    else File.Move(tmp, path);
+                }, path, wait);
             }
             finally
             {
@@ -709,14 +776,59 @@ internal sealed partial class LegacyDashboardRenderer
         catch { }
     }
 
-    /// <summary>Reads and parses a settings profile; false (with the reason) when it's missing or doesn't parse.</summary>
-    private static bool TryReadProfile(string path, out LegacyUiSettings? settings, out string json, out string error)
+    /// <summary>A profile another program has open is waited for this long at login before the copy from the save before is used (tests change it).</summary>
+    internal static long ProfileInUseWaitMs = 30_000;
+    /// <summary>A read or a save asked for tries again this long, on the spot, while another program has the file open.</summary>
+    private const int InUseRetryMs = 300, InUseStepMs = 25;
+    private long _profileInUseSince;   // the login load's first try that found the file in use, 0 = none
+    // The settings in memory are the copy from the save before (or defaults), the file, in use at login, holds newer ones:
+    // a save with nothing changed (a logout, a client close, a profile switch) isn't written over it. Off at the first real save.
+    private bool _fileIsNewer;
+
+    /// <summary>
+    /// At login the profile is open in another program (an antivirus, a sync, an editor). That is no broken file: before
+    /// 2026-12-24 the copy from the save before was used and written over it. True: leave the settings unloaded, as when
+    /// the character's name can't be read yet, and the plugin's late settings retry comes back about twice a second.
+    /// Meanwhile the defaults are in memory, not the character before's, and nothing is saved.
+    /// </summary>
+    private bool WaitForProfileInUse(string why)
     {
-        settings = null; json = string.Empty; error = "";
+        long now = Environment.TickCount64;
+        if (_profileInUseSince == 0)
+        {
+            if (ProfileInUseWaitMs <= 0) return false;
+            _profileInUseSince = now;
+            _host.Log($"[RynthAi] Settings: {_settingsFilePath} is in use by another program ({why}); waiting up to {ProfileInUseWaitMs / 1000} s for it.");
+            _host.WriteToChat("[RynthAi] Your settings file is in use by another program; waiting for it.", 1);
+        }
+        else if (now - _profileInUseSince >= ProfileInUseWaitMs) return false;
+        long since = _profileInUseSince;
+        ResetCharacterSession();
+        _profileInUseSince = since;   // the wait goes on
+        CopySettings(new LegacyUiSettings(), _settings);
+        return true;
+    }
+
+    /// <summary>
+    /// Reads and parses a settings profile; false (with the reason) when it's missing or doesn't parse, or when another
+    /// program has it open (<paramref name="inUse"/>), after trying again for a moment with <paramref name="wait"/>.
+    /// A file someone is writing isn't read: half of it would look broken.
+    /// </summary>
+    private static bool TryReadProfile(string path, out LegacyUiSettings? settings, out string json, out string error, out bool inUse,
+                                       bool wait = true)
+    {
+        settings = null; json = string.Empty; error = ""; inUse = false;
         try
         {
             if (!File.Exists(path)) { error = "missing"; return false; }
-            json = File.ReadAllText(path);
+            string text = string.Empty;
+            RetryInUse(() =>
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                using var reader = new StreamReader(file);
+                text = reader.ReadToEnd();
+            }, path, wait);
+            json = text;
             if (string.IsNullOrWhiteSpace(json)) { error = "the file is empty"; return false; }
             settings = JsonSerializer.Deserialize(json, RynthAiJsonContext.Default.LegacyUiSettings);
             if (settings == null) { error = "the file holds no settings"; return false; }
@@ -724,8 +836,23 @@ internal sealed partial class LegacyDashboardRenderer
         }
         catch (Exception ex)
         {
+            inUse = DataWriteGuard.Classify(ex, path) == WriteFailureKind.InUse;
             error = ex.GetType().Name + ": " + ex.Message;
             return false;
+        }
+    }
+
+    /// <summary>Does <paramref name="work"/>, again every few ms for <see cref="InUseRetryMs"/> while the file is open in another program.</summary>
+    private static void RetryInUse(Action work, string path, bool wait)
+    {
+        long until = Environment.TickCount64 + (wait ? InUseRetryMs : 0);
+        while (true)
+        {
+            try { work(); return; }
+            catch (Exception ex) when (Environment.TickCount64 < until && DataWriteGuard.Classify(ex, path) == WriteFailureKind.InUse)
+            {
+                System.Threading.Thread.Sleep(InUseStepMs);
+            }
         }
     }
 
@@ -741,7 +868,8 @@ internal sealed partial class LegacyDashboardRenderer
         catch (Exception ex) { _host.Log($"[RynthAi] Settings: keeping a copy of {path} failed: {ex.Message}"); }
     }
 
-    private static bool WriteSettingsFile(string path, string json) => WriteSettingsFile(path, json, out _);
+    /// <summary>The autosave's: it tries again by itself (<see cref="AutosaveRetryMs"/>), so it doesn't wait for a file in use.</summary>
+    private static bool WriteSettingsFile(string path, string json) => WriteSettingsFile(path, json, out _, wait: false);
 
     /// <summary>After a failed autosave, when CheckAndSave may try again (not every tick).</summary>
     private long _autosaveRetryAt;
@@ -755,12 +883,16 @@ internal sealed partial class LegacyDashboardRenderer
             CaptureTransientUiState();
             string json = SerializeLiveSettings();
             string path = GetProfileFilePath(name);
-            if (!WriteSettingsFile(path, json, out string reason, callerShows: true))
-                return $"Couldn't save profile '{name}' to {path}: {reason}";
-            _settings.SelectedProfile = name;
-            _settingsFilePath = path;
-            _lastSavedJson = json;
-            WriteActiveProfile(name);
+            using (ExchangingSettings())
+            lock (_saveLock)
+            {
+                if (!WriteSettingsFile(path, json, out string reason, callerShows: true))
+                    return $"Couldn't save profile '{name}' to {path}: {reason}";
+                _settings.SelectedProfile = name;
+                _settingsFilePath = path;
+                _lastSavedJson = json;
+                WriteActiveProfile(name);
+            }
             RefreshProfilesList();
             return $"Saved profile '{name}'.";
         }
@@ -773,8 +905,9 @@ internal sealed partial class LegacyDashboardRenderer
         string path = GetProfileFilePath(name);
         if (!File.Exists(path))
             return SaveAsProfile(name);
-        SwitchProfile(name);
-        return $"Loaded profile '{name}'.";
+        return SwitchProfile(name, say: false)
+            ? $"Loaded profile '{name}'."
+            : $"Can't load profile '{name}': its file is in use by another program. Still on '{_settings.SelectedProfile}'; try again.";
     }
 
     /// <summary>
@@ -790,6 +923,7 @@ internal sealed partial class LegacyDashboardRenderer
     {
         if (string.IsNullOrEmpty(_settingsFilePath)) return;
         if (_autosaveRetryAt != 0 && Environment.TickCount64 < _autosaveRetryAt) return;
+        if (!MayReadForSave(out int exchanges)) return;   // the next tick's
         string json;
         try
         {
@@ -797,16 +931,20 @@ internal sealed partial class LegacyDashboardRenderer
             json = SerializeLiveSettings();
         }
         catch { return; }
-        if (json == _lastSavedJson) return;
-        if (WriteSettingsFile(_settingsFilePath, json))
+        lock (_saveLock)
         {
-            _autosaveRetryAt = 0;
-            _lastSavedJson = json;
-            WriteActiveProfile(_settings.SelectedProfile);
-        }
-        else
-        {
-            _autosaveRetryAt = Environment.TickCount64 + AutosaveRetryMs;   // not a failing write every tick
+            if (!StillTheSame(exchanges) || json == _lastSavedJson) return;
+            if (WriteSettingsFile(_settingsFilePath, json))
+            {
+                _autosaveRetryAt = 0;
+                _fileIsNewer = false;
+                _lastSavedJson = json;
+                WriteActiveProfile(_settings.SelectedProfile);
+            }
+            else
+            {
+                _autosaveRetryAt = Environment.TickCount64 + AutosaveRetryMs;   // not a failing write every tick
+            }
         }
     }
 
@@ -1421,7 +1559,6 @@ internal sealed partial class LegacyDashboardRenderer
                 ResumeMetaOnReload         = s.ResumeMetaOnReload,
                 YieldToVTank               = s.YieldToVTank,
                 EnableRaycasting           = s.EnableRaycasting,
-                UseArcs                    = s.UseArcs,
                 BowArcVelocity             = s.BowArcVelocity,
                 CrossbowArcVelocity        = s.CrossbowArcVelocity,
                 AtlatlArcVelocity          = s.AtlatlArcVelocity,
@@ -1751,7 +1888,6 @@ internal sealed partial class LegacyDashboardRenderer
             if (p.ResumeMetaOnReload is bool resumeMeta) s.ResumeMetaOnReload = resumeMeta;   // absent = unchanged
             s.YieldToVTank               = p.YieldToVTank;
             s.EnableRaycasting           = p.EnableRaycasting;
-            s.UseArcs                    = p.UseArcs;
             s.BowArcVelocity             = p.BowArcVelocity;
             s.CrossbowArcVelocity        = p.CrossbowArcVelocity;
             s.AtlatlArcVelocity          = p.AtlatlArcVelocity;
@@ -2201,30 +2337,48 @@ internal sealed partial class LegacyDashboardRenderer
     {
         string markerPath = GetActiveProfileMarkerPath();
         if (string.IsNullOrEmpty(markerPath)) return;
-        DataWriteGuard.TrySave("the active-profile marker", markerPath, () =>
-        {
-            Directory.CreateDirectory(_charFolder);
-            File.WriteAllText(markerPath, profileName);
-        });
+        lock (_saveLock)
+            DataWriteGuard.TrySave("the active-profile marker", markerPath, () =>
+            {
+                Directory.CreateDirectory(_charFolder);
+                File.WriteAllText(markerPath, profileName);
+            });
     }
 
-    private void SwitchProfile(string newProfile)
+    /// <summary>False when another program has the new profile's file open: nothing has changed then (<paramref name="say"/>: chat says so).</summary>
+    private bool SwitchProfile(string newProfile, bool say = true)
     {
         if (string.Equals(newProfile, _settings.SelectedProfile, StringComparison.OrdinalIgnoreCase))
-            return;
+            return true;
+
+        // Read before anything is switched: a file in use leaves the profile as it is.
+        string newPath = GetProfileFilePath(newProfile);
+        bool exists = File.Exists(newPath);
+        LegacyUiSettings? loaded = null;
+        string json = string.Empty, readError = string.Empty;
+        bool read = false, inUse = false;
+        if (exists) read = TryReadProfile(newPath, out loaded, out json, out readError, out inUse);
+        if (inUse)
+        {
+            _host.Log($"[RynthAi] Settings: {newPath} is in use by another program ({readError}); staying on profile '{_settings.SelectedProfile}'.");
+            if (say) _host.WriteToChat($"[RynthAi] Can't load profile '{newProfile}': its file is in use by another program. Still on '{_settings.SelectedProfile}'; try again.", 1);
+            return false;
+        }
 
         // Save current settings to current profile file
         SaveSettings();
+        using var exchanging = ExchangingSettings();
+        _fileIsNewer = false;
 
         // Switch to the new profile
         _settings.SelectedProfile = newProfile;
-        _settingsFilePath = GetProfileFilePath(newProfile);
+        _settingsFilePath = newPath;
         WriteActiveProfile(newProfile);
 
         // Load from new profile file if it exists
-        if (File.Exists(_settingsFilePath))
+        if (exists)
         {
-            if (TryReadProfile(_settingsFilePath, out LegacyUiSettings? loaded, out string json, out string readError))
+            if (read)
             {
                 CopySettings(loaded!, _settings);
                 _settings.SelectedProfile = newProfile;
@@ -2236,7 +2390,7 @@ internal sealed partial class LegacyDashboardRenderer
                 // Same as at login: the profile that didn't read is set aside (and the backup used
                 // when there is one) instead of being overwritten by the profile we just left.
                 KeepUnreadableProfile(_settingsFilePath);
-                if (TryReadProfile(_settingsFilePath + BackupSuffix, out LegacyUiSettings? fromBak, out string bakJson, out _))
+                if (TryReadProfile(_settingsFilePath + BackupSuffix, out LegacyUiSettings? fromBak, out string bakJson, out _, out _))
                 {
                     CopySettings(fromBak!, _settings);
                     _settings.SelectedProfile = newProfile;
@@ -2280,6 +2434,7 @@ internal sealed partial class LegacyDashboardRenderer
 
         RefreshAllLists();
         _settingChanges?.ProfileLoaded(newProfile, _settingsFilePath, !File.Exists(_settingsFilePath));
+        return true;
     }
 
     private static string SanitizeFileName(string name)
@@ -2574,7 +2729,6 @@ internal sealed partial class LegacyDashboardRenderer
         dst.DfHeightRotation         = tmp.DfHeightRotation;
         dst.DfHeightOrder            = DirtyFightingHeights.NormalizeOrder(tmp.DfHeightOrder);
         dst.DfDefaultHeight          = Math.Clamp(tmp.DfDefaultHeight, -1, 2);
-        dst.UseArcs                  = tmp.UseArcs;
         dst.BowArcVelocity           = tmp.BowArcVelocity;
         dst.CrossbowArcVelocity      = tmp.CrossbowArcVelocity;
         dst.AtlatlArcVelocity        = tmp.AtlatlArcVelocity;

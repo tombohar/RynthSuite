@@ -18,7 +18,7 @@ namespace RynthCore.LosProof;
 // all 625 EnvCells; delete it and run again to rebuild it.
 //
 // Run: dotnet run -c Release [-- <AC folder>] [-- --sweep]    exit 0 = pass, 1 = fail
-internal static class Program
+internal static partial class Program
 {
     private static GeometryLoader _geo = null!;
     private static TargetingFSM _fsm = null!;
@@ -29,7 +29,7 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        string acDir = args.FirstOrDefault(a => !a.StartsWith("--")) ?? @"C:\Turbine\Asheron's Call";
+        string acDir = args.FirstOrDefault(a => a.Contains('\\')) ?? @"C:\Turbine\Asheron's Call";
         _geo = new GeometryLoader();
         if (!_geo.Initialize(acDir))
         {
@@ -38,6 +38,18 @@ internal static class Program
         }
         _fsm = new TargetingFSM(_geo, new BlacklistManager());
         Console.WriteLine("Dats: " + _geo.StatusMessage);
+
+        if (args.Contains("--explain"))
+            return Explain.Run(_geo, args);
+
+        if (args.Contains("--close"))
+            return Close.Run(_geo, args);
+
+        if (args.Contains("--models"))
+            return Models.Run(_geo);
+
+        if (args.Contains("--walls"))
+            return Walls.Run(_geo, args);
 
         if (args.Contains("--sweep"))
             return Sweep();
@@ -92,7 +104,14 @@ internal static class Program
         // Arc spells (2026-10-04): the arc ACE flies (40 m/s across the ground, from the head).
         MagicArcShortPairs(pairs);
         MagicArcLongLines(polys);
+        HeightsInDungeon(pairs, polys.Where(p => !p.IsPortal).Select(Tris).ToList());
+        _fails += Undrawn.Check(_fsm);
+        _fails += FortWall.Check(_fsm, _geo);
+        _fails += OutOfBuilding.Check(_fsm, _geo);
+        _fails += Ground.Check(_geo);
+        _fails += Unread.Check(_fsm, _geo);
         MagicArcOutdoors();
+        HeightsOutdoors();
         OutdoorWallPieces();
         TumerokHills();
         NeftetRocks();

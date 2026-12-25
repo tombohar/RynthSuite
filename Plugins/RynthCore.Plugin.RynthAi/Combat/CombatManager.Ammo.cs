@@ -155,6 +155,21 @@ public partial class CombatManager
         return MissileAmmo.LooksInfinite(unlimited, wo.Values(LongValueKey.StackCount, 0), wo.Values(LongValueKey.MaxStackSize, 0), wo.Name);
     }
 
+    private readonly HashSet<int> _quiverItemsNoted = new();
+
+    /// <summary>
+    /// One log line per carried item named for a quiver, with what the ammo rules read from it: a server's
+    /// "Universal Quiver Charm" was reported not to work and nothing in the log said what it is
+    /// (R-20261224-121743-3f28).
+    /// </summary>
+    private void NoteQuiverItem(WorldObject wo)
+    {
+        if ((wo.Name ?? "").IndexOf("quiver", StringComparison.OrdinalIgnoreCase) < 0 || !_quiverItemsNoted.Add(wo.Id)) return;
+        _host.Log($"[EquipDiag] quiver item 0x{(uint)wo.Id:X8} '{wo.Name}': class={wo.ObjectClass} slots=0x{wo.Values(LongValueKey.Locations, 0):X} " +
+                  $"wornAt=0x{wo.Values(LongValueKey.CurrentWieldedLocation, 0):X} ammoType=0x{wo.Values((int)MissileAmmo.PropAmmoType, 0):X} " +
+                  $"stack={wo.Values(LongValueKey.StackCount, 0)}/{wo.Values(LongValueKey.MaxStackSize, 0)} ammo={(IsAmmoItem(wo) ? "yes" : "no")}");
+    }
+
     /// <summary>Every ammo stack the character carries (wielded one included), in pack order.</summary>
     internal List<AmmoCandidate> PackAmmo()
     {
@@ -162,6 +177,7 @@ public partial class CombatManager
         var rules = _settings.ItemRules;
         foreach (var wo in _worldFilter.GetDirectInventory(forceRefresh: true))
         {
+            NoteQuiverItem(wo);
             if (!IsAmmoItem(wo)) continue;
             // Named ammo always has a type (its name); 0 is an ammunition-slot item with no AmmoType
             // and a name of its own (a server's infinite ammo): it is kept, as ammo of no type.

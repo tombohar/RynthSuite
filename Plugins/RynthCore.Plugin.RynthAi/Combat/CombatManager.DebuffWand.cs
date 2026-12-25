@@ -32,6 +32,7 @@ public partial class CombatManager
 {
     private DebuffWandDetour? _detourState;
     private DateTime _detourLastTickAt = DateTime.MinValue;
+    private bool _detourFromMelee;   // the weapon put away was a melee one: it may reach where a spell doesn't
     private readonly HashSet<string> _detourRefusedNoted = new();
 
     /// <summary>The detour's state (tests and /ra debuffwand status read it).</summary>
@@ -90,6 +91,9 @@ public partial class CombatManager
             why = "the off hand may not come off (Offhand None), and the server won't wield a wand beside it";
         if (why == null && !_host.HasMoveItemInternal)
             why = "this engine can't move items into a pack (the swap needs it)";
+        // Melee hits it through the wall it stands behind; a debuff doesn't.
+        if (why == null && WallBetween(key, Raycasting.TargetingFSM.AttackType.Linear, out _))
+            why = "a wall stands between, which no spell passes";
         if (why != null)
         {
             NoteDetourRefused(key, why);
@@ -99,6 +103,7 @@ public partial class CombatManager
         int main = InHandWeaponId();
         int off = OffhandInSlot();
         if (off != 0) _stowedOffhandId = off;   // the shield comes back with the weapons (OffhandPlanFor)
+        _detourFromMelee = WeaponKind(main) == CombatMode.Melee;
         DebuffDetour.Start(key, activeTargetId, wand, now);
         _detourLastTickAt = now;
         var wandObj = _worldFilter[wand];

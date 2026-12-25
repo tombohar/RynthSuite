@@ -27,7 +27,14 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         // Shoulder / height offsets used for multi-ray dungeon LOS checks.
         // Covers the approximate silhouette of a standing player character.
         private const float RayLateralOffset = 0.35f; // left/right shoulder spread (meters)
-        private const float RayVerticalOffset = 0.30f; // up/down spread (meters)
+        internal const float RayVerticalOffset = 0.30f; // up/down spread (meters)
+
+        // Hits this close to the start of a ray are passed over. The centre ray starts in the middle of a body
+        // 0.48 m round, so anything it meets past 0.2 m is in front of the character (a dungeon wall's second
+        // layer, 0.15 m into the room, is at least 0.33 m off). The shoulder rays start 0.35 m to the side and
+        // can begin inside a wall the character stands against, so they keep the wider 0.5 m.
+        private const float CentreNearSkip = 0.2f;
+        private const float SideNearSkip = 0.5f;
 
         // ── Box pre-filter (2026-10-02 flood work) ─────────────────────────────────────────
         // Every ray used to call RayIntersect on every volume of the landblock (883 in the
@@ -85,8 +92,8 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// </summary>
         public static bool IsLinearPathBlocked(Vector3 origin, Vector3 target,
                                                List<BoundingVolume> geometry,
-                                               bool multiRay = false)
-            => IsLinearPathBlockedCore(origin, target, geometry, multiRay, wantHit: false, out _);
+                                               bool multiRay = false, float upDown = RayVerticalOffset)
+            => IsLinearPathBlockedCore(origin, target, geometry, multiRay, wantHit: false, out _, upDown);
 
         /// <summary>
         /// As <see cref="IsLinearPathBlocked(Vector3, Vector3, List{BoundingVolume}, bool)"/> (the same verdict),
@@ -96,12 +103,12 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// </summary>
         public static bool IsLinearPathBlocked(Vector3 origin, Vector3 target,
                                                List<BoundingVolume> geometry,
-                                               bool multiRay, out Vector3 hit)
-            => IsLinearPathBlockedCore(origin, target, geometry, multiRay, wantHit: true, out hit);
+                                               bool multiRay, out Vector3 hit, float upDown = RayVerticalOffset)
+            => IsLinearPathBlockedCore(origin, target, geometry, multiRay, wantHit: true, out hit, upDown);
 
         private static bool IsLinearPathBlockedCore(Vector3 origin, Vector3 target,
                                                     List<BoundingVolume> geometry,
-                                                    bool multiRay, bool wantHit, out Vector3 hit)
+                                                    bool multiRay, bool wantHit, out Vector3 hit, float upDown)
         {
             hit = Vector3.Zero;
             if (geometry == null || geometry.Count == 0)
@@ -131,7 +138,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                 if (upLen > 1e-4f) up = up / upLen;
 
                 Vector3 L = lateral * RayLateralOffset;
-                Vector3 U = up       * RayVerticalOffset;
+                Vector3 U = up       * upDown;
 
                 // One pass picks the volumes whose boxes touch the box around all five rays;
                 // the five rays then test only those (was five passes over every volume).
@@ -182,16 +189,17 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
             SegmentBox(origin, target, out Vector3 lo, out Vector3 hi);
 
             float nearest = float.MaxValue;
+            float skip = inBox ? CentreNearSkip : SideNearSkip;
             foreach (var volume in geometry)
             {
                 if (volume.IsDoor || OutsideBox(volume, lo, hi)) continue;
 
                 float hitDist;
-                if (volume.RayIntersect(origin, direction, distanceToTarget, out hitDist, inBox))
+                if (volume.RayIntersect(origin, direction, distanceToTarget, out hitDist, inBox, skip))
                 {
                     // Ignore self-intersection at origin and hits within 0.3m of target
                     // (reduced from 1.0m — the old 1m zone was hiding corner walls next to mobs).
-                    if (hitDist > 0.5f && hitDist < distanceToTarget - 0.3f)
+                    if (hitDist >= skip && hitDist < distanceToTarget - 0.3f)
                     {
                         if (!wantHit) return true;
                         if (hitDist < nearest) nearest = hitDist;
@@ -337,7 +345,7 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
         /// approximation, no longer used by combat), the arc passes exactly through the aim point
         /// for any height difference. Floors and ceilings are part of the dungeon geometry, so
         /// an arc that rises into a ceiling reports blocked. Out of reach counts as blocked.
-        /// Hits within 0.5 m of the shooter or 0.3 m of the target are ignored, as in the
+        /// Hits within 0.2 m of the shooter or 0.3 m of the target are ignored, as in the
         /// straight-line test.
         /// </summary>
         public static bool IsBallisticArcBlocked(Vector3 origin, Vector3 target, float speed, float clearance,
@@ -401,9 +409,9 @@ namespace RynthCore.Plugin.RynthAi.Raycasting
                     foreach (var volume in geometry)
                     {
                         if (volume.IsDoor || OutsideBox(volume, lo, hi)) continue;
-                        if (!volume.RayIntersect(prev, dir, len, out float hd)) continue;
-                        if (hd < 0f || hd > len) continue;
-                        if (travelled + hd < 0.5f) continue;          // at the shooter
+                        float skip = Math.Max(0f, CentreNearSkip - travelled);   // at the shooter
+                        if (!volume.RayIntersect(prev, dir, len, out float hd, minDist: skip)) continue;
+                        if (hd < skip || hd > len) continue;
                         if (i == n && hd > len - 0.3f) continue;      // at the target
                         Vector3 hit = prev + dir * hd;
                         float hx = hit.X - origin.X, hy = hit.Y - origin.Y;
